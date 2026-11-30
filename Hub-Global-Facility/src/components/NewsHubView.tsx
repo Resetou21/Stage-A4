@@ -60,6 +60,18 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<string>(NEWS_CATEGORIES[0].id);
   const [customCategories, setCustomCategories] = useState<string[]>([]);
+  const [removedCategories, setRemovedCategories] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('facility_news_removed_cats_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
   const [showAddCategory, setShowAddCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [content, setContent] = useState('');
@@ -193,28 +205,57 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
   };
 
   const allCategoryNames = useMemo(() => {
-    const base = NEWS_CATEGORIES.map((c) => c.id as string);
+    const removedSet = new Set(removedCategories.map((r) => r.toLowerCase()));
+    const base = NEWS_CATEGORIES.map((c) => c.id as string).filter((b) => !removedSet.has(b.toLowerCase()));
     const seen = new Set(base.map((b) => b.toLowerCase()));
     const extra: string[] = [];
     [...items.map((i) => i.category), ...customCategories].forEach((cat) => {
       const clean = (cat || '').trim();
-      if (clean && !seen.has(clean.toLowerCase())) {
+      if (clean && !seen.has(clean.toLowerCase()) && !removedSet.has(clean.toLowerCase())) {
         seen.add(clean.toLowerCase());
         extra.push(clean);
       }
     });
     return [...base, ...extra];
-  }, [items, customCategories]);
+  }, [items, customCategories, removedCategories]);
 
   const handleAddCustomCategory = () => {
     const clean = newCategoryName.trim();
     if (!clean) return;
+    // Si la catégorie avait été retirée précédemment, on la réactive
+    if (removedCategories.some((r) => r.toLowerCase() === clean.toLowerCase())) {
+      const nextRemoved = removedCategories.filter((r) => r.toLowerCase() !== clean.toLowerCase());
+      setRemovedCategories(nextRemoved);
+      try {
+        localStorage.setItem('facility_news_removed_cats_v1', JSON.stringify(nextRemoved));
+      } catch {}
+    }
     if (!allCategoryNames.some((c) => c.toLowerCase() === clean.toLowerCase())) {
       setCustomCategories((prev) => [...prev, clean]);
     }
     setCategory(clean);
     setNewCategoryName('');
     setShowAddCategory(false);
+  };
+
+  const handleRemoveCategory = (catName: string) => {
+    if (allCategoryNames.length <= 1) return;
+    const low = catName.toLowerCase();
+    setCustomCategories((prev) => prev.filter((c) => c.toLowerCase() !== low));
+    const nextRemoved = removedCategories.some((r) => r.toLowerCase() === low)
+      ? removedCategories
+      : [...removedCategories, catName];
+    setRemovedCategories(nextRemoved);
+    try {
+      localStorage.setItem('facility_news_removed_cats_v1', JSON.stringify(nextRemoved));
+    } catch {}
+    if (category.toLowerCase() === low) {
+      const fallback = allCategoryNames.find((c) => c.toLowerCase() !== low) || NEWS_CATEGORIES[0].id;
+      setCategory(fallback);
+    }
+    if (selectedCategory.toLowerCase() === low) {
+      setSelectedCategory('Toutes');
+    }
   };
 
   const visibleItems = useMemo(() => {
@@ -366,23 +407,53 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
                     const st = getNewsCategoryStyle(catName);
                     const selected = category.toLowerCase() === catName.toLowerCase();
                     return (
-                      <button
+                      <div
                         key={catName}
-                        type="button"
-                        onClick={() => setCategory(catName)}
                         style={{
-                          padding: '5px 11px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
                           borderRadius: '999px',
                           border: selected ? `1.5px solid ${st.accentColor}` : '1px solid #CBD5E1',
                           backgroundColor: selected ? st.tagBg : '#FFFFFF',
-                          color: selected ? st.tagColor : '#475569',
-                          fontSize: '11.5px',
-                          fontWeight: 700,
-                          cursor: 'pointer',
+                          overflow: 'hidden',
                         }}
                       >
-                        {catName}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => setCategory(catName)}
+                          style={{
+                            padding: '5px 8px 5px 11px',
+                            border: 'none',
+                            background: 'transparent',
+                            color: selected ? st.tagColor : '#475569',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {catName}
+                        </button>
+                        {allCategoryNames.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveCategory(catName)}
+                            title={`Retirer la catégorie « ${catName} »`}
+                            aria-label={`Retirer la catégorie ${catName}`}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              padding: '5px 7px 5px 2px',
+                              border: 'none',
+                              background: 'transparent',
+                              color: selected ? st.tagColor : '#94A3B8',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
 
