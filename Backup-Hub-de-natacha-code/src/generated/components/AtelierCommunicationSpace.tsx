@@ -376,13 +376,10 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
         {/* Colonne Gauche : Formulaire de signalement */}
         <div className="lg:col-span-5 flex flex-col justify-between rounded-2xl border border-border bg-muted/20 p-5 sm:p-6">
           <div>
-            <div className="flex items-center gap-2 text-sm font-bold text-foreground">
+            <div className="mb-4 flex items-center gap-2 text-sm font-bold text-foreground">
               <Send className="h-4 w-4 text-primary" />
               <span>Transmettre un signalement à l'Atelier</span>
             </div>
-            <p className="text-xs text-muted-foreground mt-1 mb-4">
-              Christophe recevra immédiatement ce message sur son Hub Parc Matériel avec la machine et le chantier ciblés.
-            </p>
 
             <form onSubmit={handleSend} className="space-y-4">
               <div>
@@ -494,13 +491,6 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
                 )}
               </button>
             </form>
-          </div>
-
-          <div className="mt-6 flex items-start gap-2.5 rounded-xl border border-border/80 bg-background/80 p-3 text-xs text-muted-foreground">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5" />
-            <span>
-              L'alerte s'inscrit automatiquement dans le tableau officiel de communication Monday et alerte le Hub Matériel de Christophe.
-            </span>
           </div>
         </div>
 
