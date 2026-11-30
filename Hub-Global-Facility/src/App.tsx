@@ -223,6 +223,7 @@ export default function App() {
   const [showStudioModal, setShowStudioModal] = useState<boolean>(false);
   const [branding, setBranding] = useState<BrandingMap>(() => readCachedBranding());
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const [recentVisits, setRecentVisits] = useState<Array<{ view: ViewId; label: string }>>([]);
 
   const CACHE_KEY = 'facility_portal_stats_v5';
   const USER_CACHE_KEY = 'facility_portal_user_v2';
@@ -340,7 +341,7 @@ export default function App() {
     loadRemoteUserPrefs(monday, userKey).then((remote) => {
       if (remote) setPrefs(remote);
     });
-    // Charger les dernières recherches personnelles de l'utilisateur
+    // Charger les dernières recherches & derniers endroits visités de l'utilisateur
     try {
       const raw = localStorage.getItem(`facility_recent_searches_${userKey}`);
       if (raw) {
@@ -353,6 +354,23 @@ export default function App() {
       }
     } catch {
       setRecentSearches([]);
+    }
+    try {
+      const rawVisits = localStorage.getItem(`facility_recent_visits_${userKey}`);
+      if (rawVisits) {
+        const parsed = JSON.parse(rawVisits);
+        if (Array.isArray(parsed)) {
+          setRecentVisits(
+            parsed
+              .filter((v: any) => v && typeof v.view === 'string' && typeof v.label === 'string')
+              .slice(0, 5)
+          );
+        }
+      } else {
+        setRecentVisits([]);
+      }
+    } catch {
+      setRecentVisits([]);
     }
   }, [userIdentified, userKey]);
 
@@ -1305,6 +1323,31 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, [currentView, permissionsLoaded, permissions]);
 
+  const getViewLabel = (v: ViewId): string => {
+    if (v === 'favorites') return 'Mes informations préférées';
+    if (v === 'news') return 'Journal & Actualités';
+    if (v === 'comm_studio') return 'Studio Communication';
+    for (const card of allHubCards) {
+      const found = card.items.find((it) => it.id === v);
+      if (found) return found.title;
+    }
+    return 'Espace';
+  };
+
+  const recordRecentVisit = (view: ViewId) => {
+    if (view === 'home' || !userKey || userKey === 'default') return;
+    const label = getViewLabel(view);
+    setRecentVisits((prev) => {
+      const next = [{ view, label }, ...prev.filter((item) => item.view !== view)].slice(0, 5);
+      try {
+        localStorage.setItem(`facility_recent_visits_${userKey}`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
   const handleNavigate = (view: ViewId) => {
     if (view === 'comm_studio') {
       if (isCommManager) {
@@ -1319,6 +1362,9 @@ export default function App() {
     }
     setSearchFocused(false);
     setHeroSearch('');
+    if (view !== 'home') {
+      recordRecentVisit(view);
+    }
     if (view === currentView) return;
 
     setCurrentView(view);
@@ -2040,6 +2086,64 @@ export default function App() {
                         color: '#1B4565',
                       }}
                     >
+                      {recentVisits.length > 0 && !heroSearch.trim() && (
+                        <div
+                          style={{
+                            padding: '8px 10px 10px',
+                            marginBottom: '6px',
+                            borderBottom: '1px solid #EBF6FC',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '10.5px', fontWeight: 800, color: '#0E7042', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                              <Clock size={11} />
+                              <span>Derniers espaces visités</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRecentVisits([]);
+                                try {
+                                  localStorage.removeItem(`facility_recent_visits_${userKey}`);
+                                } catch {}
+                              }}
+                              style={{ border: 'none', background: 'none', color: '#94A3B8', fontSize: '10.5px', fontWeight: 700, cursor: 'pointer', padding: 0 }}
+                            >
+                              Effacer
+                            </button>
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                            {recentVisits
+                              .filter((rv) => {
+                                const reqHub = VIEW_TO_HUB_KEY[rv.view];
+                                return !reqHub || permissions[reqHub];
+                              })
+                              .map((rv) => (
+                                <button
+                                  key={rv.view}
+                                  type="button"
+                                  onClick={() => handleNavigate(rv.view)}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '4px 10px',
+                                    borderRadius: '999px',
+                                    border: '1px solid #A7F3D0',
+                                    backgroundColor: '#E6F9F1',
+                                    color: '#0E7042',
+                                    fontSize: '11.5px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <ArrowRight size={11} color="#0E7042" />
+                                  <span>{rv.label}</span>
+                                </button>
+                              ))}
+                          </div>
+                        </div>
+                      )}
                       {recentSearches.length > 0 && !heroSearch.trim() && (
                         <div
                           style={{
