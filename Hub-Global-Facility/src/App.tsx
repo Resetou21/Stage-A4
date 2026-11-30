@@ -910,8 +910,17 @@ export default function App() {
       });
     }
 
+    if (!q && recentVisits.length > 0) {
+      const recentOrder = new Map(recentVisits.map((rv, idx) => [rv.view as string, idx]));
+      results.sort((a, b) => {
+        const ra = recentOrder.has(a.id) ? recentOrder.get(a.id)! : 9999;
+        const rb = recentOrder.has(b.id) ? recentOrder.get(b.id)! : 9999;
+        return ra - rb;
+      });
+    }
+
     return results.slice(0, 8);
-  }, [authorizedHubCards, heroSearch, heroFilter]);
+  }, [authorizedHubCards, heroSearch, heroFilter, recentVisits]);
 
   // Synchronisation stats temps réel Monday.com
   const loadLiveStats = async (force: boolean = false) => {
@@ -2125,64 +2134,6 @@ export default function App() {
                         color: '#1B4565',
                       }}
                     >
-                      {recentVisits.length > 0 && !heroSearch.trim() && (
-                        <div
-                          style={{
-                            padding: '8px 10px 10px',
-                            marginBottom: '6px',
-                            borderBottom: '1px solid #EBF6FC',
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '10.5px', fontWeight: 800, color: '#0E7042', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                              <Clock size={11} />
-                              <span>Derniers espaces visités</span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRecentVisits([]);
-                                try {
-                                  localStorage.removeItem(`facility_recent_visits_${userKey}`);
-                                } catch {}
-                              }}
-                              style={{ border: 'none', background: 'none', color: '#94A3B8', fontSize: '10.5px', fontWeight: 700, cursor: 'pointer', padding: 0 }}
-                            >
-                              Effacer
-                            </button>
-                          </div>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                            {recentVisits
-                              .filter((rv) => {
-                                const reqHub = VIEW_TO_HUB_KEY[rv.view];
-                                return !reqHub || permissions[reqHub];
-                              })
-                              .map((rv) => (
-                                <button
-                                  key={rv.view}
-                                  type="button"
-                                  onClick={() => handleNavigate(rv.view)}
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '5px',
-                                    padding: '4px 10px',
-                                    borderRadius: '999px',
-                                    border: '1px solid #A7F3D0',
-                                    backgroundColor: '#E6F9F1',
-                                    color: '#0E7042',
-                                    fontSize: '11.5px',
-                                    fontWeight: 700,
-                                    cursor: 'pointer',
-                                  }}
-                                >
-                                  <ArrowRight size={11} color="#0E7042" />
-                                  <span>{rv.label}</span>
-                                </button>
-                              ))}
-                          </div>
-                        </div>
-                      )}
                       {recentSearches.length > 0 && !heroSearch.trim() && (
                         <div
                           style={{
@@ -2285,6 +2236,11 @@ export default function App() {
                                   <span style={{ fontSize: '13px', fontWeight: 800, color: '#1B4565' }}>
                                     {res.title}
                                   </span>
+                                  {!heroSearch.trim() && recentVisits.some((rv) => rv.view === res.id) && (
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', fontSize: '10px', fontWeight: 800, color: '#0E7042', backgroundColor: '#E6F9F1', padding: '1px 7px', borderRadius: '999px' }}>
+                                      <Clock size={9} /> Récent
+                                    </span>
+                                  )}
                                   {res.badge && (
                                     <span style={{ fontSize: '10px', fontWeight: 800, color: res.accentColor, backgroundColor: res.bgLight, padding: '1px 7px', borderRadius: '999px' }}>
                                       {res.badge}
