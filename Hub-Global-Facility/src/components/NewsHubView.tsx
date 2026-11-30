@@ -59,6 +59,9 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
   const [editingArticle, setEditingArticle] = useState<CustomNewsItem | null>(null);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<string>(NEWS_CATEGORIES[0].id);
+  const [customCategories, setCustomCategories] = useState<string[]>([]);
+  const [showAddCategory, setShowAddCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
   const [content, setContent] = useState('');
   const [publishing, setPublishing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -187,6 +190,31 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
     } finally {
       setTogglingId(null);
     }
+  };
+
+  const allCategoryNames = useMemo(() => {
+    const base = NEWS_CATEGORIES.map((c) => c.id as string);
+    const seen = new Set(base.map((b) => b.toLowerCase()));
+    const extra: string[] = [];
+    [...items.map((i) => i.category), ...customCategories].forEach((cat) => {
+      const clean = (cat || '').trim();
+      if (clean && !seen.has(clean.toLowerCase())) {
+        seen.add(clean.toLowerCase());
+        extra.push(clean);
+      }
+    });
+    return [...base, ...extra];
+  }, [items, customCategories]);
+
+  const handleAddCustomCategory = () => {
+    const clean = newCategoryName.trim();
+    if (!clean) return;
+    if (!allCategoryNames.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      setCustomCategories((prev) => [...prev, clean]);
+    }
+    setCategory(clean);
+    setNewCategoryName('');
+    setShowAddCategory(false);
   };
 
   const visibleItems = useMemo(() => {
@@ -333,29 +361,117 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
                 <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#1B4565', marginBottom: '6px' }}>
                   Catégorie
                 </label>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                  {NEWS_CATEGORIES.map((c) => {
-                    const selected = category === c.id;
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+                  {allCategoryNames.map((catName) => {
+                    const st = getNewsCategoryStyle(catName);
+                    const selected = category.toLowerCase() === catName.toLowerCase();
                     return (
                       <button
-                        key={c.id}
+                        key={catName}
                         type="button"
-                        onClick={() => setCategory(c.id)}
+                        onClick={() => setCategory(catName)}
                         style={{
                           padding: '5px 11px',
                           borderRadius: '999px',
-                          border: selected ? `1.5px solid ${c.accentColor}` : '1px solid #CBD5E1',
-                          backgroundColor: selected ? c.tagBg : '#FFFFFF',
-                          color: selected ? c.tagColor : '#475569',
+                          border: selected ? `1.5px solid ${st.accentColor}` : '1px solid #CBD5E1',
+                          backgroundColor: selected ? st.tagBg : '#FFFFFF',
+                          color: selected ? st.tagColor : '#475569',
                           fontSize: '11.5px',
                           fontWeight: 700,
                           cursor: 'pointer',
                         }}
                       >
-                        {c.id}
+                        {catName}
                       </button>
                     );
                   })}
+
+                  {showAddCategory ? (
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      <input
+                        type="text"
+                        value={newCategoryName}
+                        onChange={(e) => setNewCategoryName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCustomCategory();
+                          } else if (e.key === 'Escape') {
+                            setShowAddCategory(false);
+                            setNewCategoryName('');
+                          }
+                        }}
+                        placeholder="Nom catégorie…"
+                        autoFocus
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '999px',
+                          border: '1.5px solid #39A9DC',
+                          fontSize: '11.5px',
+                          color: '#1B4565',
+                          width: '140px',
+                          outline: 'none',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddCustomCategory}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '999px',
+                          border: 'none',
+                          backgroundColor: '#1B4565',
+                          color: '#FFFFFF',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        OK
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddCategory(false);
+                          setNewCategoryName('');
+                        }}
+                        style={{
+                          padding: '4px 6px',
+                          borderRadius: '999px',
+                          border: '1px solid #CBD5E1',
+                          backgroundColor: '#FFFFFF',
+                          color: '#64748B',
+                          fontSize: '11px',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddCategory(true)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        padding: '5px 10px',
+                        borderRadius: '999px',
+                        border: '1px dashed #39A9DC',
+                        backgroundColor: '#F4F9FC',
+                        color: '#1B4565',
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Plus size={12} color="#39A9DC" />
+                      <span>Nouvelle catégorie</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -494,7 +610,7 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
       )}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '20px' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-          {['Toutes', ...NEWS_CATEGORIES.map((c) => c.id)].map((cat) => {
+          {['Toutes', ...allCategoryNames].map((cat) => {
             const active = selectedCategory === cat;
             return (
               <button

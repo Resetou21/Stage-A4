@@ -444,12 +444,11 @@ h1, h2, h3, h4, h5, h6 {
     display: none !important;
   }
 
-  /* Masquer le master header sur mobile lorsqu'on consulte un sous-hub */
-  .hub-master-header.in-subview {
-    display: none !important;
-  }
-
+  /* Masquer le master header uniquement sur vrai téléphone (< 640px) lorsqu'on consulte un sous-hub */
   .hub-master-header {
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
     padding: 0 10px !important;
     height: 54px !important;
     gap: 6px !important;
@@ -620,6 +619,12 @@ h1, h2, h3, h4, h5, h6 {
   .hub-roadmap-buttons button {
     width: 100% !important;
     justify-content: center !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .hub-master-header.in-subview {
+    display: none !important;
   }
 }
 
