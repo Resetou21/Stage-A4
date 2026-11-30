@@ -56,6 +56,12 @@ import {
 } from './services/brandingService';
 import { getSaintOfDay } from './utils/frenchSaints';
 import {
+  BirthdayPerson,
+  fetchBirthdays,
+  getTodaysBirthdays,
+  readCachedBirthdays,
+} from './services/birthdayService';
+import {
   getDefaultUserPrefs,
   loadRemoteUserPrefs,
   normalizeUserKey,
@@ -222,6 +228,7 @@ export default function App() {
   const [showDataRulesModal, setShowDataRulesModal] = useState<boolean>(false);
   const [showStudioModal, setShowStudioModal] = useState<boolean>(false);
   const [branding, setBranding] = useState<BrandingMap>(() => readCachedBranding());
+  const [birthdaysList, setBirthdaysList] = useState<BirthdayPerson[]>(() => readCachedBirthdays());
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [recentVisits, setRecentVisits] = useState<Array<{ view: ViewId; label: string }>>([]);
 
@@ -279,6 +286,7 @@ export default function App() {
   const isAdmin = useMemo(() => isAdminUser(userName, userEmail), [userName, userEmail]);
   const isCommManager = useMemo(() => isCommunicationManager(userName, userEmail), [userName, userEmail]);
   const saintOfDay = useMemo(() => getSaintOfDay(), []);
+  const todaysBirthdays = useMemo(() => getTodaysBirthdays(birthdaysList), [birthdaysList]);
 
   const firstName = useMemo(() => {
     const clean = (userName || '').trim();
@@ -1169,6 +1177,10 @@ export default function App() {
     fetchBranding(monday)
       .then((b) => setBranding(b))
       .catch(() => {});
+    // Charger les anniversaires du jour (tableau ouvert RGPD minimal)
+    fetchBirthdays(monday, true)
+      .then((list) => setBirthdaysList(list))
+      .catch(() => {});
 
     // IMPORTANT : ne JAMAIS utiliser monday.storage.instance pour la vue active (partagé entre tous les utilisateurs !)
 
@@ -1951,6 +1963,33 @@ export default function App() {
                       </span>
                     )}
                   </div>
+
+                  {todaysBirthdays.length > 0 && (
+                    <div style={{ marginBottom: '10px' }}>
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '7px',
+                          padding: '5px 14px',
+                          borderRadius: '999px',
+                          backgroundColor: 'rgba(247, 172, 55, 0.22)',
+                          border: '1px solid rgba(247, 172, 55, 0.65)',
+                          backdropFilter: 'blur(8px)',
+                          color: '#FFFFFF',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          boxShadow: '0 4px 14px rgba(15, 23, 42, 0.18)',
+                        }}
+                      >
+                        <span>🎂</span>
+                        <span>
+                          Joyeux anniversaire à{' '}
+                          {todaysBirthdays.map((b) => b.name).join(' & ')} !
+                        </span>
+                      </div>
+                    </div>
+                  )}
 
                   <h1
                     className="hub-hero-title"
