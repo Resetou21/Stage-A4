@@ -21,6 +21,7 @@ interface CustomizeHubModalProps {
   prefs: UserHubPrefs;
   onUpdatePrefs: (next: UserHubPrefs) => void;
   canSeeSalariesRh?: boolean;
+  canSeeCommunicationHub?: boolean;
 }
 
 export default function CustomizeHubModal({
@@ -31,16 +32,25 @@ export default function CustomizeHubModal({
   prefs,
   onUpdatePrefs,
   canSeeSalariesRh = ENABLE_SALARIES_RH_HUB,
+  canSeeCommunicationHub = false,
 }: CustomizeHubModalProps) {
   if (!isOpen) return null;
 
-  // Cartes-pôles du menu principal (Facturation+Fournisseurs, Clients = Commerce+Contacts ; Finance & Direction ; Enchantement Salarié)
-  const GROUPED_DISPLAY_KEYS: HubKey[] = canSeeSalariesRh
-    ? ['secteurs', 'atelier', 'facturation', 'commercial', 'direction', 'finance', 'salaries']
-    : ['secteurs', 'atelier', 'facturation', 'commercial', 'direction', 'finance'];
+  // Cartes-pôles du menu principal (Facturation+Fournisseurs, Clients = Commerce+Contacts ; Finance & Direction ; Enchantement Salarié ; Communication)
+  const GROUPED_DISPLAY_KEYS: HubKey[] = [
+    'secteurs',
+    'atelier',
+    'facturation',
+    'commercial',
+    'direction',
+    'finance',
+    ...(canSeeSalariesRh ? (['salaries'] as HubKey[]) : []),
+    ...(canSeeCommunicationHub ? (['communication'] as HubKey[]) : []),
+  ];
   const isCardAllowed = (k: HubKey): boolean => {
     if (k === 'facturation') return permissions.facturation || permissions.fournisseurs;
     if (k === 'commercial') return permissions.commercial || permissions.communication;
+    if (k === 'communication') return canSeeCommunicationHub;
     return permissions[k];
   };
   const CARD_LABEL_OVERRIDE: Partial<Record<HubKey, string>> = {
@@ -48,6 +58,7 @@ export default function CustomizeHubModal({
     atelier: 'Matériels',
     facturation: 'Facturation & Fournisseurs',
     commercial: 'Clients (Commerce & Contacts)',
+    communication: 'Communication & Intranet',
     finance: 'Zone Finance & Direction',
     salaries: 'Enchantement Salarié',
   };
@@ -211,40 +222,6 @@ export default function CustomizeHubModal({
                   }}
                 >
                   {prefs.showNewsCarousel && <Check size={13} strokeWidth={3} />}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onUpdatePrefs({ ...prefs, showStatsSection: !prefs.showStatsSection })}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px 12px',
-                  borderRadius: '12px',
-                  border: prefs.showStatsSection ? '1.5px solid #39A9DC' : '1px solid #CBD5E1',
-                  backgroundColor: '#FFFFFF',
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                }}
-              >
-                <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#1B4565' }}>
-                  Chiffres clés Groupe en bas
-                </span>
-                <span
-                  style={{
-                    width: '22px',
-                    height: '22px',
-                    borderRadius: '6px',
-                    backgroundColor: prefs.showStatsSection ? '#39A9DC' : '#E2E8F0',
-                    color: '#FFFFFF',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  {prefs.showStatsSection && <Check size={13} strokeWidth={3} />}
                 </span>
               </button>
             </div>
