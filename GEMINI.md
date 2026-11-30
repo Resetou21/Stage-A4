@@ -26,7 +26,8 @@ Il est chargé automatiquement à chaque session et pour chaque agent intervenan
 
 | Hub | Dossier Local | App ID Monday | Version ID CDN | URL de Production Live |
 | :--- | :--- | :--- | :--- | :--- |
-| **Hub Global (Portail Multi-Hubs)** | `Hub-Global-Facility` | `12725463` | `20500380` | `https://v298446e1525d36d3d322f957b4290909.cdn2.monday.app` |
+| **Hub Global (Portail Multi-Hubs — PROD)** | `Hub-Global-Facility` | `12725463` | `20500380` | `https://v298446e1525d36d3d322f957b4290909.cdn2.monday.app` |
+| **Hub Global (TEST / Recette)** | `Hub-Global-Facility` (`npm run deploy:test`) | `12906174` | `20949231` | `https://v5e39f5033e1398f2737cfce1acb4602b.cdn2.monday.app` |
 | **Hub Responsable de Secteur** (unifié toutes animatrices) | `Backup-Hub-de-natacha-code` | `12538620` | `19760498` | `https://v4f02898b5089caaa1aab8b5114da62ee.cdn2.monday.app` |
 | **ERP Parc Matériel** (Atelier / Parc Machines) | `ERP-Monday` | `12514584` | `20004306` | `https://vb0e51dbd8fbf57664b5ec275468cb683.cdn2.monday.app` |
 | **Hub Facturation & Flotte (Christine)** | `Hub-Christine` | `12742359` | `20267872` | `https://v22ee6623695ca4f24afdcef705ad37ad.cdn2.monday.app` |
@@ -40,6 +41,7 @@ Il est chargé automatiquement à chaque session et pour chaque agent intervenan
 4. Mettre à jour cette table de cartographie dans `AGENTS.md` et `GEMINI.md` avec son App ID, Version ID et URL de production live.
 
 *Note déploiement : Sur Windows, toujours exécuter `npm run deploy` avec `BypassSandbox: true` pour accéder au réseau et aux serveurs Monday CDN.*
+*Règle d'or TEST ➔ PROD (`Hub-Global-Facility`) : Pour toute nouveauté ou gros ajustement, déployer d'abord sur **TEST** (`npm run deploy:test` ➔ Version `20949231`, badge orange `TEST` dans le header), faire valider par l'utilisateur, puis promouvoir sur **PROD** (`npm run deploy:prod` ➔ Version `20500380`).*
 *Règle d'or Espaces de travail : Dans Monday Administration -> Gestion des applications -> [Nom du Hub] -> Gestion des applications, TOUJOURS cocher « Tous les espaces de travail ». Si l'app est restreinte à un espace spécifique (ex: Animatrices), Monday bloque silencieusement les requêtes cross-workspaces (ex: Enchantement client) pour tous les utilisateurs autres que le développeur créateur.*
 
 ---
@@ -248,6 +250,11 @@ Lors de la validation d'une fiche de contrôle dans le Hub :
   * Retrait automatique des salariés `Sorti` de tous leurs groupes + vue d'affectation des nouveaux salariés pour Mélanie.
   * Envoi WhatsApp multi-salariés ou par groupe + case à cocher **« Message suivi »** (pastille info) remontant dans le **Dossier Salarié RH**.
   * Suivi chez l'expéditeur du nombre de **Reçus / Non lus + liste nominative des non lus** (mode gratuit `wa.me` manuel ou automatique via Meta WhatsApp Business API selon décision Direction).
+
+### F. Feuille de Route Version Finale — Boîte de Réception & Alertes Personnalisées (Style Pennylane)
+* **Concept cible (Hub Global, version finale)** : Un centre de notifications / **Boîte de réception** personnel dans le header du Hub Global, inspiré de Pennylane :
+  * Onglets : **À faire** / **@ Mentions** / **Alertes** (filtrées par Hubs autorisés de la personne) / **Nouveautés** (uniquement celles qui la concernent).
+  * Filtre `Non lues & lues` + icône roue crantée pour **personnaliser ses alertes** par collaborateur et par Hub.
 
 
 
