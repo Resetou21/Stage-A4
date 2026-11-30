@@ -9,8 +9,9 @@ const NAV = [
   { href: '#formulaires', label: 'Formulaires', shortLabel: 'Formulaires' },
   { href: '#visites', label: 'Visites clients', shortLabel: 'Visites' },
   { href: '#chantiers', label: 'Tableau complet chantier', shortLabel: 'Chantiers' },
-  { href: '#inventaire', label: 'Stocks & inventaires', shortLabel: 'Stocks' },
-  { href: '#atelier', label: 'Matériel & Atelier', shortLabel: 'Atelier' },
+  { href: '#inventaire', label: 'Conso', shortLabel: 'Conso' },
+  { href: '#atelier', label: 'Matériel', shortLabel: 'Matériel' },
+  { href: '#accompagnement', label: 'WhatsApp', shortLabel: 'WhatsApp' },
 ];
 
 export default function AlertsCenter({ firstName }: { firstName: string }) {

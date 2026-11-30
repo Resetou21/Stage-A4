@@ -34,6 +34,8 @@ import {
 
 interface CommercialHubViewProps {
   monday: any;
+  initialSection?: string;
+  sectionNonce?: number;
 }
 
 const formatNumber = (n: number): string =>
@@ -66,7 +68,7 @@ const buildBreakdown = (
   return { rows, missingCount, knownTotal: items.length - missingCount };
 };
 
-export default function CommercialHubView({ monday }: CommercialHubViewProps) {
+export default function CommercialHubView({ monday, initialSection, sectionNonce }: CommercialHubViewProps) {
   const initialCache = getCachedCommercialData();
   const [items, setItems] = useState<ChantierCommercial[]>(() => initialCache?.items || []);
   const [loading, setLoading] = useState<boolean>(() => !initialCache);
@@ -78,6 +80,17 @@ export default function CommercialHubView({ monday }: CommercialHubViewProps) {
   const [selectedAnim, setSelectedAnim] = useState<string>('all');
   const [selectedCa, setSelectedCa] = useState<string>('all');
   const [activeTab, setActiveTab] = useState<'actifs' | 'nouveaux' | 'perdus' | 'sensibles'>('actifs');
+
+  const scrollToCommercialSection = (id: string) => {
+    const el = document.getElementById(`commercial-sec-${id}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  useEffect(() => {
+    if (!initialSection) return;
+    const t = window.setTimeout(() => scrollToCommercialSection(initialSection), 180);
+    return () => window.clearTimeout(t);
+  }, [initialSection, sectionNonce]);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const loadData = async (force = false) => {
@@ -520,8 +533,49 @@ export default function CommercialHubView({ monday }: CommercialHubViewProps) {
         </div>
       </div>
 
+      {/* Raccourcis rapides en haut d'écran (style Hub Animatrices) */}
+      <nav
+        aria-label="Raccourcis Hub Commercial"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          flexWrap: 'wrap',
+          backgroundColor: '#FFFFFF',
+          border: '1px solid #D7EAF5',
+          borderRadius: '14px',
+          padding: '8px 14px',
+          marginBottom: '16px',
+        }}
+      >
+        {[
+          { id: 'kpis', label: 'Indicateurs' },
+          { id: 'graphiques', label: 'Graphiques' },
+          { id: 'portefeuille', label: 'Portefeuille chantiers' },
+        ].map((nav) => (
+          <button
+            key={nav.id}
+            type="button"
+            onClick={() => scrollToCommercialSection(nav.id)}
+            style={{
+              padding: '6px 12px',
+              borderRadius: '999px',
+              border: '1px solid #D7EAF5',
+              backgroundColor: '#F4F9FC',
+              color: '#1B4565',
+              fontSize: '12px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            {nav.label}
+          </button>
+        ))}
+      </nav>
+
       {/* Barre de filtres custom FacilitySelect (zéro <select> natif) */}
       <div
+        id="commercial-sec-kpis"
         style={{
           backgroundColor: '#FFFFFF',
           borderRadius: '14px',
@@ -761,11 +815,13 @@ export default function CommercialHubView({ monday }: CommercialHubViewProps) {
 
           {/* Ligne 1 : 2 Grands Graphiques SVG Interactifs (Gains vs Pertes + Donut Tranches CA) */}
           <div
+            id="commercial-sec-graphiques"
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 440px), 1fr))',
               gap: '16px',
               marginBottom: '18px',
+              scrollMarginTop: '20px',
             }}
           >
             <GainsLossesBarChart
@@ -818,6 +874,7 @@ export default function CommercialHubView({ monday }: CommercialHubViewProps) {
           </div>
 
           {/* Explorateur de Portefeuille */}
+          <div id="commercial-sec-portefeuille" style={{ scrollMarginTop: '20px' }} />
           <div
             style={{
               backgroundColor: '#FFFFFF',

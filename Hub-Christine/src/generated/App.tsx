@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import BornesCard from "@generated/components/BornesCard";
 import ChargemapCard from "@generated/components/ChargemapCard";
 import SaisieVehiculeButton from "@generated/components/SaisieVehiculeButton";
@@ -22,10 +22,41 @@ import {
 
 const LOGO = 'https://files-public.monday.com/euc1/4853404b-84ea-4006-aab2-0e6de2c4dfdb/Facility-logo_couleur01.svg';
 
+const CHRISTINE_NAV = [
+  { href: '#saisie-vehicule', label: 'Saisie véhicule' },
+  { href: '#chargemap', label: 'Chargemap' },
+  { href: '#total', label: 'TotalEnergies' },
+  { href: '#wellborne', label: 'Wellborne' },
+  { href: '#reparations', label: 'Réparations' },
+];
+
 export default function App() {
   const [antiDoublonOpen, setAntiDoublonOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
+
+  const scrollToSection = (sectionId: string) => {
+    const clean = sectionId.replace(/^#/, '').trim();
+    if (!clean) return;
+    const el = document.getElementById(clean);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const initial = params.get('section') || window.location.hash.replace('#', '');
+      if (initial) window.setTimeout(() => scrollToSection(initial), 300);
+    } catch {}
+
+    const onMsg = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'FACILITY_NAVIGATE_SECTION' && typeof event.data.section === 'string') {
+        scrollToSection(event.data.section);
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
 
   const handleRefresh = () => {
     setRefreshing(true);
@@ -76,6 +107,25 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Barre de raccourcis rapide en haut d'écran (style Hub Animatrices) */}
+      <nav
+        aria-label="Navigation rapide Hub Facturation"
+        className="sticky top-[57px] sm:top-[65px] z-10 border-b border-border bg-card/95 backdrop-blur"
+      >
+        <div className="mx-auto flex max-w-7xl items-center gap-2 overflow-x-auto px-3.5 py-2 sm:gap-5 sm:px-6 lg:px-8">
+          {CHRISTINE_NAV.map((item) => (
+            <button
+              key={item.href}
+              type="button"
+              onClick={() => scrollToSection(item.href)}
+              className="shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-bold text-foreground/85 transition hover:bg-primary/10 hover:text-primary cursor-pointer sm:text-sm"
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </nav>
 
       {/* Contenu principal */}
       <main className="relative mx-auto max-w-7xl px-3.5 py-5 pb-28 sm:px-6 sm:py-8 sm:pb-10 lg:px-8">
@@ -213,27 +263,27 @@ export default function App() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 items-stretch">
             {/* 1. Saisie véhicule (avec tri naturel et champs obligatoires) */}
-            <div className="flex w-full">
+            <div id="saisie-vehicule" className="flex w-full scroll-mt-28">
               <SaisieVehiculeButton />
             </div>
 
             {/* 2. Factures Chargemap (validation Vincent) */}
-            <div className="flex w-full">
+            <div id="chargemap" className="flex w-full scroll-mt-28">
               <ChargemapCard key={`cm-${refreshKey}`} variant="chargemap" />
             </div>
 
             {/* 3. Factures Total (2 quinzaines par mois : 15 et 30) */}
-            <div className="flex w-full">
+            <div id="total" className="flex w-full scroll-mt-28">
               <ChargemapCard key={`tot-${refreshKey}`} variant="total" />
             </div>
 
             {/* 4. Montant Wellborne (filtre < 15-05, compteur mensuel et 4000+ lignes) */}
-            <div className="flex w-full">
+            <div id="wellborne" className="flex w-full scroll-mt-28">
               <BornesCard key={`wb-${refreshKey}`} />
             </div>
 
             {/* 5. Nouvel onglet Réparations Matériel (alerte Hub de Christophe) */}
-            <div className="flex w-full md:col-span-2 lg:col-span-2">
+            <div id="reparations" className="flex w-full md:col-span-2 lg:col-span-2 scroll-mt-28">
               <ReparationsCard key={`rep-${refreshKey}`} />
             </div>
           </div>

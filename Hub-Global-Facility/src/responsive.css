@@ -15,14 +15,74 @@ html, body, #root {
   height: 100%;
   margin: 0;
   padding: 0;
-  overflow-x: hidden !important;
-  max-width: 100vw !important;
+  overflow: hidden !important;
+  max-width: 100% !important;
   width: 100% !important;
   font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color: #1B4565;
   background-color: #F4F9FC;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+.hub-app-shell {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: #F4F9FC;
+  overflow: hidden;
+}
+
+.hub-master-header {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.header-actions-group {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* ============================================ */
+/* Tablette / Panneau Monday ouvert (< 1120px)  */
+/* Empêche tout étirement ou débordement header */
+/* ============================================ */
+@media (max-width: 1120px) {
+  .hub-master-header {
+    padding: 0 12px !important;
+    gap: 8px !important;
+  }
+
+  .header-brand-text {
+    display: none !important;
+  }
+
+  .header-actions-group {
+    gap: 6px !important;
+  }
+
+  .header-actions-group .ui-btn {
+    padding: 6px 9px !important;
+  }
+}
+
+@media (max-width: 960px) {
+  .header-btn-label {
+    display: none !important;
+  }
+
+  .header-actions-group .ui-btn {
+    padding: 5px 8px !important;
+    min-width: 32px !important;
+    justify-content: center !important;
+  }
 }
 
 h1, h2, h3, h4, h5, h6 {
@@ -520,14 +580,14 @@ h1, h2, h3, h4, h5, h6 {
   .hub-home-container {
     padding: 12px 12px 128px 12px !important;
     width: 100% !important;
-    max-width: 100vw !important;
+    max-width: 100% !important;
     box-sizing: border-box !important;
   }
 
   .hub-view-container {
     padding: 14px 12px 132px 12px !important;
     width: 100% !important;
-    max-width: 100vw !important;
+    max-width: 100% !important;
     box-sizing: border-box !important;
   }
 

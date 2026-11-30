@@ -241,8 +241,8 @@ Lors de la validation d'une fiche de contrôle dans le Hub :
 * **Harmonisation stricte des Immatriculations** :
   * Toutes les liaisons (contrôles visuels, interventions atelier, consommations carburant/bornes, charges fixes, géolocalisation) doivent obligatoirement s'appuyer sur la **plaque d'immatriculation officielle** (format `AA-123-AA`) et non sur un simple numéro de flotte interne, afin d'éliminer tout biais dans le top des consommations importantes.
 
-### E. Feuille de Route Espace Salariés & RH / Groupes WhatsApp (À finaliser après réunion du 01/12 & arrivée compte Mélanie)
-* **Espace déjà créé dans le Hub Global (`SalariesHubView.tsx`)** : branché sur `Pole RH` (`8288835`) → `👥 Liste des Salariés` (`5108574616`) & `📚 Accompagnements & Messages WhatsApp` (`5108574626`).
+### E. Feuille de Route Enchantement Salarié & RH / Groupes WhatsApp (À finaliser après réunion du 01/12 & arrivée compte Mélanie)
+* **Espace déjà créé dans le Hub Global (`SalariesHubView.tsx`)** : branché sur `Enchantement salarié` (`8288835`, ex-`Pole RH`) → `👥 Liste des Salariés` (`5108574616`) & `📚 Accompagnements & Messages WhatsApp` (`5108574626`). Socle partagé pour RH, Animatrices et Hub Véhicules.
 * **Prochaine étape (après validation mardi 01/12)** :
   * Tableau `📣 Groupes de Diffusion Salariés` relié à `👥 Liste des Salariés` (création/modification réservée exclusivement à **Mélanie (RH)** + Admins, pastille d'information chez les autres utilisateurs).
   * Retrait automatique des salariés `Sorti` de tous leurs groupes + vue d'affectation des nouveaux salariés pour Mélanie.

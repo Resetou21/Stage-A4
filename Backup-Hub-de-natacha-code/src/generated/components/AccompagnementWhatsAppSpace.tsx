@@ -886,32 +886,12 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
         </button>
       </div>
 
-      {/* Onglets */}
+      {/* Onglets (Bibliothèque & Annuaire RH centralisés côté Enchantement Salarié) */}
       <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/40 px-4 py-2.5 sm:px-6">
-        {[
-          { id: 'compose' as const, label: 'Nouvel accompagnement', icon: Send },
-          { id: 'library' as const, label: `Bibliothèque (${history.length})`, icon: BookOpen },
-          { id: 'salaries' as const, label: `Annuaire RH & Import Excel (${activeSalaries.length})`, icon: Users },
-        ].map((t) => {
-          const Icon = t.icon;
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-all',
-                active
-                  ? 'bg-primary text-primary-foreground shadow-sm'
-                  : 'bg-background text-foreground border border-border hover:bg-muted'
-              )}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{t.label}</span>
-            </button>
-          );
-        })}
+        <div className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-bold text-primary-foreground shadow-sm">
+          <Send className="h-3.5 w-3.5" />
+          <span>Nouvel accompagnement</span>
+        </div>
       </div>
 
       {loading && salaries.length === 0 ? (
@@ -932,13 +912,6 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                     <label className="text-xs font-extrabold uppercase tracking-wide text-primary">
                       1. Salarié concerné
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => setTab('salaries')}
-                      className="text-xs font-bold text-primary hover:underline"
-                    >
-                      Annuaire RH / Import Excel
-                    </button>
                   </div>
 
                   <PillSelect

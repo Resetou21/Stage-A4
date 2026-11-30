@@ -22,6 +22,8 @@ interface SalariesHubViewProps {
   monday: any;
   favoriteWidgets?: string[];
   onToggleFavorite?: (widgetId: string) => void;
+  initialSection?: string;
+  sectionNonce?: number;
 }
 
 interface RhSalarie {
@@ -59,8 +61,18 @@ export default function SalariesHubView({
   monday,
   favoriteWidgets = [],
   onToggleFavorite,
+  initialSection,
+  sectionNonce,
 }: SalariesHubViewProps) {
-  const [activeTab, setActiveTab] = useState<SubTab>('annuaire');
+  const [activeTab, setActiveTab] = useState<SubTab>(() =>
+    initialSection === 'dossier' || initialSection === 'groupes' ? initialSection : 'annuaire'
+  );
+
+  useEffect(() => {
+    if (initialSection === 'annuaire' || initialSection === 'dossier' || initialSection === 'groupes') {
+      setActiveTab(initialSection);
+    }
+  }, [initialSection, sectionNonce]);
   const [salaries, setSalaries] = useState<RhSalarie[]>([]);
   const [messages, setMessages] = useState<AccompagnementLog[]>([]);
   const [loading, setLoading] = useState<boolean>(true);

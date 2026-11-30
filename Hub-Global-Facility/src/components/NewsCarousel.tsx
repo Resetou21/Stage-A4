@@ -12,6 +12,7 @@ import {
   fetchCustomNews,
   fmtNewsDateFr,
   getNewsCategoryStyle,
+  isNewsExpired,
   readCachedCustomNews,
 } from '../services/newsService';
 
@@ -77,7 +78,10 @@ export default function NewsCarousel({
     };
   }, [monday]);
 
-  const activeCustomNews = useMemo(() => customNews.filter((n) => n.active), [customNews]);
+  const activeCustomNews = useMemo(
+    () => customNews.filter((n) => n.active && !isNewsExpired(n)),
+    [customNews]
+  );
 
   const slides: NewsSlide[] = useMemo(() => {
     const base: NewsSlide[] = [];

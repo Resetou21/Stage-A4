@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Truck,
-  ExternalLink,
   ChevronDown,
   Eye,
   ClipboardList,
@@ -11,24 +9,29 @@ import {
   Wallet,
   ListFilter,
   BarChart3,
-  MapPin,
   X,
   type LucideIcon,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { countPlans } from '@generated/server/vehicles';
 import {
   getFleetOverviewData,
   getStoredOverview,
   type FleetOverviewData,
 } from '@generated/server/vehicleDashboard';
+import {
+  createSingleFixedCharge,
+  getFixedChargesStatus,
+} from '@generated/server/syncFixedCharges';
+import { clearBoardCache } from '@api/mondayApi';
 import OpenPlansList from '@generated/components/OpenPlansList';
 import { cn } from '@lib/utils';
 import ChargemapCost from '@generated/components/ChargemapCost';
 import TopVehicles from '@generated/components/TopVehicles';
-import SyncFixedChargesModal from '@generated/components/SyncFixedChargesModal';
 import VehicleDashboardPanel, { type DashboardChartId } from '@generated/components/VehicleDashboardPanel';
 
-const DASHBOARD_URL = 'https://groupefacility.monday.com/overviews/11196786';
+const AUTO_FIXED_MONTH_KEY = 'hub_vincent_auto_fixed_month_v2';
+let autoFixedSyncInFlight = false;
 
 type DetailPanel =
   | { type: 'plans'; kind: 'open' | 'done' }
@@ -212,6 +215,46 @@ export default function VehiclesCard() {
     };
   }, []);
 
+  // Synchronisation 100 % automatique & silencieuse des charges fixes mensuelles (1 contrôle par mois, anti-doublon strict)
+  useEffect(() => {
+    if (autoFixedSyncInFlight) return;
+    const now = new Date();
+    const curMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    try {
+      if (localStorage.getItem(AUTO_FIXED_MONTH_KEY) === curMonthKey) return;
+    } catch {}
+
+    autoFixedSyncInFlight = true;
+    (async () => {
+      try {
+        const st = await getFixedChargesStatus({});
+        if (st && st.missingItems.length > 0) {
+          let created = 0;
+          for (const item of st.missingItems) {
+            await createSingleFixedCharge({
+              data: {
+                plate: item.plate,
+                monthDate: item.monthDate,
+                monthlyCost: item.monthlyCost,
+              },
+            });
+            created++;
+            await new Promise((r) => setTimeout(r, 85));
+          }
+          clearBoardCache();
+          toast.success(`Charges fixes mensuelles synchronisées automatiquement (${created} ligne${created > 1 ? 's' : ''}).`);
+        }
+        try {
+          localStorage.setItem(AUTO_FIXED_MONTH_KEY, curMonthKey);
+        } catch {}
+      } catch (err) {
+        console.warn('[Hub Véhicules] Auto-sync charges fixes différée :', err);
+      } finally {
+        autoFixedSyncInFlight = false;
+      }
+    })();
+  }, []);
+
   const togglePlans = (kind: 'open' | 'done') => {
     setDetail((cur) => (cur?.type === 'plans' && cur.kind === kind ? null : { type: 'plans', kind }));
   };
@@ -234,41 +277,8 @@ export default function VehiclesCard() {
         <h2 className="text-xl font-bold">Suivi des véhicules</h2>
       </div>
 
-      {/* Header */}
-      <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-start gap-4">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-secondary text-primary">
-            <Truck className="h-6 w-6" />
-          </div>
-          <p className="min-w-0 text-sm">
-            Consultez le tableau de bord de suivi de la flotte : kilométrage, entretiens, coûts et affectations des véhicules.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5 sm:shrink-0">
-          <button
-            type="button"
-            onClick={() => document.getElementById('section-geoloc')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-            className="inline-flex items-center gap-1.5 rounded-[var(--radius-md)] border border-border bg-background px-3.5 py-2 text-xs font-bold text-foreground transition hover:bg-muted shadow-xs cursor-pointer"
-            title="Accéder au module Géolocalisation & Horaires"
-          >
-            <MapPin className="h-4 w-4 text-primary" />
-            <span>Géoloc &amp; Horaires</span>
-          </button>
-          <SyncFixedChargesModal />
-          <a
-            href={DASHBOARD_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-[var(--radius-md)] bg-primary px-5 text-sm font-bold text-primary-foreground transition hover:brightness-95 sm:w-auto"
-          >
-            Ouvrir le tableau de bord
-            <ExternalLink className="h-4 w-4" />
-          </a>
-        </div>
-      </div>
-
       {/* Grille principale : KPIs & Accès Énergie à gauche | Tableau de bord Graphique interactif à droite */}
-      <div className={cn('mt-7 grid grid-cols-1 gap-5', !chartExpanded && 'lg:grid-cols-12 lg:items-stretch')}>
+      <div className={cn('mt-2 grid grid-cols-1 gap-5', !chartExpanded && 'lg:grid-cols-12 lg:items-stretch')}>
         {/* Colonne Gauche : Contrôles visuels + Plans d'action + Consommations Électrique / Total */}
         <div className={cn('flex flex-col gap-3.5', !chartExpanded ? 'lg:col-span-5' : 'grid grid-cols-1 md:grid-cols-3')}>
           <ControlsTile
@@ -297,10 +307,11 @@ export default function VehiclesCard() {
             />
           </div>
 
-          {/* Accès rapide Électrique & Total (Coût + Tous les véhicules sans doublon Graphiques) */}
+          {/* Accès rapide Électrique & Thermique (Coût + Tous les véhicules sans doublon Graphiques) */}
           <div
+            id="details-energie"
             className={cn(
-              'rounded-[var(--radius-xl)] border border-border bg-background p-3.5',
+              'scroll-mt-20 rounded-[var(--radius-xl)] border border-border bg-background p-3.5',
               chartExpanded && 'md:col-span-3',
             )}
           >
@@ -346,11 +357,11 @@ export default function VehiclesCard() {
                 </div>
               </div>
 
-              {/* Total / Carburant */}
+              {/* Thermique / Carburant */}
               <div className="rounded-lg border border-border/80 bg-card p-2.5">
                 <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[#D66927]">
                   <Fuel className="h-3.5 w-3.5 shrink-0" />
-                  <span>Total</span>
+                  <span>Thermique</span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   <button
@@ -388,7 +399,7 @@ export default function VehiclesCard() {
         </div>
 
         {/* Colonne Droite (ou Pleine Largeur si Agrandi) : Tous les graphiques du Dashboard Suivi des véhicules */}
-        <div className={cn('flex min-w-0', !chartExpanded && 'lg:col-span-7')}>
+        <div id="graphiques-flotte" className={cn('flex min-w-0 scroll-mt-20', !chartExpanded && 'lg:col-span-7')}>
           <VehicleDashboardPanel
             activeTab={activeChart}
             onTabChange={setActiveChart}
@@ -400,7 +411,7 @@ export default function VehiclesCard() {
         </div>
       </div>
 
-      {/* Panneau de détail pleine largeur (Plans d'action ou Coût / Tous les véhicules Électrique & Total) */}
+      {/* Panneau de détail pleine largeur (Plans d'action ou Coût / Tous les véhicules Électrique & Thermique) */}
       {detail && (
         <div className="mt-6 border-t border-border/80 pt-5">
           <div className="mb-3 flex items-center justify-between gap-2">
@@ -409,7 +420,7 @@ export default function VehiclesCard() {
                 ? detail.kind === 'open'
                   ? 'Plans d’action en cours'
                   : 'Plans d’action faits ces 2 derniers mois'
-                : `${detail.src === 'chargemap' ? 'Électrique' : 'Total'} · ${
+                : `${detail.src === 'chargemap' ? 'Électrique' : 'Thermique'} · ${
                     detail.view === 'cout' ? 'Coût mensuel' : 'Consommation de tous les véhicules'
                   }`}
             </p>

@@ -11,12 +11,33 @@ import { clearBoardCache } from '@api/mondayApi';
 const monday = mondaySdk();
 const LOGO = 'https://files-public.monday.com/euc1/4853404b-84ea-4006-aab2-0e6de2c4dfdb/Facility-logo_couleur01.svg';
 
+const NAV_ITEMS = [
+  { href: '#suivi-vehicules', label: 'Suivi véhicules' },
+  { href: '#graphiques-flotte', label: 'Graphiques & Indicateurs' },
+  { href: '#details-energie', label: 'Détails Énergie' },
+  { href: '#section-geoloc', label: 'Géoloc & Horaires' },
+];
+
 export default function App() {
   const [lastSync, setLastSync] = useState(() =>
     new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
   );
   const [refreshing, setRefreshing] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+
+  const scrollToSection = (sectionId: string) => {
+    const clean = sectionId.replace(/^#/, '').trim();
+    if (!clean) return;
+    const tryScroll = (attempt = 0) => {
+      const el = document.getElementById(clean);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (attempt < 6) {
+        window.setTimeout(() => tryScroll(attempt + 1), 200);
+      }
+    };
+    tryScroll();
+  };
 
   useEffect(() => {
     try {
@@ -25,6 +46,22 @@ export default function App() {
     } catch {
       // ignore
     }
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const initialSection = params.get('section') || window.location.hash.replace('#', '');
+      if (initialSection) {
+        window.setTimeout(() => scrollToSection(initialSection), 350);
+      }
+    } catch {}
+
+    const onMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'FACILITY_NAVIGATE_SECTION' && typeof event.data.section === 'string') {
+        scrollToSection(event.data.section);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
   }, []);
 
   const handleRefresh = async () => {
@@ -94,18 +131,37 @@ export default function App() {
         </div>
       </header>
 
-      <main className="relative mx-auto max-w-7xl px-4 py-8 pb-28 sm:px-8 sm:py-14">
+      {/* Barre de raccourcis rapide en haut d'écran (style Hub Animatrices) */}
+      <nav
+        aria-label="Navigation rapide Hub Véhicules"
+        className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur"
+      >
+        <div className="mx-auto flex max-w-7xl items-center gap-2 overflow-x-auto px-4 py-2.5 sm:gap-6 sm:px-8">
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.href}
+              type="button"
+              onClick={() => scrollToSection(item.href)}
+              className="shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-bold text-foreground/85 transition hover:bg-primary/10 hover:text-primary cursor-pointer sm:text-sm"
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      <main className="relative mx-auto max-w-7xl px-4 py-8 pb-28 sm:px-8 sm:py-12">
         <h1 className="text-3xl font-extrabold uppercase tracking-tight sm:text-5xl">Hub Véhicules</h1>
         <div className="mt-3 h-1 w-24 rounded-full bg-[hsl(var(--brand-blue))]" />
         <p className="mt-4 max-w-xl text-base font-semibold italic text-primary">
           Pilotage parc véhicules, coûts flotte &amp; géolocalisation GPS.
         </p>
 
-        <section className="mt-12">
+        <section id="suivi-vehicules" className="mt-10 scroll-mt-20">
           <VehiclesCard key={`veh-${refreshKey}`} />
         </section>
 
-        <section className="mt-14">
+        <section className="mt-14 scroll-mt-20">
           <GeolocCard key={`geo-${refreshKey}`} />
         </section>
       </main>

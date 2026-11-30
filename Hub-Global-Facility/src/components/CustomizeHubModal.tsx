@@ -185,48 +185,6 @@ export default function CustomizeHubModal({
 
         {/* Body */}
         <div style={{ padding: '18px 22px', overflowY: 'auto', flex: 1, backgroundColor: '#F4F9FC', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          {/* Blocs visibles */}
-          <div>
-            <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '8px' }}>
-              Modules d’accueil affichés
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => onUpdatePrefs({ ...prefs, showNewsCarousel: !prefs.showNewsCarousel })}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px 12px',
-                  borderRadius: '12px',
-                  border: prefs.showNewsCarousel ? '1.5px solid #39A9DC' : '1px solid #CBD5E1',
-                  backgroundColor: '#FFFFFF',
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                }}
-              >
-                <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#1B4565' }}>
-                  Carrousel d’actualités
-                </span>
-                <span
-                  style={{
-                    width: '22px',
-                    height: '22px',
-                    borderRadius: '6px',
-                    backgroundColor: prefs.showNewsCarousel ? '#39A9DC' : '#E2E8F0',
-                    color: '#FFFFFF',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  {prefs.showNewsCarousel && <Check size={13} strokeWidth={3} />}
-                </span>
-              </button>
-            </div>
-          </div>
-
           {/* Liste des Hubs autorisés */}
           <div>
             <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '8px' }}>

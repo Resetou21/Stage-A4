@@ -31,6 +31,8 @@ interface FinanceHubViewProps {
   monday: any;
   favoriteWidgets: string[];
   onToggleFavorite: (widgetId: string) => void;
+  initialSection?: string;
+  sectionNonce?: number;
 }
 
 type ActivePanel = 'losses' | 'gains' | 'ca' | 'res';
@@ -450,12 +452,28 @@ export default function FinanceHubView({
   monday,
   favoriteWidgets,
   onToggleFavorite,
+  initialSection,
+  sectionNonce,
 }: FinanceHubViewProps) {
   const [bundle, setBundle] = useState<FinanceOverviewBundle | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activePanel, setActivePanel] = useState<ActivePanel>('ca');
+
+  useEffect(() => {
+    if (!initialSection) return;
+    if (initialSection === 'losses' || initialSection === 'gains' || initialSection === 'ca' || initialSection === 'res') {
+      setActivePanel(initialSection);
+      window.setTimeout(() => {
+        document.getElementById('finance-detail-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 160);
+    } else if (initialSection === 'reunion') {
+      window.setTimeout(() => {
+        document.getElementById('finance-reunion-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 160);
+    }
+  }, [initialSection, sectionNonce]);
 
   // Recherche dans pertes / gains
   const [searchQuery, setSearchQuery] = useState('');
@@ -623,6 +641,69 @@ export default function FinanceHubView({
           <span>Actualiser</span>
         </button>
       </div>
+
+      {/* Raccourcis rapides en haut d'écran (style Hub Animatrices) */}
+      <nav
+        aria-label="Raccourcis Zone Finance"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          flexWrap: 'wrap',
+          backgroundColor: '#FFFFFF',
+          border: '1px solid #D7EAF5',
+          borderRadius: '14px',
+          padding: '8px 14px',
+          marginBottom: '18px',
+        }}
+      >
+        {[
+          { id: 'losses' as const, label: 'Coût non-qualité' },
+          { id: 'gains' as const, label: 'Gains financiers' },
+          { id: 'ca' as const, label: 'CA vs Budget' },
+          { id: 'res' as const, label: 'Résultat vs Budget' },
+        ].map((nav) => {
+          const active = activePanel === nav.id;
+          return (
+            <button
+              key={nav.id}
+              type="button"
+              onClick={() => {
+                setActivePanel(nav.id);
+                document.getElementById('finance-detail-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              style={{
+                padding: '6px 12px',
+                borderRadius: '999px',
+                border: active ? '1.5px solid #39A9DC' : '1px solid #D7EAF5',
+                backgroundColor: active ? '#1B4565' : '#F4F9FC',
+                color: active ? '#FFFFFF' : '#1B4565',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {nav.label}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => document.getElementById('finance-reunion-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+          style={{
+            padding: '6px 12px',
+            borderRadius: '999px',
+            border: '1px solid #F7AC37',
+            backgroundColor: '#FEF6E7',
+            color: '#B87414',
+            fontSize: '12px',
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+        >
+          Réunion d’associés
+        </button>
+      </nav>
 
       {error && (
         <div
@@ -915,6 +996,7 @@ export default function FinanceHubView({
 
         {/* Tuile 4 : Réunion d'associés */}
         <div
+          id="finance-reunion-card"
           style={{
             backgroundColor: '#FFFFFF',
             borderRadius: '16px',
@@ -1087,12 +1169,14 @@ export default function FinanceHubView({
 
       {/* Panneau de détail actif */}
       <div
+        id="finance-detail-panel"
         style={{
           backgroundColor: '#FFFFFF',
           borderRadius: '18px',
           border: '1.5px solid #D7EAF5',
           padding: '22px 24px',
           boxShadow: '0 4px 18px rgba(27,69,101,0.05)',
+          scrollMarginTop: '20px',
         }}
       >
         <div

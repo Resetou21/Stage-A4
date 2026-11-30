@@ -541,14 +541,13 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
       const elecMonthly = Array.from({ length: 12 }, () => 0);
       const wellMonthly = Array.from({ length: 12 }, () => 0);
 
-      // Highest Km relevé per plate (matching Monday's MAX Km relevé widget logic)
-      const maxKmMap = new Map<string, { km: number; date: string }>();
+      // Historique des Km relevés par plaque (pour exclure les relevés antérieurs à la date d'acquisition, ex: réaffectation #19 -> HL-982-ZP)
+      const kmHistoryMap = new Map<string, Array<{ km: number; date: string }>>();
       const recordKm = (plate: string, km: number, dateStr: string) => {
         if (!plate || plate === '0' || Number.isNaN(km) || km <= 0) return;
-        const prev = maxKmMap.get(plate);
-        if (!prev || km > prev.km) {
-          maxKmMap.set(plate, { km, date: dateStr || prev?.date || '' });
-        }
+        const list = kmHistoryMap.get(plate) || [];
+        list.push({ km, date: dateStr || '' });
+        kmHistoryMap.set(plate, list);
       };
 
       const cvKmItems = cvKmRes?.boards?.[0]?.items_page?.items || [];
@@ -687,13 +686,24 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
         return { label, carburant: carb, chargemap: cm, wellborne: wb, total: carb + cm + wb };
       });
 
-      // Suivi km prévus LLD : calcul exact (mois depuis acquisition * kmAn / 12) vs Km relevé
+      // Suivi km prévus LLD : calcul exact (mois depuis acquisition * kmAn / 12) vs Km relevé (post-acquisition uniquement)
       const lldKm: LldKmRow[] = [];
       for (const v of overview.parcList) {
         if (!v.inService || !v.isLld || !v.kmAn || !v.acqDate) continue;
-        const kmRec = maxKmMap.get(v.plate.toUpperCase());
         const acq = parseDateFlexible(v.acqDate);
         if (Number.isNaN(acq.getTime())) continue;
+
+        const allReadings = kmHistoryMap.get(v.plate.toUpperCase()) || [];
+        // Exclure tout relevé antérieur à la date d'acquisition du véhicule actuel (évite les km de l'ancien véhicule sur le même numéro de flotte)
+        const validReadings = allReadings.filter((r) => {
+          if (!r.date) return true;
+          const rd = parseDateFlexible(r.date);
+          return Number.isNaN(rd.getTime()) || rd >= acq;
+        });
+        const kmRec = validReadings.reduce<{ km: number; date: string } | undefined>(
+          (best, cur) => (!best || cur.km > best.km ? cur : best),
+          undefined,
+        );
 
         // Date de référence : date du relevé si disponible et >= acquisition, sinon date du jour
         const refDate = kmRec?.date ? parseDateFlexible(kmRec.date) : now;

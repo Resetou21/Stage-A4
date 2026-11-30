@@ -64,7 +64,7 @@ export const sanitizeUserPrefs = (raw: Partial<UserHubPrefs> | null | undefined)
   return {
     hiddenHubs,
     hubOrder,
-    showNewsCarousel: typeof raw.showNewsCarousel === 'boolean' ? raw.showNewsCarousel : true,
+    showNewsCarousel: true,
     showStatsSection: typeof raw.showStatsSection === 'boolean' ? raw.showStatsSection : true,
     viewMode: raw.viewMode === 'grid' ? 'grid' : 'carousel',
     mobileViewMode: raw.mobileViewMode === 'carousel' ? 'carousel' : 'grid',

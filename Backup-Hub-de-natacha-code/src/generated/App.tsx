@@ -210,6 +210,39 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [currentUser, globalKey]);
 
+  // Navigation directe vers une section depuis le Hub Global (?section=... ou postMessage)
+  useEffect(() => {
+    const scrollToSection = (sectionId: string) => {
+      const clean = sectionId.replace(/^#/, '').trim();
+      if (!clean) return;
+      const tryScroll = (attempt = 0) => {
+        const el = document.getElementById(clean);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        } else if (attempt < 8) {
+          window.setTimeout(() => tryScroll(attempt + 1), 220);
+        }
+      };
+      tryScroll();
+    };
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const initialSection = params.get('section') || window.location.hash.replace('#', '');
+      if (initialSection) {
+        window.setTimeout(() => scrollToSection(initialSection), 450);
+      }
+    } catch {}
+
+    const onMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'FACILITY_NAVIGATE_SECTION' && typeof event.data.section === 'string') {
+        scrollToSection(event.data.section);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
   const handleManualRefresh = () => {
     setRefreshing(true);
     clearBoardCache();

@@ -18,8 +18,37 @@ export interface CustomNewsItem {
   category: string;
   author: string;
   date: string;
+  expiresAt?: string;
   active: boolean;
   imageUrl?: string;
+}
+
+const EXPIRES_MARKER_RE = /\s*\[EXPIRES:(\d{4}-\d{2}-\d{2})\]\s*$/i;
+
+export function decodeNewsContent(raw: string): { content: string; expiresAt?: string } {
+  const str = String(raw || '');
+  const m = str.match(EXPIRES_MARKER_RE);
+  if (!m) return { content: str.trim() };
+  return {
+    content: str.replace(EXPIRES_MARKER_RE, '').trim(),
+    expiresAt: m[1],
+  };
+}
+
+export function encodeNewsContent(content: string, expiresAt?: string): string {
+  const clean = content.replace(EXPIRES_MARKER_RE, '').trim();
+  const exp = (expiresAt || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(exp)) {
+    return `${clean}\n[EXPIRES:${exp}]`;
+  }
+  return clean;
+}
+
+export function isNewsExpired(item: Pick<CustomNewsItem, 'expiresAt'>): boolean {
+  if (!item.expiresAt || !/^\d{4}-\d{2}-\d{2}$/.test(item.expiresAt)) return false;
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return todayIso > item.expiresAt;
 }
 
 export const NEWS_CATEGORIES = [
@@ -126,10 +155,12 @@ export async function fetchCustomNews(monday: any, force = false): Promise<Custo
         imageUrl = fileCv.text.trim();
       }
 
+      const decoded = decodeNewsContent(String(byId.get(NEWS_COLS.content)?.text || ''));
       return {
         id: String(it.id),
         title: String(it.name || '').trim(),
-        content: String(byId.get(NEWS_COLS.content)?.text || '').trim(),
+        content: decoded.content,
+        expiresAt: decoded.expiresAt,
         category: String(byId.get(NEWS_COLS.category)?.text || NEWS_CATEGORIES[0].id).trim(),
         author: String(byId.get(NEWS_COLS.author)?.text || '').trim(),
         date: String(byId.get(NEWS_COLS.date)?.text || '').trim(),
@@ -174,12 +205,14 @@ export async function createCustomNews(
     content: string;
     category: string;
     author: string;
+    expiresAt?: string;
     imageFile?: File | null;
   },
 ): Promise<CustomNewsItem> {
   const todayIso = new Date().toISOString().slice(0, 10);
+  const cleanExp = payload.expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(payload.expiresAt.trim()) ? payload.expiresAt.trim() : undefined;
   const colVals = JSON.stringify({
-    [NEWS_COLS.content]: { text: payload.content.trim() },
+    [NEWS_COLS.content]: { text: encodeNewsContent(payload.content, cleanExp) },
     [NEWS_COLS.category]: payload.category,
     [NEWS_COLS.author]: payload.author,
     [NEWS_COLS.date]: { date: todayIso },
@@ -206,6 +239,7 @@ export async function createCustomNews(
     id: newId,
     title: payload.title.trim(),
     content: payload.content.trim(),
+    expiresAt: cleanExp,
     category: payload.category,
     author: payload.author,
     date: todayIso,
@@ -221,13 +255,15 @@ export async function updateCustomNews(
     title: string;
     content: string;
     category: string;
+    expiresAt?: string;
     imageFile?: File | null;
     existingImageUrl?: string;
   },
-): Promise<{ title: string; content: string; category: string; imageUrl?: string }> {
+): Promise<{ title: string; content: string; category: string; expiresAt?: string; imageUrl?: string }> {
+  const cleanExp = payload.expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(payload.expiresAt.trim()) ? payload.expiresAt.trim() : undefined;
   const colVals = JSON.stringify({
     name: payload.title.trim(),
-    [NEWS_COLS.content]: { text: payload.content.trim() },
+    [NEWS_COLS.content]: { text: encodeNewsContent(payload.content, cleanExp) },
     [NEWS_COLS.category]: payload.category,
   });
 
@@ -248,6 +284,7 @@ export async function updateCustomNews(
     title: payload.title.trim(),
     content: payload.content.trim(),
     category: payload.category,
+    expiresAt: cleanExp,
     imageUrl,
   };
 }

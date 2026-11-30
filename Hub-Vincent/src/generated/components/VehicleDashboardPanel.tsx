@@ -91,7 +91,7 @@ const TABS: { id: DashboardChartId; label: string; shortLabel: string; icon: typ
   { id: 'lldKm', label: 'Suivi km prévus LLD', shortLabel: 'Km LLD', icon: Gauge, needsFin: true },
   { id: 'utilisation', label: 'Utilisation du véhicule', shortLabel: 'Utilisation', icon: Clock },
   { id: 'controls', label: 'Contrôles visuels', shortLabel: 'Contrôles', icon: Eye },
-  { id: 'conso', label: 'Conso Élec / Total (6m)', shortLabel: 'Élec / Total', icon: PlugZap, needsFin: true },
+  { id: 'conso', label: 'Conso Élec / Thermique (6m)', shortLabel: 'Élec / Thermique', icon: PlugZap, needsFin: true },
 ];
 
 type Props = {
@@ -807,7 +807,7 @@ export default function VehicleDashboardPanel({
                     <YAxis type="category" dataKey="plate" width={88} tickLine={false} axisLine={false} fontSize={10} stroke="hsl(var(--foreground))" />
                     <Tooltip
                       cursor={{ fill: 'hsl(var(--muted))' }}
-                      formatter={(v: any) => [eur(Number(v)), consoEnergy === 'elec' ? 'Chargemap (6 mois)' : 'Carburant Total (6 mois)']}
+                      formatter={(v: any) => [eur(Number(v)), consoEnergy === 'elec' ? 'Chargemap (6 mois)' : 'Carburant Thermique (6 mois)']}
                       labelFormatter={(lbl: any) => {
                         const row = consoData.find((r) => r.plate === String(lbl));
                         return row ? `${row.plate}${row.model ? ` — ${row.model}` : ''}` : String(lbl);
@@ -847,7 +847,7 @@ export default function VehicleDashboardPanel({
                 />
                 <Tooltip
                   cursor={{ fill: 'hsl(var(--muted))' }}
-                  formatter={(v: any) => [eur(Number(v)), consoEnergy === 'elec' ? 'Chargemap (6 mois)' : 'Carburant Total (6 mois)']}
+                  formatter={(v: any) => [eur(Number(v)), consoEnergy === 'elec' ? 'Chargemap (6 mois)' : 'Carburant Thermique (6 mois)']}
                   labelFormatter={(lbl: any) => {
                     const row = consoData.find((r) => r.plate === String(lbl));
                     return row ? `${row.plate}${row.model ? ` — ${row.model}` : ''}` : String(lbl);
@@ -1029,7 +1029,7 @@ export default function VehicleDashboardPanel({
                     consoEnergy === 'total' ? 'bg-[#D66927] text-white' : 'text-muted-foreground hover:text-foreground',
                   )}
                 >
-                  Total
+                  Thermique
                 </button>
               </div>
               <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-[11px] font-bold">

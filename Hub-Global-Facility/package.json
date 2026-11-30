@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:test": "vite build --mode test",
     "deploy": "vite build && npx @mondaycom/apps-cli code:push -d dist -i 20500380 -c -z eu -f",
+    "deploy:prod": "vite build && npx @mondaycom/apps-cli code:push -d dist -i 20500380 -c -z eu -f",
     "preview": "vite preview"
   },
   "dependencies": {

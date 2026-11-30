@@ -156,8 +156,31 @@ export const App = () => {
   });
   const [planningItems, setPlanningItems] = useState<PlanningItem[]>([]);
 
-  // Navigation par onglets du Hub : Fiche de Contrôle par défaut
-  const [activeTab, setActiveTab] = useState<'inspection' | 'matrix' | 'agenda' | 'indicators' | 'alerts'>('inspection');
+  // Navigation par onglets du Hub : Fiche de Contrôle par défaut (avec deep-link ?section= / ?tab= ou postMessage Hub Global)
+  const [activeTab, setActiveTab] = useState<'inspection' | 'matrix' | 'agenda' | 'indicators' | 'alerts'>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const sec = (params.get('section') || params.get('tab') || '').trim();
+      if (sec === 'inspection' || sec === 'matrix' || sec === 'agenda' || sec === 'indicators' || sec === 'alerts') {
+        return sec;
+      }
+    } catch {}
+    return 'inspection';
+  });
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'FACILITY_NAVIGATE_SECTION' && typeof event.data.section === 'string') {
+        const sec = event.data.section.trim();
+        if (sec === 'inspection' || sec === 'matrix' || sec === 'agenda' || sec === 'indicators' || sec === 'alerts') {
+          setActiveTab(sec);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
   const [machineColsMeta, setMachineColsMeta] = useState<Record<string, string>>({});
   const [affectationSearch, setAffectationSearch] = useState<string>('');
   const [maintenanceAlerts, setMaintenanceAlerts] = useState<MaintenanceAlertMessage[]>([]);

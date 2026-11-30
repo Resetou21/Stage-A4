@@ -7,11 +7,15 @@ import {
   ArrowRight,
   Award,
   BookOpen,
+  BookUser,
+  Briefcase,
   Building2,
   ChevronDown,
+  ChevronRight,
   ClipboardCheck,
   Clock,
   FileSpreadsheet,
+  FolderOpen,
   Heart,
   Home,
   Landmark,
@@ -21,6 +25,7 @@ import {
   PackageSearch,
   Palette,
   Phone,
+  Receipt,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -137,12 +142,18 @@ const DEFAULT_PORTAL_STATS: PortalStats = {
   inventairesRealises: 6,
 };
 
-// URLs des applications spécialisées hébergées sur le CDN Monday
-const URL_SECTEUR_HUB = 'https://v4f02898b5089caaa1aab8b5114da62ee.cdn2.monday.app';
-const URL_ATELIER_ERP = 'https://vb0e51dbd8fbf57664b5ec275468cb683.cdn2.monday.app';
-const URL_CHRISTINE_HUB = 'https://v22ee6623695ca4f24afdcef705ad37ad.cdn2.monday.app';
-const URL_LEA_HUB = 'https://v35f08750a3aaae38eb0904b41deaf718.cdn2.monday.app';
-const URL_VINCENT_HUB = 'https://veb2db5fe34ecc3e1c1519f91c8d97c5a.cdn2.monday.app';
+// URLs des applications spécialisées hébergées sur le CDN Monday (surchargeables via .env.test / .env.production)
+const IS_TEST_ENV = import.meta.env.VITE_APP_ENV === 'test';
+const URL_SECTEUR_HUB =
+  import.meta.env.VITE_URL_SECTEUR_HUB || 'https://v4f02898b5089caaa1aab8b5114da62ee.cdn2.monday.app';
+const URL_ATELIER_ERP =
+  import.meta.env.VITE_URL_ATELIER_ERP || 'https://vb0e51dbd8fbf57664b5ec275468cb683.cdn2.monday.app';
+const URL_CHRISTINE_HUB =
+  import.meta.env.VITE_URL_CHRISTINE_HUB || 'https://v22ee6623695ca4f24afdcef705ad37ad.cdn2.monday.app';
+const URL_LEA_HUB =
+  import.meta.env.VITE_URL_LEA_HUB || 'https://v35f08750a3aaae38eb0904b41deaf718.cdn2.monday.app';
+const URL_VINCENT_HUB =
+  import.meta.env.VITE_URL_VINCENT_HUB || 'https://veb2db5fe34ecc3e1c1519f91c8d97c5a.cdn2.monday.app';
 
 const VALID_VIEWS: ViewId[] = [
   'home',
@@ -214,10 +225,12 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [permissions.commercial]);
 
-  // Recherche Hero & Modales
+  // Recherche Hero, Dossier survol raccourcis & Modales
   const [heroSearch, setHeroSearch] = useState<string>('');
-  const [heroFilter, setHeroFilter] = useState<'all' | 'secteurs' | 'atelier' | 'outils'>('all');
   const [searchFocused, setSearchFocused] = useState<boolean>(false);
+  const [hoveredShortcutKey, setHoveredShortcutKey] = useState<HubKey | null>(null);
+  const shortcutCloseTimerRef = useRef<number | null>(null);
+  const [activeSections, setActiveSections] = useState<Partial<Record<ViewId, { section: string; nonce: number }>>>({});
   const [statsExpanded, setStatsExpanded] = useState<boolean>(false);
 
   const [showRoadmapModal, setShowRoadmapModal] = useState<boolean>(false);
@@ -468,23 +481,35 @@ export default function App() {
     const defByKey = new Map(HUB_DEFINITIONS.map((d) => [d.key, d]));
     const getDef = (k: HubKey) => defByKey.get(k)!;
 
+    const ANIMATRICE_SECTIONS = [
+      { label: 'Formulaires', section: 'formulaires' },
+      { label: 'Visites clients', section: 'visites' },
+      { label: 'Chantiers', section: 'chantiers' },
+      { label: 'Conso', section: 'inventaire' },
+      { label: 'Matériel', section: 'atelier' },
+      { label: 'WhatsApp', section: 'accompagnement' },
+    ];
+
     const facturationItems: HubCardData['items'] = [];
     if (permissions.facturation) {
       facturationItems.push({
         id: 'atelier_vehicules',
         title: 'Hub Facturation Véhicules (Christine)',
-        badge: 'Énergie & Flotte',
-        badgeColor: '#1B4565',
         description: 'Saisie factures véhicules, TotalEnergies, Chargemap & Wellborne',
-        icon: Truck,
+        icon: Receipt,
+        sections: [
+          { label: 'Saisie véhicule', section: 'saisie-vehicule' },
+          { label: 'Chargemap', section: 'chargemap' },
+          { label: 'TotalEnergies', section: 'total' },
+          { label: 'Wellborne', section: 'wellborne' },
+          { label: 'Réparations', section: 'reparations' },
+        ],
       });
     }
     if (permissions.fournisseurs) {
       facturationItems.push({
         id: 'atelier_fournisseurs',
         title: 'Répertoire Fournisseurs & SAV',
-        badge: 'Kalhyge / Nilfisk',
-        badgeColor: '#3989B7',
         description: 'Contacts directs fournisseurs consommables & constructeurs machines',
         icon: PackageSearch,
       });
@@ -495,20 +520,21 @@ export default function App() {
       clientsItems.push({
         id: 'commercial_contrats',
         title: 'Hub Commercial & Portefeuille Chantiers',
-        badge: 'Indicateurs live',
-        badgeColor: '#B87414',
         description: 'Portefeuille actif, heures/mois, gains, pertes, CA & provenances',
-        icon: FileSpreadsheet,
+        icon: Briefcase,
+        sections: [
+          { label: 'Indicateurs', section: 'kpis' },
+          { label: 'Graphiques', section: 'graphiques' },
+          { label: 'Portefeuille', section: 'portefeuille' },
+        ],
       });
     }
     if (permissions.communication) {
       clientsItems.push({
         id: 'comm_lea',
         title: 'Hub Contacts Clients (Léa)',
-        badge: 'Annuaire & Excel',
-        badgeColor: '#D66927',
         description: 'Export Excel et annuaire complet des contacts chantiers',
-        icon: Users,
+        icon: BookUser,
       });
     }
 
@@ -523,42 +549,36 @@ export default function App() {
         image: b?.imageUrl || getDef('secteurs').image,
         accentColor: getDef('secteurs').accentColor,
         bgLight: getDef('secteurs').bgLight,
-        badge: `${stats.chantiersActifs} chantiers`,
-        menuLabel: 'Choisir un secteur',
+        menuLabel: 'Secteurs & onglets',
         defaultView: 'secteur_global',
         icon: ClipboardCheck,
         items: [
           {
             id: 'secteur_global',
             title: 'Supervision Globale (Tous Secteurs)',
-            badge: `${stats.tauxSatisfactionGlobal}% sat.`,
-            badgeColor: '#0E7042',
             description: `Vue consolidée des 3 secteurs et étoiles (${curYear})`,
             icon: ClipboardCheck,
           },
           {
             id: 'secteur_natacha',
             title: 'Secteur Natacha THOMAS',
-            badge: `${stats.chantiersParAnim.Natacha} ch.`,
-            badgeColor: '#39A9DC',
             description: `Satisfaction ${stats.visitesParAnim.Natacha.pct}% • ${stats.etoiles.Natacha.s3} clients 3🌟`,
             icon: User,
+            sections: ANIMATRICE_SECTIONS,
           },
           {
             id: 'secteur_ketty',
             title: 'Secteur Ketty PAULIN',
-            badge: `${stats.chantiersParAnim.Ketty} ch.`,
-            badgeColor: '#3989B7',
             description: `Satisfaction ${stats.visitesParAnim.Ketty.pct}% • ${stats.etoiles.Ketty.s3} clients 3🌟`,
             icon: User,
+            sections: ANIMATRICE_SECTIONS,
           },
           {
             id: 'secteur_emilie',
             title: 'Secteur Emilie TOBIE',
-            badge: `${stats.chantiersParAnim.Emilie} ch.`,
-            badgeColor: '#D66927',
             description: `Satisfaction ${stats.visitesParAnim.Emilie.pct}% • ${stats.etoiles.Emilie.s3} clients 3🌟`,
             icon: User,
+            sections: ANIMATRICE_SECTIONS,
           },
         ],
       });
@@ -573,17 +593,22 @@ export default function App() {
         image: b?.imageUrl || getDef('atelier').image,
         accentColor: getDef('atelier').accentColor,
         bgLight: getDef('atelier').bgLight,
-        badge: `${stats.machinesTotal} machines`,
+        menuLabel: 'Onglets Matériels',
         defaultView: 'atelier_erp',
         icon: Wrench,
         items: [
           {
             id: 'atelier_erp',
             title: 'Parc Matériels (Christophe)',
-            badge: `${stats.machinesTotal} machines`,
-            badgeColor: '#3989B7',
             description: 'Contrôles techniques, agenda mobile & réparations curatives',
             icon: Wrench,
+            sections: [
+              { label: 'Fiche de Contrôle', section: 'inspection' },
+              { label: 'Matrice Maintenance', section: 'matrix' },
+              { label: 'Agenda / Planning', section: 'agenda' },
+              { label: 'Indicateurs & Réparations', section: 'indicators' },
+              { label: 'Alertes Atelier', section: 'alerts' },
+            ],
           },
         ],
       });
@@ -598,10 +623,9 @@ export default function App() {
         image: b?.imageUrl || getDef('facturation').image,
         accentColor: '#1B4565',
         bgLight: '#EBF6FC',
-        badge: facturationItems.length > 1 ? '2 espaces' : facturationItems[0].badge,
         menuLabel: 'Facturation ou Fournisseurs',
         defaultView: facturationItems[0].id,
-        icon: Truck,
+        icon: Receipt,
         items: facturationItems,
       });
     }
@@ -615,10 +639,9 @@ export default function App() {
         image: b?.imageUrl || getDef('commercial').image,
         accentColor: '#B87414',
         bgLight: '#FEF6E7',
-        badge: `${stats.chantiersActifs} chantiers`,
         menuLabel: 'Commerce ou Contacts',
         defaultView: clientsItems[0].id,
-        icon: Users,
+        icon: Briefcase,
         items: clientsItems,
       });
     }
@@ -632,7 +655,7 @@ export default function App() {
         image: b?.imageUrl || getDef('direction').image,
         accentColor: getDef('direction').accentColor,
         bgLight: getDef('direction').bgLight,
-        badge: 'Flotte & GPS',
+        menuLabel: 'Onglets Véhicules',
         defaultView: 'direction_vincent',
         icon: Truck,
         items: [
@@ -641,6 +664,12 @@ export default function App() {
             title: 'Hub Véhicules — Flotte & Géolocalisation',
             description: 'Coûts flotte, géolocalisation GPS & pointages',
             icon: Truck,
+            sections: [
+              { label: 'Suivi véhicules', section: 'suivi-vehicules' },
+              { label: 'Graphiques & Indicateurs', section: 'graphiques-flotte' },
+              { label: 'Détails Énergie', section: 'details-energie' },
+              { label: 'Géoloc & Horaires', section: 'section-geoloc' },
+            ],
           },
         ],
       });
@@ -655,17 +684,22 @@ export default function App() {
         image: b?.imageUrl || getDef('finance').image,
         accentColor: '#1B4565',
         bgLight: '#EBF6FC',
-        badge: 'CA & Résultat',
+        menuLabel: 'Onglets Finance',
         defaultView: 'finance_direction',
         icon: Landmark,
         items: [
           {
             id: 'finance_direction',
             title: 'Zone Finance & Direction',
-            badge: 'Direction',
-            badgeColor: '#1B4565',
             description: 'Coût de non-qualité, gains financiers, CA / Résultat vs Budget & réunion d’associés',
             icon: Landmark,
+            sections: [
+              { label: 'Coût non-qualité', section: 'losses' },
+              { label: 'Gains financiers', section: 'gains' },
+              { label: 'CA vs Budget', section: 'ca' },
+              { label: 'Résultat vs Budget', section: 'res' },
+              { label: 'Réunion d’associés', section: 'reunion' },
+            ],
           },
         ],
       });
@@ -680,17 +714,20 @@ export default function App() {
         image: b?.imageUrl || getDef('salaries').image,
         accentColor: '#0E7042',
         bgLight: '#E6F9F1',
-        badge: ENABLE_SALARIES_RH_HUB ? 'Enchantement salarié' : 'Aperçu privé',
+        menuLabel: 'Onglets Salariés',
         defaultView: 'salaries_rh',
         icon: Users,
         items: [
           {
             id: 'salaries_rh',
             title: 'Enchantement Salarié & Dossiers',
-            badge: ENABLE_SALARIES_RH_HUB ? 'Nouveau' : 'Privé (Guillaume)',
-            badgeColor: '#0E7042',
             description: 'Annuaire salariés, suivi messages transmis & cadrage groupes diffusion',
             icon: Users,
+            sections: [
+              { label: 'Annuaire Salariés', section: 'annuaire' },
+              { label: 'Dossier & Suivi Salarié', section: 'dossier' },
+              { label: 'Groupes de Diffusion', section: 'groupes' },
+            ],
           },
         ],
       });
@@ -704,7 +741,6 @@ export default function App() {
         image: './images/hub-communication.jpg',
         accentColor: '#D66927',
         bgLight: '#FFF4EB',
-        badge: 'Léa & Admins',
         menuLabel: 'Studio ou Actualités',
         defaultView: 'comm_studio',
         icon: Palette,
@@ -712,16 +748,12 @@ export default function App() {
           {
             id: 'comm_studio',
             title: 'Studio Communication (Accueil & Visuels)',
-            badge: 'Personnalisation',
-            badgeColor: '#D66927',
             description: 'Modifier la bannière d’accueil, les titres, textes et photos des Hubs',
             icon: Palette,
           },
           {
             id: 'news',
             title: 'Journal & Actualités Entreprise',
-            badge: 'Publier / Éditer',
-            badgeColor: '#3989B7',
             description: 'Créer, modifier, masquer ou supprimer les annonces du carrousel',
             icon: Sparkles,
           },
@@ -834,27 +866,41 @@ export default function App() {
     }> = [];
 
     authorizedHubCards.forEach((card) => {
-      if (heroFilter === 'secteurs' && card.key !== 'secteurs') return;
-      if (heroFilter === 'atelier' && card.key !== 'atelier' && card.key !== 'facturation' && card.key !== 'fournisseurs') return;
-      if (heroFilter === 'outils' && card.key !== 'communication' && card.key !== 'direction' && card.key !== 'commercial') return;
-
       card.items.forEach((item) => {
+        const sectionsText = (item.sections || []).map((s) => s.label).join(' ');
         const match =
           !q ||
           item.title.toLowerCase().includes(q) ||
           item.description.toLowerCase().includes(q) ||
           card.title.toLowerCase().includes(q) ||
-          (item.badge && item.badge.toLowerCase().includes(q));
+          sectionsText.toLowerCase().includes(q);
         if (match) {
           results.push({
             id: item.id,
             title: item.title,
-            subtitle: `${card.title} • ${item.description}`,
-            badge: item.badge,
+            subtitle: item.description,
+            badge: card.title,
             accentColor: card.accentColor,
             bgLight: card.bgLight,
             icon: item.icon,
             onSelect: () => handleNavigate(item.id),
+          });
+        }
+        // Si l'utilisateur tape un mot-clé précis d'un onglet (ex: "WhatsApp", "Chargemap", "Géoloc"), proposer aussi l'onglet direct
+        if (q && item.sections?.length) {
+          item.sections.forEach((sec) => {
+            if (sec.label.toLowerCase().includes(q)) {
+              results.push({
+                id: `${item.id}::${sec.section}`,
+                title: `${item.title} → ${sec.label}`,
+                subtitle: `Accès direct onglet ${sec.label}`,
+                badge: card.title,
+                accentColor: card.accentColor,
+                bgLight: card.bgLight,
+                icon: item.icon,
+                onSelect: () => handleNavigate(item.id, sec.section),
+              });
+            }
           });
         }
       });
@@ -866,6 +912,7 @@ export default function App() {
         id: 'tool-my-ideas',
         title: 'Boîte à Idées — Mes idées',
         subtitle: 'Consulter mes demandes ou suivre leur avancement',
+        badge: 'Idées',
         accentColor: '#D66927',
         bgLight: '#FFF4EB',
         icon: Lightbulb,
@@ -879,6 +926,7 @@ export default function App() {
         id: 'tool-company-ideas',
         title: 'Boîte à Idées — Idées de l’entreprise',
         subtitle: 'Voir toutes les propositions et commenter les demandes',
+        badge: 'Idées',
         accentColor: '#39A9DC',
         bgLight: '#EBF6FC',
         icon: Sparkles,
@@ -892,6 +940,7 @@ export default function App() {
         id: 'tool-customize',
         title: 'Personnaliser mon Intranet',
         subtitle: 'Choisir les Hubs affichés et réorganiser leur ordre',
+        badge: 'Réglages',
         accentColor: '#3989B7',
         bgLight: '#EBF6FC',
         icon: SlidersHorizontal,
@@ -902,13 +951,11 @@ export default function App() {
       },
     ];
 
-    if (!heroFilter || heroFilter === 'all' || heroFilter === 'outils') {
-      quickTools.forEach((t) => {
-        if (!q || t.title.toLowerCase().includes(q) || t.subtitle.toLowerCase().includes(q)) {
-          results.push(t);
-        }
-      });
-    }
+    quickTools.forEach((t) => {
+      if (!q || t.title.toLowerCase().includes(q) || t.subtitle.toLowerCase().includes(q)) {
+        results.push(t);
+      }
+    });
 
     if (!q && recentVisits.length > 0) {
       const recentOrder = new Map(recentVisits.map((rv, idx) => [rv.view as string, idx]));
@@ -920,7 +967,7 @@ export default function App() {
     }
 
     return results.slice(0, 8);
-  }, [authorizedHubCards, heroSearch, heroFilter, recentVisits]);
+  }, [authorizedHubCards, heroSearch, recentVisits]);
 
   // Synchronisation stats temps réel Monday.com
   const loadLiveStats = async (force: boolean = false) => {
@@ -1254,10 +1301,31 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
 
+    const resetIframeHorizontalShift = () => {
+      try {
+        if (window.scrollX !== 0) window.scrollTo(0, window.scrollY);
+        if (document.documentElement.scrollLeft !== 0) document.documentElement.scrollLeft = 0;
+        if (document.body.scrollLeft !== 0) document.body.scrollLeft = 0;
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('resize', resetIframeHorizontalShift);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        requestAnimationFrame(resetIframeHorizontalShift);
+      });
+      ro.observe(document.documentElement);
+    }
+
     return () => {
       window.removeEventListener('message', handleBridgeMessage);
       document.removeEventListener('mousedown', handleClickOutside);
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', resetIframeHorizontalShift);
+      ro?.disconnect();
+      if (shortcutCloseTimerRef.current) window.clearTimeout(shortcutCloseTimerRef.current);
     };
   }, []);
 
@@ -1369,7 +1437,8 @@ export default function App() {
     });
   };
 
-  const handleNavigate = (view: ViewId) => {
+  const handleNavigate = (view: ViewId, section?: string) => {
+    setHoveredShortcutKey(null);
     if (view === 'comm_studio') {
       if (isCommManager) {
         setSearchFocused(false);
@@ -1386,6 +1455,24 @@ export default function App() {
     if (view !== 'home') {
       recordRecentVisit(view);
     }
+
+    if (section) {
+      setActiveSections((prev) => ({
+        ...prev,
+        [view]: { section, nonce: Date.now() },
+      }));
+      // Si l'iframe cible est déjà montée en keep-alive, naviguer instantanément vers la section sans recharger
+      const targetIframe = iframeRefsMap.current[view];
+      if (targetIframe?.contentWindow) {
+        try {
+          targetIframe.contentWindow.postMessage(
+            { type: 'FACILITY_NAVIGATE_SECTION', section },
+            '*'
+          );
+        } catch {}
+      }
+    }
+
     if (view === currentView) return;
 
     setCurrentView(view);
@@ -1442,13 +1529,8 @@ export default function App() {
 
   return (
     <div
+      className="hub-app-shell"
       style={{
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100vh',
-        width: '100%',
-        backgroundColor: '#F4F9FC',
-        overflow: 'hidden',
         fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
         color: '#1B4565',
       }}
@@ -1460,6 +1542,10 @@ export default function App() {
         className={`hub-master-header ${currentView !== 'home' ? 'in-subview' : ''}`}
         style={{
           height: '58px',
+          width: '100%',
+          maxWidth: '100%',
+          minWidth: 0,
+          boxSizing: 'border-box',
           backgroundColor: 'rgba(255, 255, 255, 0.94)',
           backdropFilter: 'blur(12px)',
           WebkitBackdropFilter: 'blur(12px)',
@@ -1483,15 +1569,17 @@ export default function App() {
             gap: '10px',
             cursor: 'pointer',
             userSelect: 'none',
+            minWidth: 0,
+            flexShrink: 0,
           }}
         >
           <img
             src="https://files-public.monday.com/euc1/4853404b-84ea-4006-aab2-0e6de2c4dfdb/Facility-logo_couleur01.svg"
             alt="Groupe Facility"
             className="header-brand-logo"
-            style={{ height: '32px', width: 'auto', objectFit: 'contain' }}
+            style={{ height: '32px', width: 'auto', objectFit: 'contain', flexShrink: 0 }}
           />
-          <div className="header-brand-text" style={{ borderLeft: '1.5px solid #D7EAF5', paddingLeft: '10px' }}>
+          <div className="header-brand-text" style={{ borderLeft: '1.5px solid #D7EAF5', paddingLeft: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <div
               style={{
                 fontFamily: "'Ruda', sans-serif",
@@ -1505,6 +1593,23 @@ export default function App() {
             >
               INTRANET FACILITY
             </div>
+            {IS_TEST_ENV && (
+              <span
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  backgroundColor: '#FEF6E7',
+                  border: '1px solid #F7AC37',
+                  color: '#D66927',
+                  fontSize: '10px',
+                  fontWeight: 900,
+                  letterSpacing: '0.4px',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                TEST
+              </span>
+            )}
           </div>
         </div>
 
@@ -2260,45 +2365,8 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Pilules de filtre rapide glassmorphism */}
-                <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '22px' }}>
-                  {[
-                    { id: 'all' as const, label: 'Tous' },
-                    { id: 'secteurs' as const, label: 'R. Secteur' },
-                    { id: 'atelier' as const, label: 'Matériels & Flotte' },
-                    { id: 'outils' as const, label: 'Outils & Direction' },
-                  ].map((pill) => {
-                    const active = heroFilter === pill.id;
-                    return (
-                      <button
-                        key={pill.id}
-                        type="button"
-                        className={`hero-filter-pill ${active ? 'is-active' : ''}`}
-                        onClick={() => {
-                          setHeroFilter(pill.id);
-                          setSearchFocused(true);
-                          heroSearchInputRef.current?.focus();
-                        }}
-                        style={{
-                          padding: '5px 15px',
-                          borderRadius: '999px',
-                          border: active ? '1.5px solid #FFFFFF' : '1px solid rgba(255,255,255,0.34)',
-                          backgroundColor: active ? '#FFFFFF' : 'rgba(255,255,255,0.16)',
-                          backdropFilter: 'blur(8px)',
-                          color: active ? '#1B4565' : '#FFFFFF',
-                          fontSize: '11.5px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {pill.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Raccourcis rapides Glassmorphism (s'illuminent en or au survol) */}
-                <div className="hero-shortcuts-row">
+                {/* Raccourcis rapides Glassmorphism avec sous-menu dossier automatique au survol */}
+                <div className="hero-shortcuts-row" style={{ marginTop: '18px' }}>
                   {visibleOrderedHubCards.map((card) => {
                     const Icon = card.icon;
                     const HERO_SHORT_LABELS: Partial<Record<HubKey, string>> = {
@@ -2316,19 +2384,215 @@ export default function App() {
                       HERO_SHORT_LABELS[card.key] ||
                       HUB_DEFINITIONS.find((d) => d.key === card.key)?.shortLabel ||
                       card.title;
+                    const hasDropdown =
+                      card.items.length > 1 || Boolean(card.items[0]?.sections && card.items[0].sections.length > 0);
+                    const isDropdownOpen = hoveredShortcutKey === card.key && hasDropdown;
+
                     return (
-                      <button
+                      <div
                         key={`sc-${card.key}`}
-                        type="button"
-                        className="hero-shortcut-btn"
-                        onClick={() => handleNavigate(card.defaultView)}
-                        title={`Ouvrir ${card.title}`}
+                        style={{ position: 'relative' }}
+                        onMouseEnter={() => {
+                          if (!hasDropdown) return;
+                          if (shortcutCloseTimerRef.current) {
+                            window.clearTimeout(shortcutCloseTimerRef.current);
+                            shortcutCloseTimerRef.current = null;
+                          }
+                          setHoveredShortcutKey(card.key);
+                        }}
+                        onMouseLeave={() => {
+                          if (!hasDropdown) return;
+                          if (shortcutCloseTimerRef.current) {
+                            window.clearTimeout(shortcutCloseTimerRef.current);
+                          }
+                          shortcutCloseTimerRef.current = window.setTimeout(() => {
+                            setHoveredShortcutKey((cur) => (cur === card.key ? null : cur));
+                          }, 200);
+                        }}
                       >
-                        <div className="hero-shortcut-circle">
-                          <Icon size={20} color="#FFFFFF" />
-                        </div>
-                        <span className="hero-shortcut-label">{shortName}</span>
-                      </button>
+                        <button
+                          type="button"
+                          className="hero-shortcut-btn"
+                          onClick={() => handleNavigate(card.defaultView)}
+                          title={`Ouvrir ${card.title}`}
+                        >
+                          <div className="hero-shortcut-circle" style={{ position: 'relative' }}>
+                            <Icon size={20} color="#FFFFFF" />
+                            {hasDropdown && (
+                              <span
+                                style={{
+                                  position: 'absolute',
+                                  bottom: '-3px',
+                                  right: '-3px',
+                                  width: '15px',
+                                  height: '15px',
+                                  borderRadius: '999px',
+                                  backgroundColor: '#1B4565',
+                                  border: '1.5px solid rgba(255,255,255,0.85)',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                }}
+                              >
+                                <ChevronDown size={9} color="#FFFFFF" />
+                              </span>
+                            )}
+                          </div>
+                          <span className="hero-shortcut-label">{shortName}</span>
+                        </button>
+
+                        {isDropdownOpen && (
+                          <div
+                            className="hero-search-dropdown desktop-only"
+                            onMouseEnter={() => {
+                              if (shortcutCloseTimerRef.current) {
+                                window.clearTimeout(shortcutCloseTimerRef.current);
+                                shortcutCloseTimerRef.current = null;
+                              }
+                            }}
+                            onMouseLeave={() => {
+                              shortcutCloseTimerRef.current = window.setTimeout(() => {
+                                setHoveredShortcutKey((cur) => (cur === card.key ? null : cur));
+                              }, 180);
+                            }}
+                            style={{
+                              position: 'absolute',
+                              top: 'calc(100% + 6px)',
+                              left: '50%',
+                              transform: 'translateX(-50%)',
+                              minWidth: '250px',
+                              maxWidth: '300px',
+                              backgroundColor: '#FFFFFF',
+                              borderRadius: '14px',
+                              border: '1.5px solid #B7D8EA',
+                              boxShadow: '0 18px 38px rgba(15, 23, 42, 0.28)',
+                              overflow: 'hidden',
+                              zIndex: 80,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              color: '#1B4565',
+                              textAlign: 'left',
+                            }}
+                          >
+                            <div
+                              style={{
+                                padding: '8px 11px',
+                                backgroundColor: '#F4F9FC',
+                                borderBottom: '1px solid #D7EAF5',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                color: '#1B4565',
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.4px',
+                              }}
+                            >
+                              <FolderOpen size={12} color={card.accentColor} />
+                              <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {card.title}
+                              </span>
+                            </div>
+
+                            <div style={{ padding: '5px', display: 'flex', flexDirection: 'column', gap: '3px', maxHeight: '280px', overflowY: 'auto' }}>
+                              {card.items.length === 1 && card.items[0].sections?.length ? (
+                                card.items[0].sections.map((sec) => (
+                                  <button
+                                    key={sec.section}
+                                    type="button"
+                                    onClick={() => handleNavigate(card.items[0].id, sec.section)}
+                                    style={{
+                                      width: '100%',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: '8px',
+                                      padding: '7px 9px',
+                                      borderRadius: '8px',
+                                      border: 'none',
+                                      backgroundColor: 'transparent',
+                                      color: '#1B4565',
+                                      fontSize: '12px',
+                                      fontWeight: 700,
+                                      cursor: 'pointer',
+                                      textAlign: 'left',
+                                    }}
+                                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = card.bgLight)}
+                                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+                                  >
+                                    <span>{sec.label}</span>
+                                    <ChevronRight size={12} color="#3989B7" />
+                                  </button>
+                                ))
+                              ) : (
+                                card.items.map((sub) => (
+                                  <div key={sub.id} style={{ borderRadius: '8px', padding: '2px' }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleNavigate(sub.id)}
+                                      style={{
+                                        width: '100%',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '8px',
+                                        padding: '7px 9px',
+                                        borderRadius: '8px',
+                                        border: 'none',
+                                        backgroundColor: 'transparent',
+                                        color: '#1B4565',
+                                        fontSize: '12px',
+                                        fontWeight: 800,
+                                        cursor: 'pointer',
+                                        textAlign: 'left',
+                                      }}
+                                      onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = card.bgLight)}
+                                      onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+                                    >
+                                      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                        {sub.title}
+                                      </span>
+                                      <ChevronRight size={12} color="#3989B7" style={{ flexShrink: 0 }} />
+                                    </button>
+                                    {sub.sections && sub.sections.length > 0 && (
+                                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', padding: '2px 8px 5px' }}>
+                                        {sub.sections.map((sec) => (
+                                          <button
+                                            key={`${sub.id}-${sec.section}`}
+                                            type="button"
+                                            onClick={() => handleNavigate(sub.id, sec.section)}
+                                            style={{
+                                              padding: '2px 7px',
+                                              borderRadius: '999px',
+                                              border: '1px solid #D7EAF5',
+                                              backgroundColor: '#F8FBFE',
+                                              color: '#1B4565',
+                                              fontSize: '10px',
+                                              fontWeight: 700,
+                                              cursor: 'pointer',
+                                            }}
+                                            onMouseEnter={(e) => {
+                                              e.currentTarget.style.backgroundColor = '#1B4565';
+                                              e.currentTarget.style.color = '#FFFFFF';
+                                            }}
+                                            onMouseLeave={(e) => {
+                                              e.currentTarget.style.backgroundColor = '#F8FBFE';
+                                              e.currentTarget.style.color = '#1B4565';
+                                            }}
+                                          >
+                                            {sec.label}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
 
@@ -2376,26 +2640,24 @@ export default function App() {
               </div>
             </section>
 
-            {/* 2. CARROUSEL D'ACTUALITÉS AUTO-DÉFILANT */}
-            {prefs.showNewsCarousel && (
-              <NewsCarousel
-                monday={monday}
-                stats={stats}
-                canViewSecteurs={permissions.secteurs}
-                canViewAtelier={permissions.atelier}
-                canViewCommercial={permissions.commercial}
-                canPublishNews={isCommManager}
-                onNavigate={handleNavigate}
-                onOpenRoadmap={() => {
-                  setRoadmapInitialTab('company_ideas');
-                  setShowRoadmapModal(true);
-                }}
-                onOpenNewsPage={(openComposer = false) => {
-                  setNewsOpenComposer(openComposer);
-                  handleNavigate('news');
-                }}
-              />
-            )}
+            {/* 2. CARROUSEL D'ACTUALITÉS AUTO-DÉFILANT (TOUJOURS AFFICHÉ — OBLIGATOIRE) */}
+            <NewsCarousel
+              monday={monday}
+              stats={stats}
+              canViewSecteurs={permissions.secteurs}
+              canViewAtelier={permissions.atelier}
+              canViewCommercial={permissions.commercial}
+              canPublishNews={isCommManager}
+              onNavigate={handleNavigate}
+              onOpenRoadmap={() => {
+                setRoadmapInitialTab('company_ideas');
+                setShowRoadmapModal(true);
+              }}
+              onOpenNewsPage={(openComposer = false) => {
+                setNewsOpenComposer(openComposer);
+                handleNavigate('news');
+              }}
+            />
 
             {/* 2 bis. MES INFORMATIONS PRÉFÉRÉES ❤️ */}
             <FavoriteInfosSection
@@ -2943,6 +3205,9 @@ export default function App() {
           let src = '';
           let title = '';
 
+          const targetSec = activeSections[viewId]?.section;
+          const secQuery = targetSec ? `&section=${encodeURIComponent(targetSec)}` : '';
+
           if (viewId === 'secteur_natacha' || viewId === 'secteur_ketty' || viewId === 'secteur_emilie') {
             const animKey = viewId === 'secteur_natacha' ? 'Natacha' : viewId === 'secteur_ketty' ? 'Ketty' : 'Emilie';
             const animFullName =
@@ -2951,19 +3216,19 @@ export default function App() {
                 : viewId === 'secteur_ketty'
                 ? 'Ketty PAULIN'
                 : 'Emilie TOBIE';
-            src = `${URL_SECTEUR_HUB}?animatrice=${animKey}&profile=${animKey}&ts=${refreshKey}`;
+            src = `${URL_SECTEUR_HUB}?animatrice=${animKey}&profile=${animKey}&ts=${refreshKey}${secQuery}`;
             title = `Hub Secteur ${animFullName}`;
           } else if (viewId === 'atelier_erp') {
-            src = `${URL_ATELIER_ERP}?v=20004306&ts=${refreshKey}`;
+            src = `${URL_ATELIER_ERP}?v=20004306&ts=${refreshKey}${secQuery}`;
             title = 'Parc Matériel & Machines';
           } else if (viewId === 'atelier_vehicules') {
-            src = `${URL_CHRISTINE_HUB}?v=20267872&ts=${refreshKey}`;
+            src = `${URL_CHRISTINE_HUB}?v=20267872&ts=${refreshKey}${secQuery}`;
             title = 'Hub de Christine — Facturation & Flotte';
           } else if (viewId === 'comm_lea') {
-            src = `${URL_LEA_HUB}?v=20377620&ts=${refreshKey}`;
+            src = `${URL_LEA_HUB}?v=20377620&ts=${refreshKey}${secQuery}`;
             title = 'Hub de Léa — Communication & Contacts Clients';
           } else if (viewId === 'direction_vincent') {
-            src = `${URL_VINCENT_HUB}?v=20428306&ts=${refreshKey}`;
+            src = `${URL_VINCENT_HUB}?v=20428306&ts=${refreshKey}${secQuery}`;
             title = 'Hub Véhicules — Flotte & Géolocalisation';
           }
 
@@ -3048,7 +3313,11 @@ export default function App() {
         )}
 
         {currentView === 'commercial_contrats' && (
-          <CommercialHubView monday={monday} />
+          <CommercialHubView
+            monday={monday}
+            initialSection={activeSections.commercial_contrats?.section}
+            sectionNonce={activeSections.commercial_contrats?.nonce}
+          />
         )}
 
         {currentView === 'finance_direction' && (
@@ -3056,6 +3325,8 @@ export default function App() {
             monday={monday}
             favoriteWidgets={prefs.favoriteWidgets}
             onToggleFavorite={handleToggleFavoriteWidget}
+            initialSection={activeSections.finance_direction?.section}
+            sectionNonce={activeSections.finance_direction?.nonce}
           />
         )}
 
@@ -3064,6 +3335,8 @@ export default function App() {
             monday={monday}
             favoriteWidgets={prefs.favoriteWidgets}
             onToggleFavorite={handleToggleFavoriteWidget}
+            initialSection={activeSections.salaries_rh?.section}
+            sectionNonce={activeSections.salaries_rh?.nonce}
           />
         )}
 

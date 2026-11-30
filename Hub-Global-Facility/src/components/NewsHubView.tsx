@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
+  Clock,
   ExternalLink,
   Eye,
   EyeOff,
@@ -24,6 +25,7 @@ import {
   fetchCustomNews,
   fmtNewsDateFr,
   getNewsCategoryStyle,
+  isNewsExpired,
   NEWS_CATEGORIES,
   readCachedCustomNews,
   toggleCustomNewsActive,
@@ -75,6 +77,7 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
   const [showAddCategory, setShowAddCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [content, setContent] = useState('');
+  const [expiresAt, setExpiresAt] = useState('');
   const [publishing, setPublishing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -87,6 +90,7 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
     setTitle('');
     setCategory(NEWS_CATEGORIES[0].id);
     setContent('');
+    setExpiresAt('');
     setErrorMsg(null);
   };
 
@@ -95,6 +99,7 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
     setTitle(article.title);
     setCategory(article.category || NEWS_CATEGORIES[0].id);
     setContent(article.content);
+    setExpiresAt(article.expiresAt || '');
     setErrorMsg(null);
     setSelectedArticle(null);
     setShowComposer(true);
@@ -140,11 +145,18 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
           title,
           content,
           category,
+          expiresAt: expiresAt || undefined,
           existingImageUrl: editingArticle.imageUrl,
         });
         const next = items.map((n) =>
           n.id === editingArticle.id
-            ? { ...n, title: updated.title, content: updated.content, category: updated.category }
+            ? {
+                ...n,
+                title: updated.title,
+                content: updated.content,
+                category: updated.category,
+                expiresAt: updated.expiresAt,
+              }
             : n
         );
         setItems(next);
@@ -157,6 +169,7 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
           content,
           category,
           author: currentUserName,
+          expiresAt: expiresAt || undefined,
         });
         const next = [created, ...items];
         setItems(next);
@@ -260,13 +273,14 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
 
   const visibleItems = useMemo(() => {
     return items.filter((it) => {
-      if (!it.active && !(canPublishNews && showHidden)) return false;
+      const expired = isNewsExpired(it);
+      if ((!it.active || expired) && !(canPublishNews && showHidden)) return false;
       if (selectedCategory !== 'Toutes' && it.category.toLowerCase() !== selectedCategory.toLowerCase()) return false;
       return true;
     });
   }, [items, canPublishNews, showHidden, selectedCategory]);
 
-  const hiddenCount = useMemo(() => items.filter((i) => !i.active).length, [items]);
+  const hiddenCount = useMemo(() => items.filter((i) => !i.active || isNewsExpired(i)).length, [items]);
 
   return (
     <div className="hub-view-container" style={{ padding: '28px 36px', maxWidth: '1380px', margin: '0 auto', width: '100%' }}>
@@ -592,6 +606,68 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
                   }}
                 />
               </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#1B4565', marginBottom: '5px' }}>
+                  Durée d’affichage (optionnel — message temporaire)
+                </label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+                  {[
+                    { label: 'Permanent', days: null },
+                    { label: 'Jusqu’à demain', days: 1 },
+                    { label: '3 jours', days: 3 },
+                    { label: '7 jours', days: 7 },
+                    { label: '15 jours', days: 15 },
+                  ].map((opt) => {
+                    const computeIso = (d: number) => {
+                      const dt = new Date();
+                      dt.setDate(dt.getDate() + d);
+                      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+                    };
+                    const targetVal = opt.days === null ? '' : computeIso(opt.days);
+                    const isSelected = opt.days === null ? !expiresAt : expiresAt === targetVal;
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => setExpiresAt(targetVal)}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: '999px',
+                          border: isSelected ? '1.5px solid #39A9DC' : '1px solid #CBD5E1',
+                          backgroundColor: isSelected ? '#EBF6FC' : '#FFFFFF',
+                          color: isSelected ? '#1B4565' : '#475569',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                  <input
+                    type="date"
+                    value={expiresAt}
+                    onChange={(e) => setExpiresAt(e.target.value)}
+                    title="Date de fin d’affichage automatique"
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '999px',
+                      border: expiresAt ? '1.5px solid #D66927' : '1px solid #CBD5E1',
+                      backgroundColor: expiresAt ? '#FFF4EB' : '#FFFFFF',
+                      color: '#1B4565',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                    }}
+                  />
+                  {expiresAt && (
+                    <span style={{ fontSize: '11px', color: '#D66927', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      <Clock size={12} /> Masqué automatiquement après le {fmtNewsDateFr(expiresAt)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
               {errorMsg && (
                 <div style={{ padding: '8px 12px', borderRadius: '8px', backgroundColor: '#FEF2F2', color: '#B91C1C', fontSize: '12px', fontWeight: 700 }}>
                   {errorMsg}
@@ -842,7 +918,7 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
                   </p>
 
                   <div style={{ marginTop: 'auto', paddingTop: '10px', borderTop: '1px solid #F1F5F9', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '11px', color: '#64748B', fontWeight: 600 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '11px', color: '#64748B', fontWeight: 600 }}>
                       {article.date && (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                           <Calendar size={11} color="#39A9DC" /> {fmtNewsDateFr(article.date)}
@@ -851,6 +927,26 @@ export const NewsHubView: React.FC<NewsHubViewProps> = ({
                       {article.author && (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                           <User size={11} color="#39A9DC" /> {article.author}
+                        </span>
+                      )}
+                      {article.expiresAt && (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '1px 7px',
+                            borderRadius: '999px',
+                            backgroundColor: isNewsExpired(article) ? '#FEF2F2' : '#FFF4EB',
+                            color: isNewsExpired(article) ? '#B91C1C' : '#D66927',
+                            fontWeight: 800,
+                            fontSize: '10px',
+                          }}
+                        >
+                          <Clock size={10} />
+                          {isNewsExpired(article)
+                            ? `Expiré (${fmtNewsDateFr(article.expiresAt)})`
+                            : `Temporaire jusqu’au ${fmtNewsDateFr(article.expiresAt)}`}
                         </span>
                       )}
                     </div>
