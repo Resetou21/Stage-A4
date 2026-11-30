@@ -249,5 +249,10 @@ Lors de la validation d'une fiche de contrôle dans le Hub :
   * Envoi WhatsApp multi-salariés ou par groupe + case à cocher **« Message suivi »** (pastille info) remontant dans le **Dossier Salarié RH**.
   * Suivi chez l'expéditeur du nombre de **Reçus / Non lus + liste nominative des non lus** (mode gratuit `wa.me` manuel ou automatique via Meta WhatsApp Business API selon décision Direction).
 
+### F. Feuille de Route Version Finale — Boîte de Réception & Alertes Personnalisées (Style Pennylane)
+* **Concept cible (Hub Global, version finale)** : Un centre de notifications / **Boîte de réception** personnel dans le header du Hub Global, inspiré de Pennylane :
+  * Onglets : **À faire** / **@ Mentions** / **Alertes** (filtrées par Hubs autorisés de la personne) / **Nouveautés** (uniquement celles qui la concernent).
+  * Filtre `Non lues & lues` + icône roue crantée pour **personnaliser ses alertes** par collaborateur et par Hub.
+
 
 

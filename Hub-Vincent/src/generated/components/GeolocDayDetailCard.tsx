@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Clock,
   Home,
+  Info,
   Loader2,
   Plus,
   RotateCcw,
@@ -159,6 +160,20 @@ export default function GeolocDayDetailCard({
   onChangeAnnotation,
   onSaveDayToMonday,
 }: GeolocDayDetailCardProps) {
+  const [infoOpen, setInfoOpen] = useState(false);
+  const infoWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!infoOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (infoWrapRef.current && !infoWrapRef.current.contains(e.target as Node)) {
+        setInfoOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, [infoOpen]);
+
   const excludedSet = useMemo(() => new Set(annotation.excludedTripIds), [annotation.excludedTripIds]);
 
   const metrics = useMemo(
@@ -292,40 +307,88 @@ export default function GeolocDayDetailCard({
             {metrics.hasAdjustment ? `Utile ${metrics.usefulAmplitudeLabel}` : `Ampl. ${day.amplitudeLabel}`}
           </span>
 
-          <span className="text-[11px] text-muted-foreground">
-            Conduite {metrics.usefulDriveLabel} · Sur sites {metrics.usefulOnSiteLabel}
-          </span>
+          {/* Bouton info (i) : détails conduite, sur sites, trajets exclus & distance */}
+          <div ref={infoWrapRef} className="relative inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => setInfoOpen((v) => !v)}
+              title="Voir le détail conduite, temps sur sites et trajets exclus"
+              aria-label="Détails conduite, sur sites et trajets exclus"
+              className={cn(
+                'inline-flex h-6 w-6 items-center justify-center rounded-full border transition cursor-pointer',
+                infoOpen
+                  ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+                  : 'border-border bg-card text-muted-foreground hover:border-primary/60 hover:text-primary'
+              )}
+            >
+              <Info className="h-3.5 w-3.5" />
+            </button>
 
-          {metrics.excludedCount > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-slate-500/15 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-              <Home className="h-2.5 w-2.5" />
-              {metrics.excludedCount} exclu(s) (-{kmFmt(metrics.excludedKm)})
-            </span>
-          )}
+            {infoOpen && (
+              <div className="absolute left-0 top-full z-40 mt-1.5 w-64 rounded-xl border border-border bg-card p-3 text-[11px] shadow-xl">
+                <p className="mb-2 text-[10px] font-extrabold uppercase tracking-wider text-primary">
+                  Détail de la journée ({day.dayLabel})
+                </p>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Temps de conduite</span>
+                    <span className="font-mono font-bold text-foreground">{metrics.usefulDriveLabel}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Temps sur sites</span>
+                    <span className="font-mono font-bold text-foreground">{metrics.usefulOnSiteLabel}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Trajets retenus</span>
+                    <span className="font-mono font-bold text-foreground">
+                      {metrics.usefulTripsCount}/{day.tripCount} · {kmFmt(metrics.usefulKm)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-border/70 pt-1.5">
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <Home className="h-3 w-3" />
+                      Exclus (domicile)
+                    </span>
+                    <span className="font-mono font-bold text-slate-700">
+                      {metrics.excludedCount > 0
+                        ? `${metrics.excludedCount} (-${kmFmt(metrics.excludedKm)})`
+                        : 'Aucun'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
 
-          {/* Badge état du pointage */}
-          {pointageSummary.status === 'Conforme' && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-500/30">
-              <CheckCircle2 className="h-3 w-3" /> Pointage conforme ({annotation.pointages.length})
+          {/* Pastille Pointage sur la même ligne : gris = à faire, vert = fait, rouge = écart */}
+          {annotation.pointages.length === 0 ? (
+            <button
+              type="button"
+              onClick={onToggleOpen}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-300/80 bg-slate-100 px-2.5 py-0.5 text-[10.5px] font-bold text-slate-600 transition hover:border-slate-400 hover:bg-slate-200/70 cursor-pointer"
+              title="Pointage non effectué — cliquer pour ouvrir les détails"
+            >
+              <Clock className="h-3 w-3" />
+              <span>Pointage à faire</span>
+            </button>
+          ) : pointageSummary.status === 'Conforme' ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10.5px] font-bold text-emerald-700 border border-emerald-500/30">
+              <CheckCircle2 className="h-3 w-3" /> Pointage fait ({annotation.pointages.length})
             </span>
-          )}
-          {pointageSummary.status === 'Écart horaire' && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-bold text-red-700 border border-red-500/30">
-              <AlertTriangle className="h-3 w-3" /> Écart {pointageSummary.totalDeltaMin > 0 ? `+${pointageSummary.totalDeltaMin}` : pointageSummary.totalDeltaMin} min
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full bg-red-500/15 px-2.5 py-0.5 text-[10.5px] font-bold text-red-700 border border-red-500/30">
+              <AlertTriangle className="h-3 w-3" /> Pointage · Écart {pointageSummary.totalDeltaMin > 0 ? `+${pointageSummary.totalDeltaMin}` : pointageSummary.totalDeltaMin} min
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="font-mono text-xs font-bold text-foreground">
-            {metrics.usefulTripsCount}/{day.tripCount} traj. · {kmFmt(metrics.usefulKm)}
-          </span>
           <button
             type="button"
             onClick={onToggleOpen}
             className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-[11px] font-bold text-foreground hover:border-primary hover:text-primary cursor-pointer"
           >
-            <span>{isOpen ? 'Masquer' : 'Pointage & Trajets'}</span>
+            <span>{isOpen ? 'Masquer' : 'Détails'}</span>
             {isOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </button>
         </div>

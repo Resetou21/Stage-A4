@@ -494,15 +494,11 @@ export default function HubsCarousel({
               const cardInstanceId = `${card.key}-${idx}`;
               const isMenuOpen = openMenuCardId === cardInstanceId;
               const folderEnabled = hasFolderMenu(card);
-              const folderCount =
+              const folderItemsTotal =
                 card.items.length > 1
-                  ? `${card.items.length} espaces`
-                  : `${card.items[0]?.sections?.length || 0} onglets`;
-              const folderTitle =
-                card.menuLabel ||
-                (card.items.length > 1
-                  ? 'Choisir un espace'
-                  : 'Accès direct aux onglets');
+                  ? card.items.length
+                  : card.items[0]?.sections?.length || card.items.length;
+              const folderTitle = `Détails du Hub (${folderItemsTotal})`;
 
               return (
                 <article
@@ -684,9 +680,6 @@ export default function HubsCarousel({
                             </span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                            <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B' }}>
-                              {folderCount}
-                            </span>
                             <ChevronDown
                               size={14}
                               color="#3989B7"

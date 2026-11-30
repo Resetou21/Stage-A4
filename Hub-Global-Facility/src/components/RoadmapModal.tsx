@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Lightbulb,
+  ListChecks,
+  Plus,
   PlusCircle,
   ListTodo,
   CheckCircle2,
@@ -171,6 +173,17 @@ export default function RoadmapModal({
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Sous-tâches brouillon dès la création (ou ajoutées pendant la modification d'une idée)
+  const [draftSubtasks, setDraftSubtasks] = useState<string[]>([]);
+  const [draftSubtaskInput, setDraftSubtaskInput] = useState<string>('');
+
+  const handleAddDraftSubtask = () => {
+    const clean = draftSubtaskInput.trim();
+    if (!clean) return;
+    setDraftSubtasks((prev) => [...prev, clean]);
+    setDraftSubtaskInput('');
+  };
+
   // Auto-redimensionnement du champ Précisions + dépliage des descriptions longues
   const descTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [expandedDescIds, setExpandedDescIds] = useState<Record<string, boolean>>({});
@@ -271,6 +284,8 @@ export default function RoadmapModal({
     setDateDebut(new Date().toISOString().slice(0, 10));
     setDateFin(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
     setAttachedFile(null);
+    setDraftSubtasks([]);
+    setDraftSubtaskInput('');
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -867,6 +882,24 @@ export default function RoadmapModal({
           }
         }
 
+        // Sous-tâches supplémentaires éventuelles ajoutées pendant l'édition
+        const extraSubs = [...draftSubtasks, ...(draftSubtaskInput.trim() ? [draftSubtaskInput.trim()] : [])];
+        if (extraSubs.length > 0) {
+          const subColVals = JSON.stringify({ [SUBITEM_STATUS_COL_ID]: { label: 'En cours' } });
+          const subMut = `mutation ($parentId: ID!, $name: String!, $vals: JSON!) {
+            create_subitem(parent_item_id: $parentId, item_name: $name, column_values: $vals) { id }
+          }`;
+          for (const subName of extraSubs) {
+            try {
+              await monday.api(subMut, {
+                variables: { parentId: editingItem.id, name: subName, vals: subColVals },
+              });
+            } catch (subErr) {
+              console.warn('Erreur création sous-tâche (édition):', subErr);
+            }
+          }
+        }
+
         setSuccessMode('edit');
         setSuccessSent(true);
         resetForm();
@@ -931,6 +964,24 @@ export default function RoadmapModal({
           await uploadFileToMonday(newItemId, attachedFile);
         } catch (upErr) {
           console.error("Erreur d'upload du document sur Monday :", upErr);
+        }
+      }
+
+      // Création automatique des sous-tâches renseignées dès la création de la demande
+      const initialSubs = [...draftSubtasks, ...(draftSubtaskInput.trim() ? [draftSubtaskInput.trim()] : [])];
+      if (newItemId && initialSubs.length > 0) {
+        const subColVals = JSON.stringify({ [SUBITEM_STATUS_COL_ID]: { label: 'En cours' } });
+        const subMut = `mutation ($parentId: ID!, $name: String!, $vals: JSON!) {
+          create_subitem(parent_item_id: $parentId, item_name: $name, column_values: $vals) { id }
+        }`;
+        for (const subName of initialSubs) {
+          try {
+            await monday.api(subMut, {
+              variables: { parentId: newItemId, name: subName, vals: subColVals },
+            });
+          } catch (subErr) {
+            console.warn('Erreur création sous-tâche à la soumission:', subErr);
+          }
         }
       }
 
@@ -1679,6 +1730,141 @@ export default function RoadmapModal({
                         e.target.style.boxShadow = 'none';
                       }}
                     />
+                  </div>
+
+                  {/* Sous-tâches / Étapes (optionnel, créées directement avec la demande) */}
+                  <div
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: '12px',
+                      border: '1px solid #D7EAF5',
+                      backgroundColor: '#F8FBFE',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11px', fontWeight: 800, color: '#1B4565', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                        <ListChecks size={14} color="#39A9DC" />
+                        <span>
+                          {editingItem ? 'Ajouter de nouvelles sous-tâches' : 'Sous-tâches / Étapes'} (optionnel)
+                        </span>
+                      </label>
+                      {draftSubtasks.length > 0 && (
+                        <span style={{ fontSize: '11px', fontWeight: 800, color: '#3989B7', backgroundColor: '#EBF6FC', padding: '2px 8px', borderRadius: '999px' }}>
+                          {draftSubtasks.length} sous-tâche{draftSubtasks.length > 1 ? 's' : ''}
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <input
+                        type="text"
+                        value={draftSubtaskInput}
+                        onChange={(e) => setDraftSubtaskInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddDraftSubtask();
+                          }
+                        }}
+                        placeholder="Ex : Étape 1, bouton à ajouter, point à vérifier… (Entrée pour ajouter)"
+                        style={{
+                          flex: 1,
+                          height: '36px',
+                          padding: '0 12px',
+                          borderRadius: '9px',
+                          border: '1px solid #CBD5E1',
+                          backgroundColor: '#FFFFFF',
+                          fontSize: '12.5px',
+                          color: '#1E293B',
+                          outline: 'none',
+                          minWidth: 0,
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddDraftSubtask}
+                        disabled={!draftSubtaskInput.trim()}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '0 12px',
+                          height: '36px',
+                          borderRadius: '9px',
+                          border: 'none',
+                          backgroundColor: draftSubtaskInput.trim() ? '#1B4565' : '#CBD5E1',
+                          color: '#FFFFFF',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: draftSubtaskInput.trim() ? 'pointer' : 'not-allowed',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Plus size={14} />
+                        <span>Ajouter</span>
+                      </button>
+                    </div>
+
+                    {draftSubtasks.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '10px' }}>
+                        {draftSubtasks.map((st, idx) => (
+                          <div
+                            key={`${st}-${idx}`}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '8px',
+                              padding: '7px 10px',
+                              borderRadius: '8px',
+                              backgroundColor: '#FFFFFF',
+                              border: '1px solid #D7EAF5',
+                              fontSize: '12px',
+                              color: '#1B4565',
+                              fontWeight: 600,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                              <span
+                                style={{
+                                  width: '20px',
+                                  height: '20px',
+                                  borderRadius: '999px',
+                                  backgroundColor: '#EBF6FC',
+                                  color: '#3989B7',
+                                  fontSize: '10.5px',
+                                  fontWeight: 800,
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {idx + 1}
+                              </span>
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{st}</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setDraftSubtasks((prev) => prev.filter((_, i) => i !== idx))}
+                              title="Retirer cette sous-tâche"
+                              style={{
+                                border: 'none',
+                                background: 'transparent',
+                                color: '#94A3B8',
+                                cursor: 'pointer',
+                                padding: '2px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                flexShrink: 0,
+                              }}
+                            >
+                              <X size={13} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Niveau de Priorité */}

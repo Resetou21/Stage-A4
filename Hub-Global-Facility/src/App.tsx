@@ -2346,11 +2346,6 @@ export default function App() {
                                       <Clock size={9} /> Récent
                                     </span>
                                   )}
-                                  {res.badge && (
-                                    <span style={{ fontSize: '10px', fontWeight: 800, color: res.accentColor, backgroundColor: res.bgLight, padding: '1px 7px', borderRadius: '999px' }}>
-                                      {res.badge}
-                                    </span>
-                                  )}
                                 </div>
                                 <div style={{ fontSize: '11px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                   {res.subtitle}
