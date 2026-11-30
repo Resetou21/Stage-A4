@@ -229,6 +229,7 @@ export default function App() {
   const [heroSearch, setHeroSearch] = useState<string>('');
   const [searchFocused, setSearchFocused] = useState<boolean>(false);
   const [hoveredShortcutKey, setHoveredShortcutKey] = useState<HubKey | null>(null);
+  const [hoveredShortcutSubId, setHoveredShortcutSubId] = useState<ViewId | null>(null);
   const shortcutCloseTimerRef = useRef<number | null>(null);
   const [activeSections, setActiveSections] = useState<Partial<Record<ViewId, { section: string; nonce: number }>>>({});
   const [statsExpanded, setStatsExpanded] = useState<boolean>(false);
@@ -1439,6 +1440,7 @@ export default function App() {
 
   const handleNavigate = (view: ViewId, section?: string) => {
     setHoveredShortcutKey(null);
+    setHoveredShortcutSubId(null);
     if (view === 'comm_studio') {
       if (isCommManager) {
         setSearchFocused(false);
@@ -2394,6 +2396,7 @@ export default function App() {
                             shortcutCloseTimerRef.current = null;
                           }
                           setHoveredShortcutKey(card.key);
+                          setHoveredShortcutSubId(null);
                         }}
                         onMouseLeave={() => {
                           if (!hasDropdown) return;
@@ -2402,6 +2405,7 @@ export default function App() {
                           }
                           shortcutCloseTimerRef.current = window.setTimeout(() => {
                             setHoveredShortcutKey((cur) => (cur === card.key ? null : cur));
+                            setHoveredShortcutSubId(null);
                           }, 200);
                         }}
                       >
@@ -2456,12 +2460,12 @@ export default function App() {
                               left: '50%',
                               transform: 'translateX(-50%)',
                               minWidth: '250px',
-                              maxWidth: '300px',
+                              maxWidth: '295px',
                               backgroundColor: '#FFFFFF',
                               borderRadius: '14px',
                               border: '1.5px solid #B7D8EA',
                               boxShadow: '0 18px 38px rgba(15, 23, 42, 0.28)',
-                              overflow: 'hidden',
+                              overflow: 'visible',
                               zIndex: 80,
                               display: 'flex',
                               flexDirection: 'column',
@@ -2474,6 +2478,8 @@ export default function App() {
                                 padding: '8px 11px',
                                 backgroundColor: '#F4F9FC',
                                 borderBottom: '1px solid #D7EAF5',
+                                borderTopLeftRadius: '12px',
+                                borderTopRightRadius: '12px',
                                 display: 'flex',
                                 alignItems: 'center',
                                 gap: '6px',
@@ -2490,7 +2496,7 @@ export default function App() {
                               </span>
                             </div>
 
-                            <div style={{ padding: '5px', display: 'flex', flexDirection: 'column', gap: '3px', maxHeight: '280px', overflowY: 'auto' }}>
+                            <div style={{ padding: '5px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
                               {card.items.length === 1 && card.items[0].sections?.length ? (
                                 card.items[0].sections.map((sec) => (
                                   <button
@@ -2521,68 +2527,99 @@ export default function App() {
                                   </button>
                                 ))
                               ) : (
-                                card.items.map((sub) => (
-                                  <div key={sub.id} style={{ borderRadius: '8px', padding: '2px' }}>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleNavigate(sub.id)}
-                                      style={{
-                                        width: '100%',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'space-between',
-                                        gap: '8px',
-                                        padding: '7px 9px',
-                                        borderRadius: '8px',
-                                        border: 'none',
-                                        backgroundColor: 'transparent',
-                                        color: '#1B4565',
-                                        fontSize: '12px',
-                                        fontWeight: 800,
-                                        cursor: 'pointer',
-                                        textAlign: 'left',
-                                      }}
-                                      onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = card.bgLight)}
-                                      onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+                                card.items.map((sub) => {
+                                  const hasChild = Boolean(sub.sections && sub.sections.length > 0);
+                                  const isSubOpen = hoveredShortcutSubId === sub.id && hasChild;
+                                  return (
+                                    <div
+                                      key={sub.id}
+                                      style={{ position: 'relative' }}
+                                      onMouseEnter={() => setHoveredShortcutSubId(hasChild ? sub.id : null)}
                                     >
-                                      <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                        {sub.title}
-                                      </span>
-                                      <ChevronRight size={12} color="#3989B7" style={{ flexShrink: 0 }} />
-                                    </button>
-                                    {sub.sections && sub.sections.length > 0 && (
-                                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', padding: '2px 8px 5px' }}>
-                                        {sub.sections.map((sec) => (
-                                          <button
-                                            key={`${sub.id}-${sec.section}`}
-                                            type="button"
-                                            onClick={() => handleNavigate(sub.id, sec.section)}
-                                            style={{
-                                              padding: '2px 7px',
-                                              borderRadius: '999px',
-                                              border: '1px solid #D7EAF5',
-                                              backgroundColor: '#F8FBFE',
-                                              color: '#1B4565',
-                                              fontSize: '10px',
-                                              fontWeight: 700,
-                                              cursor: 'pointer',
-                                            }}
-                                            onMouseEnter={(e) => {
-                                              e.currentTarget.style.backgroundColor = '#1B4565';
-                                              e.currentTarget.style.color = '#FFFFFF';
-                                            }}
-                                            onMouseLeave={(e) => {
-                                              e.currentTarget.style.backgroundColor = '#F8FBFE';
-                                              e.currentTarget.style.color = '#1B4565';
-                                            }}
-                                          >
-                                            {sec.label}
-                                          </button>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                ))
+                                      <button
+                                        type="button"
+                                        onClick={() => handleNavigate(sub.id)}
+                                        style={{
+                                          width: '100%',
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'space-between',
+                                          gap: '8px',
+                                          padding: '7px 9px',
+                                          borderRadius: '8px',
+                                          border: 'none',
+                                          backgroundColor: isSubOpen ? card.bgLight : 'transparent',
+                                          color: '#1B4565',
+                                          fontSize: '12px',
+                                          fontWeight: 800,
+                                          cursor: 'pointer',
+                                          textAlign: 'left',
+                                        }}
+                                        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = card.bgLight)}
+                                        onMouseLeave={(e) => {
+                                          if (!isSubOpen) e.currentTarget.style.backgroundColor = 'transparent';
+                                        }}
+                                      >
+                                        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                          {sub.title}
+                                        </span>
+                                        <ChevronRight size={12} color="#3989B7" style={{ flexShrink: 0 }} />
+                                      </button>
+
+                                      {/* Cascade niveau 2 à droite de la flèche ">" */}
+                                      {isSubOpen && sub.sections && (
+                                        <div
+                                          className="hero-search-dropdown"
+                                          style={{
+                                            position: 'absolute',
+                                            top: '-4px',
+                                            left: 'calc(100% + 4px)',
+                                            minWidth: '180px',
+                                            backgroundColor: '#FFFFFF',
+                                            borderRadius: '12px',
+                                            border: '1.5px solid #B7D8EA',
+                                            boxShadow: '0 16px 34px rgba(15, 23, 42, 0.24)',
+                                            padding: '5px',
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '2px',
+                                            zIndex: 90,
+                                          }}
+                                        >
+                                          {sub.sections.map((sec) => (
+                                            <button
+                                              key={`${sub.id}-${sec.section}`}
+                                              type="button"
+                                              onClick={() => handleNavigate(sub.id, sec.section)}
+                                              style={{
+                                                width: '100%',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                gap: '8px',
+                                                padding: '6px 9px',
+                                                borderRadius: '7px',
+                                                border: 'none',
+                                                backgroundColor: 'transparent',
+                                                color: '#1B4565',
+                                                fontSize: '11.5px',
+                                                fontWeight: 700,
+                                                cursor: 'pointer',
+                                                textAlign: 'left',
+                                                whiteSpace: 'nowrap',
+                                              }}
+                                              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = card.bgLight)}
+                                              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+                                            >
+                                              <span>{sec.label}</span>
+                                              <ChevronRight size={11} color="#3989B7" />
+                                            </button>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })
                               )}
                             </div>
                           </div>

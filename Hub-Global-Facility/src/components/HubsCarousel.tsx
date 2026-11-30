@@ -65,8 +65,13 @@ export default function HubsCarousel({
   const [openMenuCardId, setOpenMenuCardId] = useState<string | null>(null);
   const [openMenuCard, setOpenMenuCard] = useState<HubCardData | null>(null);
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
+  const [activeSubFlyout, setActiveSubFlyout] = useState<{
+    item: HubCardSubItem;
+    style: React.CSSProperties;
+  } | null>(null);
   const activeMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const menuPopoverRef = useRef<HTMLDivElement | null>(null);
+  const flyoutPopoverRef = useRef<HTMLDivElement | null>(null);
   const closeHoverTimerRef = useRef<number | null>(null);
   const touchResumeTimerRef = useRef<number | null>(null);
   const manualResumeTimerRef = useRef<number | null>(null);
@@ -86,6 +91,7 @@ export default function HubsCarousel({
     cancelCloseTimer();
     setOpenMenuCardId(null);
     setOpenMenuCard(null);
+    setActiveSubFlyout(null);
     activeMenuTriggerRef.current = null;
   };
 
@@ -94,8 +100,36 @@ export default function HubsCarousel({
     closeHoverTimerRef.current = window.setTimeout(() => {
       setOpenMenuCardId(null);
       setOpenMenuCard(null);
+      setActiveSubFlyout(null);
       activeMenuTriggerRef.current = null;
-    }, 220);
+    }, 240);
+  };
+
+  const openSubFlyoutForRow = (rowEl: HTMLElement, item: HubCardSubItem) => {
+    cancelCloseTimer();
+    if (!item.sections || item.sections.length === 0) {
+      setActiveSubFlyout(null);
+      return;
+    }
+    const rowRect = rowEl.getBoundingClientRect();
+    const popRect = menuPopoverRef.current?.getBoundingClientRect() || rowRect;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const flyW = 215;
+    const estH = item.sections.length * 36 + 44;
+    const fitsRight = popRect.right + flyW + 14 <= vw;
+    const left = fitsRight ? popRect.right + 4 : Math.max(10, popRect.left - flyW - 4);
+    const top = Math.max(10, Math.min(rowRect.top - 4, vh - estH - 10));
+    setActiveSubFlyout({
+      item,
+      style: {
+        position: 'fixed',
+        top: `${top}px`,
+        left: `${left}px`,
+        width: `${flyW}px`,
+        zIndex: 10000,
+      },
+    });
   };
 
   const getFolderItemCount = (card: HubCardData) => {
@@ -130,6 +164,7 @@ export default function HubsCarousel({
     cancelCloseTimer();
     activeMenuTriggerRef.current = triggerEl;
     positionPopover(triggerEl, card);
+    setActiveSubFlyout(null);
     setOpenMenuCardId(cardInstanceId);
     setOpenMenuCard(card);
   };
@@ -140,7 +175,8 @@ export default function HubsCarousel({
       const target = e.target as Node;
       if (
         activeMenuTriggerRef.current?.contains(target) ||
-        menuPopoverRef.current?.contains(target)
+        menuPopoverRef.current?.contains(target) ||
+        flyoutPopoverRef.current?.contains(target)
       ) {
         return;
       }
@@ -861,120 +897,174 @@ export default function HubsCarousel({
               ) : (
                 openMenuCard.items.map((subItem) => {
                   const SubIcon = subItem.icon;
+                  const hasChildSections = Boolean(subItem.sections && subItem.sections.length > 0);
+                  const isRowActive = activeSubFlyout?.item.id === subItem.id;
                   return (
-                    <div
+                    <button
                       key={subItem.id}
+                      type="button"
+                      onMouseEnter={(e) => openSubFlyoutForRow(e.currentTarget, subItem)}
+                      onClick={() => {
+                        closeFolderMenu();
+                        onNavigate(subItem.id);
+                      }}
                       style={{
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '10px',
+                        padding: '8px 10px',
                         borderRadius: '10px',
-                        border: '1px solid transparent',
+                        border: isRowActive ? '1px solid #B7D8EA' : '1px solid transparent',
+                        backgroundColor: isRowActive ? openMenuCard.bgLight : 'transparent',
+                        color: '#1B4565',
+                        cursor: 'pointer',
+                        textAlign: 'left',
                         transition: 'all 0.14s ease',
                       }}
-                      onMouseEnter={(e) => {
+                      onMouseOver={(e) => {
                         e.currentTarget.style.backgroundColor = openMenuCard.bgLight;
                         e.currentTarget.style.borderColor = '#B7D8EA';
                       }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.backgroundColor = 'transparent';
-                        e.currentTarget.style.borderColor = 'transparent';
+                      onMouseOut={(e) => {
+                        if (!isRowActive) {
+                          e.currentTarget.style.backgroundColor = 'transparent';
+                          e.currentTarget.style.borderColor = 'transparent';
+                        }
                       }}
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeFolderMenu();
-                          onNavigate(subItem.id);
-                        }}
-                        style={{
-                          width: '100%',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '10px',
-                          padding: '8px 10px',
-                          border: 'none',
-                          backgroundColor: 'transparent',
-                          color: '#1B4565',
-                          cursor: 'pointer',
-                          textAlign: 'left',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0, flex: 1 }}>
-                          <div
-                            style={{
-                              width: '28px',
-                              height: '28px',
-                              borderRadius: '8px',
-                              backgroundColor: '#FFFFFF',
-                              border: '1px solid #D7EAF5',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              flexShrink: 0,
-                            }}
-                          >
-                            <SubIcon size={14} color={subItem.badgeColor || openMenuCard.accentColor} />
-                          </div>
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#1B4565', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                              {subItem.title}
-                            </div>
-                            <div style={{ fontSize: '10.5px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                              {subItem.description}
-                            </div>
-                          </div>
-                        </div>
-                        <ChevronRight size={14} color="#3989B7" style={{ flexShrink: 0 }} />
-                      </button>
-
-                      {/* Sous-onglets directs (ex: Formulaires, Visites, Conso, WhatsApp...) */}
-                      {subItem.sections && subItem.sections.length > 0 && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0, flex: 1 }}>
                         <div
                           style={{
+                            width: '28px',
+                            height: '28px',
+                            borderRadius: '8px',
+                            backgroundColor: '#FFFFFF',
+                            border: '1px solid #D7EAF5',
                             display: 'flex',
-                            flexWrap: 'wrap',
-                            gap: '5px',
-                            padding: '0 10px 9px 47px',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
                           }}
                         >
-                          {subItem.sections.map((sec) => (
-                            <button
-                              key={`${subItem.id}-${sec.section}`}
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                closeFolderMenu();
-                                onNavigate(subItem.id, sec.section);
-                              }}
-                              style={{
-                                padding: '3px 8px',
-                                borderRadius: '999px',
-                                border: '1px solid #B7D8EA',
-                                backgroundColor: '#FFFFFF',
-                                color: '#1B4565',
-                                fontSize: '10.5px',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.backgroundColor = '#1B4565';
-                                e.currentTarget.style.color = '#FFFFFF';
-                                e.currentTarget.style.borderColor = '#1B4565';
-                              }}
-                              onMouseLeave={(e) => {
-                                e.currentTarget.style.backgroundColor = '#FFFFFF';
-                                e.currentTarget.style.color = '#1B4565';
-                                e.currentTarget.style.borderColor = '#B7D8EA';
-                              }}
-                            >
-                              {sec.label}
-                            </button>
-                          ))}
+                          <SubIcon size={14} color={subItem.badgeColor || openMenuCard.accentColor} />
                         </div>
-                      )}
-                    </div>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#1B4565', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {subItem.title}
+                          </div>
+                          <div style={{ fontSize: '10.5px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {subItem.description}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: '22px',
+                          height: '22px',
+                          borderRadius: '6px',
+                          backgroundColor: isRowActive && hasChildSections ? '#1B4565' : 'transparent',
+                          color: isRowActive && hasChildSections ? '#FFFFFF' : '#3989B7',
+                          flexShrink: 0,
+                          transition: 'all 0.14s ease',
+                        }}
+                      >
+                        <ChevronRight size={14} />
+                      </span>
+                    </button>
                   );
                 })
               )}
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Sous-menu Dossier cascade à droite de la flèche ">" (niveau 2 : onglets directs) */}
+      {openMenuCard &&
+        activeSubFlyout &&
+        activeSubFlyout.item.sections &&
+        activeSubFlyout.item.sections.length > 0 &&
+        createPortal(
+          <div
+            ref={flyoutPopoverRef}
+            className="hero-search-dropdown"
+            onMouseEnter={cancelCloseTimer}
+            onMouseLeave={scheduleCloseMenu}
+            style={{
+              ...activeSubFlyout.style,
+              backgroundColor: '#FFFFFF',
+              borderRadius: '13px',
+              border: '1.5px solid #B7D8EA',
+              boxShadow: '0 18px 40px rgba(27, 69, 101, 0.24)',
+              overflow: 'hidden',
+              fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+            }}
+          >
+            <div
+              style={{
+                padding: '7px 11px',
+                backgroundColor: '#F4F9FC',
+                borderBottom: '1px solid #D7EAF5',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontSize: '10px',
+                fontWeight: 800,
+                color: '#3989B7',
+                textTransform: 'uppercase',
+                letterSpacing: '0.4px',
+              }}
+            >
+              <FolderOpen size={11} color={openMenuCard.accentColor} />
+              <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {activeSubFlyout.item.title}
+              </span>
+            </div>
+            <div style={{ padding: '5px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              {activeSubFlyout.item.sections.map((sec) => (
+                <button
+                  key={`${activeSubFlyout.item.id}-${sec.section}`}
+                  type="button"
+                  onClick={() => {
+                    const targetId = activeSubFlyout.item.id;
+                    closeFolderMenu();
+                    onNavigate(targetId, sec.section);
+                  }}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                    padding: '7px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid transparent',
+                    backgroundColor: 'transparent',
+                    color: '#1B4565',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    transition: 'all 0.12s ease',
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = openMenuCard.bgLight;
+                    e.currentTarget.style.borderColor = '#B7D8EA';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = 'transparent';
+                    e.currentTarget.style.borderColor = 'transparent';
+                  }}
+                >
+                  <span>{sec.label}</span>
+                  <ChevronRight size={12} color="#3989B7" />
+                </button>
+              ))}
             </div>
           </div>,
           document.body
