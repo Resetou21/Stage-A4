@@ -989,67 +989,96 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
               </div>
 
               {/* Vérification pastille Facility (numéro physique machine) */}
-              <div
-                onClick={() => setPastilleConforme(!pastilleConforme)}
-                style={{
-                  marginTop: '14px',
-                  padding: '12px 16px',
-                  borderRadius: '12px',
-                  border: pastilleConforme ? '1.5px solid #00C875' : '1.5px solid #E2445C',
-                  backgroundColor: pastilleConforme ? '#E6F8F0' : '#FDECEE',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                  gap: '12px',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              {(() => {
+                const numMatch = (selectedMachine?.name || '').match(/^\s*#?(\d{1,4})\b/);
+                const machineNum = numMatch ? numMatch[1] : null;
+                const isFacilitySite = /facility/i.test(machineSite || '');
+                return (
                   <div
+                    onClick={() => setPastilleConforme(!pastilleConforme)}
                     style={{
-                      width: '22px',
-                      height: '22px',
-                      minWidth: '22px',
-                      minHeight: '22px',
-                      flexShrink: 0,
-                      borderRadius: '6px',
-                      backgroundColor: pastilleConforme ? '#00C875' : '#E2445C',
-                      color: '#FFFFFF',
+                      marginTop: '14px',
+                      padding: '12px 16px',
+                      borderRadius: '12px',
+                      border: pastilleConforme ? '1.5px solid #00C875' : '1.5px solid #E2445C',
+                      backgroundColor: pastilleConforme ? '#E6F8F0' : '#FDECEE',
                       display: 'flex',
                       alignItems: 'center',
-                      justifyContent: 'center',
+                      justifyContent: 'space-between',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                      gap: '12px',
+                      flexWrap: 'wrap',
                     }}
                   >
-                    {pastilleConforme ? <Check size={14} /> : <XCircle size={14} />}
-                  </div>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13.5px', fontWeight: 800, fontFamily: "'Ruda', sans-serif", color: '#1B4565' }}>
-                      <Tag size={15} color={pastilleConforme ? '#0E7042' : '#961C2E'} />
-                      Pastille Facility &amp; référence physique vérifiées
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <div
+                        style={{
+                          width: '22px',
+                          height: '22px',
+                          minWidth: '22px',
+                          minHeight: '22px',
+                          flexShrink: 0,
+                          borderRadius: '6px',
+                          backgroundColor: pastilleConforme ? '#00C875' : '#E2445C',
+                          color: '#FFFFFF',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {pastilleConforme ? <Check size={14} /> : <XCircle size={14} />}
+                      </div>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap', fontSize: '13.5px', fontWeight: 800, fontFamily: "'Ruda', sans-serif", color: '#1B4565' }}>
+                          <Tag size={15} color={pastilleConforme ? '#0E7042' : '#961C2E'} />
+                          <span>Pastille Facility &amp; référence physique vérifiées</span>
+                          {machineNum && (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '2px 9px',
+                                borderRadius: '999px',
+                                backgroundColor: '#1B4565',
+                                color: '#FFFFFF',
+                                fontSize: '12px',
+                                fontWeight: 900,
+                                letterSpacing: '0.3px',
+                              }}
+                            >
+                              {isFacilitySite ? `Groupe Facility • N° ${machineNum}` : `Machine N° ${machineNum}`}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: pastilleConforme ? '#0E7042' : '#961C2E', fontWeight: 600, marginTop: '2px' }}>
+                          {pastilleConforme
+                            ? machineNum
+                              ? `Correspondance confirmée avec la pastille N° ${machineNum} étiquetée sur la machine`
+                              : 'Correspondance confirmée avec le numéro étiqueté sur la machine'
+                            : machineNum
+                            ? `Attention : pastille N° ${machineNum} absente, illisible ou discordante (à rééditer)`
+                            : 'Attention : pastille absente, illisible ou discordante (à rééditer)'}
+                        </div>
+                      </div>
                     </div>
-                    <div style={{ fontSize: '11.5px', color: pastilleConforme ? '#0E7042' : '#961C2E', fontWeight: 600 }}>
-                      {pastilleConforme
-                        ? 'Correspondance confirmée avec le numéro étiqueté sur la machine'
-                        : 'Attention : pastille absente, illisible ou discordante (à rééditer)'}
-                    </div>
+                    <span
+                      style={{
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        padding: '4px 10px',
+                        borderRadius: '10px',
+                        backgroundColor: '#FFFFFF',
+                        color: pastilleConforme ? '#0E7042' : '#961C2E',
+                        border: `1px solid ${pastilleConforme ? '#00C875' : '#E2445C'}`,
+                      }}
+                    >
+                      {pastilleConforme ? 'Conforme ✓' : 'À corriger'}
+                    </span>
                   </div>
-                </div>
-                <span
-                  style={{
-                    fontSize: '11.5px',
-                    fontWeight: 800,
-                    padding: '4px 10px',
-                    borderRadius: '10px',
-                    backgroundColor: '#FFFFFF',
-                    color: pastilleConforme ? '#0E7042' : '#961C2E',
-                    border: `1px solid ${pastilleConforme ? '#00C875' : '#E2445C'}`,
-                  }}
-                >
-                  {pastilleConforme ? 'Conforme ✓' : 'À corriger'}
-                </span>
-              </div>
+                );
+              })()}
 
               {/* Catégorie d'intervention (Placée dès le haut de la fiche) */}
               <div
