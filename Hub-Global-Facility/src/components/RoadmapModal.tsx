@@ -34,8 +34,27 @@ import {
   CornerDownRight,
   ChevronDown,
   ChevronUp,
+  Layers,
+  Settings,
+  Shield,
+  Users,
 } from 'lucide-react';
 import { isAdminUser } from '../services/permissionsService';
+import { BrandingMap, getRoadmapConfig } from '../services/brandingService';
+import {
+  MondayDirectoryUser,
+  buildMentionHtmlBody,
+  fetchMondayUsers,
+  notifyMentionedUsers,
+} from '../services/inboxService';
+import {
+  MentionPickerPopover,
+  MentionedChipsBar,
+  applyMentionToValue,
+  getMentionCandidates,
+  removeMentionFromValue,
+  renderTextWithMentionPills,
+} from './MentionPickerPopover';
 
 export interface RoadmapComment {
   id: string;
@@ -68,6 +87,7 @@ export interface RoadmapItem {
   fileName?: string;
   updatesCount?: number;
   subitems: RoadmapSubitem[];
+  assignees?: Array<{ id: string; name: string }>;
 }
 
 interface RoadmapModalProps {
@@ -77,30 +97,38 @@ interface RoadmapModalProps {
   currentUserName?: string;
   currentUserEmail?: string;
   isAdmin?: boolean;
+  branding?: BrandingMap;
+  canManageConfig?: boolean;
+  onOpenRoadmapConfig?: () => void;
   initialTab?: 'form' | 'list' | 'my_ideas' | 'company_ideas';
 }
 
 const BOARD_ROADMAP_ID = 5105479748;
 const BOARD_ROADMAP_SUBITEMS_ID = 5105480039;
 const SUBITEM_STATUS_COL_ID = 'color_mm7y3ada';
+const PEOPLE_COL_ID = 'multiple_person_mm9njpgb';
 const GROUP_TODO_ID = 'group_mm7y5mjp'; // Tache à faire
 const GROUP_DONE_ID = 'group_mm7y1vv8'; // Tâches effectuées
 
-const POLE_OPTIONS = [
-  { id: 'Monday Global', label: 'Monday Global (Intranet)', icon: Globe, color: '#0E7042', bg: '#E6F9F1' },
-  { id: 'Communication', label: 'Communication & Actualités', icon: Megaphone, color: '#D66927', bg: '#FFF4EB' },
-  { id: 'Animatrices', label: 'R. Secteur & Chantiers', icon: Building2, color: '#3989B7', bg: '#EBF6FC' },
-  { id: 'Gros Matos', label: 'Matériels & Parc', icon: Wrench, color: '#39A9DC', bg: '#EBF6FC' },
-  { id: 'Suivi Vehicules', label: 'Facturation & Véhicules', icon: Truck, color: '#1B4565', bg: '#EBF6FC' },
-  { id: 'Enchantement client', label: 'Commercial & Contrats', icon: FileSpreadsheet, color: '#B87414', bg: '#FEF6E7' },
-];
+const ROADMAP_ICON_MAP: Record<string, any> = {
+  globe: Globe,
+  megaphone: Megaphone,
+  building: Building2,
+  wrench: Wrench,
+  truck: Truck,
+  file: FileSpreadsheet,
+  shield: Shield,
+  users: Users,
+  trending: TrendingUp,
+  sparkles: Sparkles,
+  trash: Trash2,
+  alert: AlertTriangle,
+  layers: Layers,
+};
 
-const TYPE_OPTIONS = [
-  { id: 'feat', label: 'Nouvelle idée / Fonction', icon: Sparkles, color: '#39A9DC' },
-  { id: 'adjust', label: 'Ajustement / Amélioration', icon: TrendingUp, color: '#3989B7' },
-  { id: 'remove', label: 'À retirer / Simplifier', icon: Trash2, color: '#E2445C' },
-  { id: 'bug', label: 'Signalement de bug', icon: AlertTriangle, color: '#D66927' },
-];
+function resolveRoadmapIcon(iconKey?: string) {
+  return (iconKey && ROADMAP_ICON_MAP[iconKey]) || Layers;
+}
 
 // Cache mémoire court (2 min) pour éviter de recharger la Roadmap à chaque ouverture/fermeture de modale
 let roadmapCache: { ts: number; data: RoadmapItem[] } | null = null;
@@ -119,8 +147,20 @@ export default function RoadmapModal({
   currentUserName = '',
   currentUserEmail = '',
   isAdmin = false,
+  branding,
+  canManageConfig = false,
+  onOpenRoadmapConfig,
   initialTab = 'company_ideas',
 }: RoadmapModalProps) {
+  const { poles: dynamicPoles, types: dynamicTypes } = useMemo(() => getRoadmapConfig(branding), [branding]);
+  const POLE_OPTIONS = useMemo(
+    () => dynamicPoles.map((p) => ({ ...p, icon: resolveRoadmapIcon(p.iconKey) })),
+    [dynamicPoles]
+  );
+  const TYPE_OPTIONS = useMemo(
+    () => dynamicTypes.map((t) => ({ ...t, icon: resolveRoadmapIcon(t.iconKey) })),
+    [dynamicTypes]
+  );
   const [activeTab, setActiveTab] = useState<'my_ideas' | 'company_ideas' | 'form'>(() => resolveRoadmapTab(initialTab));
   const [items, setItems] = useState<RoadmapItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -138,6 +178,47 @@ export default function RoadmapModal({
   const [loadingCommentsItemId, setLoadingCommentsItemId] = useState<string | null>(null);
   const [newCommentText, setNewCommentText] = useState<Record<string, string>>({});
   const [submittingCommentItemId, setSubmittingCommentItemId] = useState<string | null>(null);
+  const [directoryUsers, setDirectoryUsers] = useState<MondayDirectoryUser[]>([]);
+  const [titleMentionIdx, setTitleMentionIdx] = useState(0);
+  const [descMentionIdx, setDescMentionIdx] = useState(0);
+  const [commentMentionIdx, setCommentMentionIdx] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetchMondayUsers(monday).then(setDirectoryUsers).catch(() => {});
+  }, [isOpen, monday]);
+
+  const handleMentionKeyDown = (
+    e: React.KeyboardEvent,
+    candidates: MondayDirectoryUser[],
+    activeIdx: number,
+    setActiveIdx: React.Dispatch<React.SetStateAction<number>>,
+    onPick: (u: MondayDirectoryUser) => void
+  ): boolean => {
+    if (candidates.length === 0) return false;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIdx((prev) => (prev + 1) % candidates.length);
+      return true;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIdx((prev) => (prev - 1 + candidates.length) % candidates.length);
+      return true;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      const target = candidates[Math.min(activeIdx, candidates.length - 1)];
+      if (target) onPick(target);
+      setActiveIdx(0);
+      return true;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      return true;
+    }
+    return false;
+  };
 
   // Sous-tâches (sous-éléments Monday 5105480039) + barre de progression %
   const [expandedSubitemsIds, setExpandedSubitemsIds] = useState<Record<string, boolean>>({});
@@ -153,7 +234,7 @@ export default function RoadmapModal({
   // Filtres onglet Roadmap
   const [search, setSearch] = useState('');
   const [selectedPoleFilter, setSelectedPoleFilter] = useState<string>('all');
-  const [selectedStatusFilter, setSelectedStatusFilter] = useState<'all' | 'todo' | 'done' | 'mine'>('all');
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState<'all' | 'todo' | 'done' | 'mine' | 'assigned'>('all');
 
   // Champs du formulaire (le nom du demandeur est 100% automatique via currentUserName)
   const [typeDemande, setTypeDemande] = useState<string>('adjust');
@@ -161,6 +242,11 @@ export default function RoadmapModal({
   const [titre, setTitre] = useState('');
   const [description, setDescription] = useState('');
   const [priorite, setPriorite] = useState<'1 (Urgent)' | '2 (Normal)' | '3 (Basse)'>('2 (Normal)');
+  const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<string[]>([]);
+
+  const ensureAssigneeId = (id: string) => {
+    setSelectedAssigneeIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  };
 
   // Plage de temps souhaitée pour le diagramme de Gantt
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -286,6 +372,7 @@ export default function RoadmapModal({
     setAttachedFile(null);
     setDraftSubtasks([]);
     setDraftSubtaskInput('');
+    setSelectedAssigneeIds([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -329,6 +416,7 @@ export default function RoadmapModal({
     setPriorite(matchedPriority);
     setDateDebut(start);
     setDateFin(end);
+    setSelectedAssigneeIds((item.assignees || []).map((a) => a.id).filter(Boolean));
     setAttachedFile(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
     setSuccessSent(false);
@@ -391,7 +479,8 @@ export default function RoadmapModal({
                 "status",
                 "multi_selectp70jvoio",
                 "date_mm7yphvc",
-                "timerange_mm7wqn4x"
+                "timerange_mm7wqn4x",
+                "${PEOPLE_COL_ID}"
               ]) {
                 id
                 text
@@ -421,9 +510,35 @@ export default function RoadmapModal({
         let fileUrl = '';
         let fileName = '';
         let statusChangedAt = '';
+        let parsedAssignees: Array<{ id: string; name: string }> = [];
 
         it.column_values?.forEach((cv: any) => {
           if (cv.id && cv.text) valMap.set(cv.id, cv.text);
+          if (cv.id === PEOPLE_COL_ID) {
+            const textNames = String(cv.text || '')
+              .split(',')
+              .map((s: string) => s.trim())
+              .filter(Boolean);
+            let ids: string[] = [];
+            if (cv.value) {
+              try {
+                const p = JSON.parse(cv.value);
+                if (Array.isArray(p?.personsAndTeams)) {
+                  ids = p.personsAndTeams
+                    .filter((x: any) => !x.kind || x.kind === 'person')
+                    .map((x: any) => String(x.id));
+                }
+              } catch {}
+            }
+            if (ids.length > 0) {
+              parsedAssignees = ids.map((id, idx) => ({
+                id,
+                name: textNames[idx] || '',
+              }));
+            } else if (textNames.length > 0) {
+              parsedAssignees = textNames.map((name) => ({ id: '', name }));
+            }
+          }
           if (cv.id === 'status' && cv.value) {
             try {
               const stParsed = JSON.parse(cv.value);
@@ -513,6 +628,7 @@ export default function RoadmapModal({
           fileName,
           updatesCount: (it.updates || []).length,
           subitems: parsedSubitems,
+          assignees: parsedAssignees,
         };
       });
 
@@ -787,14 +903,22 @@ export default function RoadmapModal({
     );
 
     try {
-      // Échappement propre pour GraphQL
-      const formattedBody = `<p><strong>${author} :</strong> ${text.replace(/"/g, '\\"')}</p>`;
-      const mutation = `mutation {
-        create_update(item_id: ${itemId}, body: "${formattedBody}") {
+      const { html, mentioned } = buildMentionHtmlBody(text, directoryUsers);
+      const bodyWithAuthor = `<p><strong>${author} :</strong></p>${html}`;
+      const mutation = `mutation ($itemId: ID!, $body: String!) {
+        create_update(item_id: $itemId, body: $body) {
           id
         }
       }`;
-      await monday.api(mutation);
+      await monday.api(mutation, {
+        variables: {
+          itemId,
+          body: bodyWithAuthor,
+        },
+      });
+      if (mentioned.length > 0) {
+        await notifyMentionedUsers(monday, mentioned, itemId, `${author} vous a mentionné : ${text}`);
+      }
       roadmapCache = null;
       // Rechargement frais des commentaires pour obtenir l'id officiel Monday
       await handleLoadItemComments(itemId);
@@ -833,6 +957,15 @@ export default function RoadmapModal({
       const formattedTitle = `[${typeObj?.label.split('/')[0].trim() || 'Demande'}] ${titre.trim()}`;
       const cleanDesc = description.trim();
 
+      // Fusion des personnes sélectionnées + des @Mentions dans le titre / description
+      const { mentioned: inlineMentioned } = buildMentionHtmlBody(`${formattedTitle} ${cleanDesc}`, directoryUsers);
+      const mergedAssigneeIdSet = new Set<string>(selectedAssigneeIds.filter(Boolean));
+      inlineMentioned.forEach((u) => mergedAssigneeIdSet.add(u.id));
+      const finalAssigneeIds = Array.from(mergedAssigneeIdSet);
+      const finalAssigneeUsers: MondayDirectoryUser[] = finalAssigneeIds
+        .map((id) => directoryUsers.find((u) => u.id === id) || inlineMentioned.find((u) => u.id === id))
+        .filter((u): u is MondayDirectoryUser => Boolean(u));
+
       if (editingItem) {
         // MODE ÉDITION : mise à jour de l'élément existant sur Monday (sans toucher auteur/date/statut)
         const updateColsObj: Record<string, any> = {
@@ -840,6 +973,12 @@ export default function RoadmapModal({
           short_text2v8w5gvp: cleanDesc,
           color_mm7yntfh: { label: priorite },
           multi_selectp70jvoio: { labels: [poleConcerne] },
+          [PEOPLE_COL_ID]: {
+            personsAndTeams: finalAssigneeIds
+              .map((id) => Number(id))
+              .filter((n) => !Number.isNaN(n) && n > 0)
+              .map((id) => ({ id, kind: 'person' })),
+          },
         };
 
         if (dateDebut && dateFin) {
@@ -900,6 +1039,21 @@ export default function RoadmapModal({
           }
         }
 
+        // Notification directe aux personnes nouvellement assignées / @mentionnées
+        const prevAssigneeIds = new Set((editingItem.assignees || []).map((a) => a.id));
+        const newlyToNotify = finalAssigneeUsers.filter(
+          (u) => !prevAssigneeIds.has(u.id) || inlineMentioned.some((m) => m.id === u.id)
+        );
+        if (newlyToNotify.length > 0) {
+          const authorLabel = currentUserName && currentUserName !== 'Utilisateur' ? currentUserName.trim() : 'Collaborateur';
+          await notifyMentionedUsers(
+            monday,
+            newlyToNotify,
+            editingItem.id,
+            `${authorLabel} vous a identifié sur la demande « ${formattedTitle} »`
+          );
+        }
+
         setSuccessMode('edit');
         setSuccessSent(true);
         resetForm();
@@ -926,6 +1080,15 @@ export default function RoadmapModal({
         date_mm7yphvc: { date: nowIso },
         multi_selectp70jvoio: { labels: [poleConcerne] },
       };
+
+      if (finalAssigneeIds.length > 0) {
+        colValsObj[PEOPLE_COL_ID] = {
+          personsAndTeams: finalAssigneeIds
+            .map((id) => Number(id))
+            .filter((n) => !Number.isNaN(n) && n > 0)
+            .map((id) => ({ id, kind: 'person' })),
+        };
+      }
 
       if (dateDebut && dateFin) {
         colValsObj.timerange_mm7wqn4x = {
@@ -985,6 +1148,16 @@ export default function RoadmapModal({
         }
       }
 
+      // Notification directe aux personnes assignées / @mentionnées dans la demande
+      if (newItemId && finalAssigneeUsers.length > 0) {
+        await notifyMentionedUsers(
+          monday,
+          finalAssigneeUsers,
+          newItemId,
+          `${senderName} vous a identifié sur une nouvelle demande « ${formattedTitle} »`
+        );
+      }
+
       // Notification succès
       setSuccessMode('create');
       setSuccessSent(true);
@@ -1036,6 +1209,27 @@ export default function RoadmapModal({
     return common.length >= 2;
   };
 
+  const isItemAssignedToMe = (it: RoadmapItem) => {
+    const list = it.assignees || [];
+    if (list.length === 0) return false;
+    const norm = (s: string) =>
+      (s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+    const uNorm = norm(currentUserName);
+    const uEmail = (currentUserEmail || '').toLowerCase().trim();
+    const matchedUser = directoryUsers.find(
+      (du) => (uEmail && du.email.toLowerCase().trim() === uEmail) || (uNorm && norm(du.name) === uNorm)
+    );
+    return list.some((a) => {
+      if (matchedUser && a.id && a.id === matchedUser.id) return true;
+      const aNorm = norm(a.name);
+      return Boolean(uNorm && aNorm && (aNorm === uNorm || aNorm.includes(uNorm) || uNorm.includes(aNorm)));
+    });
+  };
+
   // Statistiques Roadmap (toujours calculées pour Mes idées ET pour Toute l'entreprise)
   const stats = useMemo(() => {
     const myItems = items.filter((i) => isItemMine(i));
@@ -1043,6 +1237,9 @@ export default function RoadmapModal({
 
     const todo = currentSource.filter((i) => !/effectu|fait/i.test(i.groupTitle) && i.status !== 'Fait');
     const done = currentSource.filter((i) => /effectu|fait/i.test(i.groupTitle) || i.status === 'Fait');
+    const assignedToMe = items.filter(
+      (i) => isItemAssignedToMe(i) && !/effectu|fait/i.test(i.groupTitle) && i.status !== 'Fait'
+    );
 
     const companyTodo = items.filter((i) => !/effectu|fait/i.test(i.groupTitle) && i.status !== 'Fait').length;
     const companyDone = items.filter((i) => /effectu|fait/i.test(i.groupTitle) || i.status === 'Fait').length;
@@ -1052,12 +1249,13 @@ export default function RoadmapModal({
       companyTotal: items.length,
       todoCount: todo.length,
       doneCount: done.length,
+      assignedCount: assignedToMe.length,
       companyTodo,
       companyDone,
       myCount: myItems.length,
       pctDone: items.length > 0 ? Math.round((companyDone / items.length) * 100) : 0,
     };
-  }, [items, currentUserName, activeTab]);
+  }, [items, currentUserName, currentUserEmail, directoryUsers, activeTab]);
 
   // Filtrage + tri chronologique (du plus récent au plus ancien ; en cours d'abord sur "Toutes")
   const filteredItems = useMemo(() => {
@@ -1077,7 +1275,7 @@ export default function RoadmapModal({
       .filter((it) => {
         const isDone = /effectu|fait/i.test(it.groupTitle) || it.status === 'Fait';
 
-        if (activeTab === 'my_ideas' && !isItemMine(it)) {
+        if (activeTab === 'my_ideas' && !isItemMine(it) && selectedStatusFilter !== 'assigned') {
           return false;
         }
 
@@ -1085,6 +1283,7 @@ export default function RoadmapModal({
         if (selectedStatusFilter === 'todo' && isDone) return false;
         if (selectedStatusFilter === 'done' && !isDone) return false;
         if (selectedStatusFilter === 'mine' && !isItemMine(it)) return false;
+        if (selectedStatusFilter === 'assigned' && (!isItemAssignedToMe(it) || isDone)) return false;
 
         // Filtre pôle
         if (selectedPoleFilter !== 'all') {
@@ -1098,7 +1297,8 @@ export default function RoadmapModal({
           const matchDesc = it.description.toLowerCase().includes(s);
           const matchWs = it.workspace.toLowerCase().includes(s);
           const matchAuth = it.author.toLowerCase().includes(s);
-          if (!matchName && !matchDesc && !matchWs && !matchAuth) return false;
+          const matchAss = (it.assignees || []).some((a) => a.name.toLowerCase().includes(s));
+          if (!matchName && !matchDesc && !matchWs && !matchAuth && !matchAss) return false;
         }
 
         return true;
@@ -1585,9 +1785,33 @@ export default function RoadmapModal({
 
                   {/* Type d'intervention */}
                   <div>
-                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 800, color: '#334155', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                      Nature de la demande <span style={{ color: '#EF4444' }}>*</span>
-                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
+                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 800, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                        Nature de la demande <span style={{ color: '#EF4444' }}>*</span>
+                      </label>
+                      {canManageConfig && onOpenRoadmapConfig && (
+                        <button
+                          type="button"
+                          onClick={onOpenRoadmapConfig}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '4px 10px',
+                            borderRadius: '999px',
+                            border: '1px solid #F7AC37',
+                            backgroundColor: '#FEF6E7',
+                            color: '#92400E',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Settings size={12} />
+                          <span>Gérer les pôles &amp; natures</span>
+                        </button>
+                      )}
+                    </div>
                     <div className="roadmap-form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
                       {TYPE_OPTIONS.map((t) => {
                         const Icon = t.icon;
@@ -1659,78 +1883,145 @@ export default function RoadmapModal({
                     </div>
                   </div>
 
-                  {/* Titre de la demande */}
-                  <div>
-                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 800, color: '#334155', marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                      Objet de la demande <span style={{ color: '#EF4444' }}>*</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Ex : Pouvoir exporter la liste des inventaires en Excel..."
-                      value={titre}
-                      onChange={(e) => setTitre(e.target.value)}
-                      style={{
-                        width: '100%',
-                        height: '42px',
-                        padding: '0 14px',
-                        borderRadius: '10px',
-                        border: '1.5px solid #CBD5E1',
-                        fontSize: '13px',
-                        outline: 'none',
-                        boxSizing: 'border-box',
-                        transition: 'border-color 0.15s',
-                      }}
-                      onFocus={(e) => (e.target.style.borderColor = '#39A9DC')}
-                      onBlur={(e) => (e.target.style.borderColor = '#CBD5E1')}
-                    />
-                  </div>
+                  {/* Titre de la demande avec auto-complétion @Collaborateur */}
+                  {(() => {
+                    const titleCandidates = getMentionCandidates(titre, directoryUsers);
+                    return (
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '8px', flexWrap: 'wrap' }}>
+                          <label style={{ display: 'block', fontSize: '11px', fontWeight: 800, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                            Objet de la demande <span style={{ color: '#EF4444' }}>*</span>
+                          </label>
+                          <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 600 }}>
+                            Tapez <strong>@</strong> pour mentionner un collègue
+                          </span>
+                        </div>
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type="text"
+                            required
+                            placeholder="Ex : Demander à @Fiona de tester le Hub QHSE..."
+                            value={titre}
+                            onChange={(e) => {
+                              setTitre(e.target.value);
+                              setTitleMentionIdx(0);
+                            }}
+                            onKeyDown={(e) => {
+                              handleMentionKeyDown(e, titleCandidates, titleMentionIdx, setTitleMentionIdx, (u) => {
+                                setTitre((prev) => applyMentionToValue(prev, u));
+                                ensureAssigneeId(u.id);
+                              });
+                            }}
+                            style={{
+                              width: '100%',
+                              height: '42px',
+                              padding: '0 14px',
+                              borderRadius: '10px',
+                              border: '1.5px solid #CBD5E1',
+                              fontSize: '13px',
+                              outline: 'none',
+                              boxSizing: 'border-box',
+                              transition: 'border-color 0.15s, box-shadow 0.15s',
+                            }}
+                            onFocus={(e) => {
+                              e.target.style.borderColor = '#39A9DC';
+                              e.target.style.boxShadow = '0 0 0 3px rgba(57, 169, 220, 0.14)';
+                            }}
+                            onBlur={(e) => {
+                              e.target.style.borderColor = '#CBD5E1';
+                              e.target.style.boxShadow = 'none';
+                            }}
+                          />
+                          <MentionPickerPopover
+                            candidates={titleCandidates}
+                            activeIndex={titleMentionIdx}
+                            onActiveIndexChange={setTitleMentionIdx}
+                            onSelect={(u) => {
+                              setTitre((prev) => applyMentionToValue(prev, u));
+                              ensureAssigneeId(u.id);
+                              setTitleMentionIdx(0);
+                            }}
+                            placement="bottom"
+                            maxWidth="350px"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
 
-                  {/* Explication / détails */}
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '8px', flexWrap: 'wrap' }}>
-                      <label style={{ display: 'block', fontSize: '11px', fontWeight: 800, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                        Précisions ou contexte du besoin
-                      </label>
-                      <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 600 }}>
-                        {description.length > 0 ? `${description.length} car. • ` : ''}
-                        Zone extensible (retours à la ligne conservés)
-                      </span>
-                    </div>
-                    <textarea
-                      ref={descTextareaRef}
-                      rows={5}
-                      placeholder="Décrivez en quelques mots la situation, les étapes ou ce qui vous ferait gagner du temps au quotidien..."
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      style={{
-                        width: '100%',
-                        minHeight: '116px',
-                        maxHeight: '380px',
-                        padding: '12px 14px',
-                        borderRadius: '10px',
-                        border: '1.5px solid #CBD5E1',
-                        fontSize: '13px',
-                        fontFamily: 'inherit',
-                        color: '#1E293B',
-                        backgroundColor: '#FFFFFF',
-                        outline: 'none',
-                        resize: 'vertical',
-                        overflowY: 'auto',
-                        boxSizing: 'border-box',
-                        transition: 'border-color 0.15s, box-shadow 0.15s',
-                        lineHeight: 1.55,
-                      }}
-                      onFocus={(e) => {
-                        e.target.style.borderColor = '#39A9DC';
-                        e.target.style.boxShadow = '0 0 0 3px rgba(57, 169, 220, 0.14)';
-                      }}
-                      onBlur={(e) => {
-                        e.target.style.borderColor = '#CBD5E1';
-                        e.target.style.boxShadow = 'none';
-                      }}
-                    />
-                  </div>
+                  {/* Explication / détails avec auto-complétion @Collaborateur */}
+                  {(() => {
+                    const descCandidates = getMentionCandidates(description, directoryUsers);
+                    return (
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '8px', flexWrap: 'wrap' }}>
+                          <label style={{ display: 'block', fontSize: '11px', fontWeight: 800, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                            Précisions ou contexte du besoin
+                          </label>
+                          <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 600 }}>
+                            {description.length > 0 ? `${description.length} car. • ` : ''}
+                            Tapez <strong>@</strong> pour mentionner un collègue
+                          </span>
+                        </div>
+                        <div style={{ position: 'relative' }}>
+                          <textarea
+                            ref={descTextareaRef}
+                            rows={5}
+                            placeholder="Décrivez en quelques mots la situation, les étapes ou ce qui vous ferait gagner du temps au quotidien... (Tapez @Nom pour mentionner un collègue)"
+                            value={description}
+                            onChange={(e) => {
+                              setDescription(e.target.value);
+                              setDescMentionIdx(0);
+                            }}
+                            onKeyDown={(e) => {
+                              handleMentionKeyDown(e, descCandidates, descMentionIdx, setDescMentionIdx, (u) => {
+                                setDescription((prev) => applyMentionToValue(prev, u));
+                                ensureAssigneeId(u.id);
+                              });
+                            }}
+                            style={{
+                              width: '100%',
+                              minHeight: '116px',
+                              maxHeight: '380px',
+                              padding: '12px 14px',
+                              borderRadius: '10px',
+                              border: '1.5px solid #CBD5E1',
+                              fontSize: '13px',
+                              fontFamily: 'inherit',
+                              color: '#1E293B',
+                              backgroundColor: '#FFFFFF',
+                              outline: 'none',
+                              resize: 'vertical',
+                              overflowY: 'auto',
+                              boxSizing: 'border-box',
+                              transition: 'border-color 0.15s, box-shadow 0.15s',
+                              lineHeight: 1.55,
+                            }}
+                            onFocus={(e) => {
+                              e.target.style.borderColor = '#39A9DC';
+                              e.target.style.boxShadow = '0 0 0 3px rgba(57, 169, 220, 0.14)';
+                            }}
+                            onBlur={(e) => {
+                              e.target.style.borderColor = '#CBD5E1';
+                              e.target.style.boxShadow = 'none';
+                            }}
+                          />
+                          <MentionPickerPopover
+                            candidates={descCandidates}
+                            activeIndex={descMentionIdx}
+                            onActiveIndexChange={setDescMentionIdx}
+                            onSelect={(u) => {
+                              setDescription((prev) => applyMentionToValue(prev, u));
+                              ensureAssigneeId(u.id);
+                              setDescMentionIdx(0);
+                            }}
+                            placement="bottom"
+                            maxWidth="350px"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Sous-tâches / Étapes (optionnel, créées directement avec la demande) */}
                   <div
@@ -2276,6 +2567,22 @@ export default function RoadmapModal({
                   >
                     Livrées ({stats.doneCount})
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStatusFilter('assigned')}
+                    style={{
+                      padding: '4px 9px',
+                      borderRadius: '6px',
+                      border: 'none',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      backgroundColor: selectedStatusFilter === 'assigned' ? '#1B4565' : stats.assignedCount > 0 ? '#EBF6FC' : 'transparent',
+                      color: selectedStatusFilter === 'assigned' ? '#FFFFFF' : stats.assignedCount > 0 ? '#1B4565' : '#64748B',
+                    }}
+                  >
+                    Pour moi ({stats.assignedCount})
+                  </button>
                 </div>
 
                 {/* Bouton Proposer une idée */}
@@ -2452,7 +2759,7 @@ export default function RoadmapModal({
                                 wordBreak: 'break-word',
                               }}
                             >
-                              {item.name}
+                              {renderTextWithMentionPills(item.name, directoryUsers)}
                             </h4>
                           </div>
 
@@ -2642,7 +2949,7 @@ export default function RoadmapModal({
                                   wordBreak: 'break-word',
                                 }}
                               >
-                                {item.description}
+                                {renderTextWithMentionPills(item.description, directoryUsers)}
                               </p>
                             );
                           }
@@ -2816,6 +3123,58 @@ export default function RoadmapModal({
                           {item.author && (
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#39A9DC', fontWeight: 600 }}>
                               <User size={11} /> {item.author}
+                            </span>
+                          )}
+
+                          {item.assignees && item.assignees.length > 0 && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 600 }}>→</span>
+                              {item.assignees.map((a, idx) => {
+                                const resolvedName =
+                                  a.name || directoryUsers.find((du) => du.id === a.id)?.name || `User ${a.id}`;
+                                const init = resolvedName
+                                  .split(/\s+/)
+                                  .filter(Boolean)
+                                  .slice(0, 2)
+                                  .map((w) => w[0]?.toUpperCase())
+                                  .join('');
+                                return (
+                                  <span
+                                    key={`${a.id || resolvedName}-${idx}`}
+                                    title={`Assigné / notifié : ${resolvedName}`}
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '4px',
+                                      padding: '1px 7px 1px 3px',
+                                      borderRadius: '999px',
+                                      backgroundColor: '#EFF6FF',
+                                      border: '1px solid #BFDBFE',
+                                      color: '#1E40AF',
+                                      fontSize: '10.5px',
+                                      fontWeight: 700,
+                                    }}
+                                  >
+                                    <span
+                                      style={{
+                                        width: '15px',
+                                        height: '15px',
+                                        borderRadius: '50%',
+                                        backgroundColor: '#1B4565',
+                                        color: '#FFFFFF',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        fontSize: '8.5px',
+                                        fontWeight: 800,
+                                      }}
+                                    >
+                                      {init || '?'}
+                                    </span>
+                                    <span>{resolvedName}</span>
+                                  </span>
+                                );
+                              })}
                             </span>
                           )}
 
@@ -3243,7 +3602,7 @@ export default function RoadmapModal({
                                         )}
                                       </div>
                                       <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.4, color: '#475569' }}>
-                                        {c.text}
+                                        {renderTextWithMentionPills(c.text, directoryUsers)}
                                       </div>
                                     </div>
                                   );
@@ -3255,59 +3614,112 @@ export default function RoadmapModal({
                               </div>
                             )}
 
-                            {/* Zone de saisie d'un nouveau commentaire */}
-                            <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
-                              <textarea
-                                value={newCommentText[item.id] || ''}
-                                onChange={(e) => setNewCommentText((prev) => ({ ...prev, [item.id]: e.target.value }))}
-                                placeholder="Ajouter une précision, un motif de clôture ou une réponse..."
-                                rows={2}
-                                style={{
-                                  flex: 1,
-                                  padding: '8px 10px',
-                                  borderRadius: '8px',
-                                  border: '1px solid #CBD5E1',
-                                  fontSize: '11.5px',
-                                  fontFamily: 'inherit',
-                                  resize: 'vertical',
-                                  outline: 'none',
-                                  backgroundColor: '#FFFFFF',
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                                    e.preventDefault();
-                                    handleAddComment(item.id);
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                disabled={submittingCommentItemId === item.id || !(newCommentText[item.id] || '').trim()}
-                                onClick={() => handleAddComment(item.id)}
-                                style={{
-                                  padding: '8px 12px',
-                                  height: '38px',
-                                  borderRadius: '8px',
-                                  backgroundColor: '#39A9DC',
-                                  color: '#FFFFFF',
-                                  border: 'none',
-                                  fontSize: '11.5px',
-                                  fontWeight: 700,
-                                  cursor: submittingCommentItemId === item.id || !(newCommentText[item.id] || '').trim() ? 'not-allowed' : 'pointer',
-                                  opacity: submittingCommentItemId === item.id || !(newCommentText[item.id] || '').trim() ? 0.6 : 1,
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '5px',
-                                  whiteSpace: 'nowrap',
-                                  transition: 'all 0.15s ease',
-                                }}
-                              >
-                                <Send size={12} />
-                                <span>{submittingCommentItemId === item.id ? '...' : 'Envoyer'}</span>
-                              </button>
-                            </div>
+                            {/* Zone de saisie d'un nouveau commentaire avec auto-complétion @Collaborateur */}
+                            {(() => {
+                              const currentVal = newCommentText[item.id] || '';
+                              const suggestions = getMentionCandidates(currentVal, directoryUsers);
+                              return (
+                                <div>
+                                  <div style={{ position: 'relative' }}>
+                                    <MentionPickerPopover
+                                      candidates={suggestions}
+                                      activeIndex={commentMentionIdx}
+                                      onActiveIndexChange={setCommentMentionIdx}
+                                      onSelect={(u) => {
+                                        setNewCommentText((prev) => ({
+                                          ...prev,
+                                          [item.id]: applyMentionToValue(prev[item.id] || '', u),
+                                        }));
+                                        setCommentMentionIdx(0);
+                                      }}
+                                      placement="top"
+                                      maxWidth="340px"
+                                    />
+                                    <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
+                                      <textarea
+                                        value={currentVal}
+                                        onChange={(e) => {
+                                          setNewCommentText((prev) => ({ ...prev, [item.id]: e.target.value }));
+                                          setCommentMentionIdx(0);
+                                        }}
+                                        placeholder="Ajouter une précision ou taper @Nom pour mentionner un collègue..."
+                                        rows={2}
+                                        style={{
+                                          flex: 1,
+                                          padding: '8px 10px',
+                                          borderRadius: '8px',
+                                          border: '1px solid #CBD5E1',
+                                          fontSize: '11.5px',
+                                          fontFamily: 'inherit',
+                                          resize: 'vertical',
+                                          outline: 'none',
+                                          backgroundColor: '#FFFFFF',
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (
+                                            handleMentionKeyDown(
+                                              e,
+                                              suggestions,
+                                              commentMentionIdx,
+                                              setCommentMentionIdx,
+                                              (u) => {
+                                                setNewCommentText((prev) => ({
+                                                  ...prev,
+                                                  [item.id]: applyMentionToValue(prev[item.id] || '', u),
+                                                }));
+                                              }
+                                            )
+                                          ) {
+                                            return;
+                                          }
+                                          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                                            e.preventDefault();
+                                            handleAddComment(item.id);
+                                          }
+                                        }}
+                                      />
+                                      <button
+                                        type="button"
+                                        disabled={submittingCommentItemId === item.id || !currentVal.trim()}
+                                        onClick={() => handleAddComment(item.id)}
+                                        style={{
+                                          padding: '8px 12px',
+                                          height: '38px',
+                                          borderRadius: '8px',
+                                          backgroundColor: '#39A9DC',
+                                          color: '#FFFFFF',
+                                          border: 'none',
+                                          fontSize: '11.5px',
+                                          fontWeight: 700,
+                                          cursor: submittingCommentItemId === item.id || !currentVal.trim() ? 'not-allowed' : 'pointer',
+                                          opacity: submittingCommentItemId === item.id || !currentVal.trim() ? 0.6 : 1,
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: '5px',
+                                          whiteSpace: 'nowrap',
+                                          transition: 'all 0.15s ease',
+                                        }}
+                                      >
+                                        <Send size={12} />
+                                        <span>{submittingCommentItemId === item.id ? '...' : 'Envoyer'}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <MentionedChipsBar
+                                    text={currentVal}
+                                    users={directoryUsers}
+                                    onRemove={(u) =>
+                                      setNewCommentText((prev) => ({
+                                        ...prev,
+                                        [item.id]: removeMentionFromValue(prev[item.id] || '', u),
+                                      }))
+                                    }
+                                  />
+                                </div>
+                              );
+                            })()}
                             <p style={{ margin: '6px 0 0 0', fontSize: '10.5px', color: '#94A3B8' }}>
-                              ℹ️ Les messages envoyés ici créent une mise à jour Monday (notifie par email les abonnés de la demande).
+                              ℹ️ Tapez <strong>@</strong> pour mentionner un collègue : il recevra automatiquement une notification dans sa Boîte de réception (<strong>@ Mentions</strong>) et sur Monday.
                             </p>
                           </div>
                         )}

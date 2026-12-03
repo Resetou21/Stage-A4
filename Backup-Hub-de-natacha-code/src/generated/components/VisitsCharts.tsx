@@ -2,17 +2,41 @@ import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, 
 
 const MONTHS = ['Janv', 'Fév', 'Mars', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sept', 'Oct', 'Nov', 'Déc'];
 
-export function MonthlyChart({ monthly }: { monthly: number[] }) {
-  const data = monthly.map((v, i) => ({ mois: MONTHS[i] ?? '', visites: v }));
+export function MonthlyChart({
+  monthly,
+  onSelectMonth,
+}: {
+  monthly: number[];
+  onSelectMonth?: (monthIndex: number) => void;
+}) {
+  const data = monthly.map((v, i) => ({ mois: MONTHS[i] ?? '', visites: v, monthIndex: i }));
   return (
-    <div className="h-64 w-full">
+    <div className={onSelectMonth ? 'h-64 w-full cursor-pointer' : 'h-64 w-full'}>
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} margin={{ top: 20, right: 8, left: -16, bottom: 0 }}>
+        <BarChart
+          data={data}
+          margin={{ top: 20, right: 8, left: -16, bottom: 0 }}
+          onClick={(state: any) => {
+            if (!onSelectMonth) return;
+            const idx =
+              typeof state?.activeTooltipIndex === 'number'
+                ? state.activeTooltipIndex
+                : typeof state?.activePayload?.[0]?.payload?.monthIndex === 'number'
+                ? state.activePayload[0].payload.monthIndex
+                : null;
+            if (typeof idx === 'number') onSelectMonth(idx);
+          }}
+        >
           <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
           <XAxis dataKey="mois" tick={{ fontSize: 11 }} tickLine={false} axisLine={false} />
           <YAxis allowDecimals={false} tick={{ fontSize: 11 }} tickLine={false} axisLine={false} />
           <Tooltip formatter={(v: number) => [`${v} visite(s)`, 'Visites']} cursor={{ fill: 'hsl(var(--muted))' }} />
-          <Bar dataKey="visites" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]}>
+          <Bar
+            dataKey="visites"
+            fill="hsl(var(--primary))"
+            radius={[4, 4, 0, 0]}
+            className={onSelectMonth ? 'cursor-pointer' : undefined}
+          >
             <LabelList dataKey="visites" position="top" className="fill-foreground text-xs font-semibold" />
           </Bar>
         </BarChart>

@@ -65,8 +65,22 @@ export default function ChantiersSpace({ firstName }: { firstName: string }) {
   );
   const [activeChantier, setActiveChantier] = useState<ChantierItem | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalInitialEdit, setModalInitialEdit] = useState(false);
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 9; // 9 cartes par page (3 rangées de 3 cartes)
+
+  useEffect(() => {
+    const onFilterStar = (e: Event) => {
+      const star = (e as CustomEvent<{ star?: string }>).detail?.star;
+      if (star) {
+        setSelectedStar(star);
+        setOnlyWithKey(false);
+        setPage(1);
+      }
+    };
+    window.addEventListener('FACILITY_FILTER_STAR', onFilterStar);
+    return () => window.removeEventListener('FACILITY_FILTER_STAR', onFilterStar);
+  }, []);
 
   const handleCopy = (e: React.MouseEvent, text: string, label: string) => {
     e.stopPropagation();
@@ -101,7 +115,8 @@ export default function ChantiersSpace({ firstName }: { firstName: string }) {
     }
   };
 
-  const handleRowClick = (c: ChantierItem) => {
+  const handleRowClick = (c: ChantierItem, editMode = false) => {
+    setModalInitialEdit(editMode);
     setActiveChantier(c);
     setModalOpen(true);
   };
@@ -649,7 +664,7 @@ export default function ChantiersSpace({ firstName }: { firstName: string }) {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleRowClick(c);
+                              handleRowClick(c, true);
                             }}
                             className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-1 text-xs font-bold text-primary hover:bg-primary/20 transition-colors shadow-2xs"
                             title="Modifier la fiche chantier"
@@ -1064,6 +1079,7 @@ export default function ChantiersSpace({ firstName }: { firstName: string }) {
         chantier={activeChantier}
         open={modalOpen}
         onOpenChange={setModalOpen}
+        initialEditMode={modalInitialEdit}
         onChantierUpdated={handleChantierUpdated}
       />
     </div>

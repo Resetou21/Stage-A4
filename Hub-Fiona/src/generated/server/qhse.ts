@@ -1,0 +1,597 @@
+import { callMondayApi, clearBoardCache } from '@api/mondayApi';
+
+export const BOARD_AT_ID = '5088992112'; // SUIVI BENIN - AT - MP
+export const BOARD_PA_QSE_ID = '5088996108'; // PA QSE
+export const BOARD_PA_SUBITEMS_ID = '5090738288'; // Sous-éléments PA QSE
+export const WORKSPACE_QHSE_ID = '5410194';
+
+export interface PaQseSubitem {
+  id: string;
+  name: string;
+  pilote: string;
+  statut: string;
+}
+
+export interface AccidentItem {
+  id: string;
+  name: string; // Circonstances de l'AT
+  groupId: string;
+  groupTitle: string;
+  numero: string;
+  date: string | null; // YYYY-MM-DD
+  heure: string;
+  salarie: string;
+  emploi: string;
+  lieu: string;
+  type: string; // ATAA, ATSA, PRESQU'AT, SOIN BENIN, ATJ
+  lesions: string;
+  siege: string;
+  facteur: string;
+  categorie: string;
+  enqueteStatut: string;
+  enqueteIndex: number | null;
+  flashInfo: string;
+  joursArret: number;
+  isPurple: boolean;
+}
+
+export interface PaQseItem {
+  id: string;
+  name: string; // Description / Action
+  groupId: string;
+  groupTitle: string;
+  isClosedGroup: boolean;
+  priorite: string;
+  pilote: string;
+  chantier: string;
+  origine: string;
+  commentaires: string;
+  domaine: string;
+  date: string | null;
+  statut: string;
+  statutIndex: number | null;
+  isFromAnimatrice: boolean; // Origine = visite animatrice OU statut violet (id 14) OU pilote animatrice
+  isVisiteAnimatrice: boolean;
+  isPurpleStatus: boolean;
+  subitems: PaQseSubitem[];
+}
+
+export interface QhseDashboardData {
+  accidents: AccidentItem[];
+  paItems: PaQseItem[];
+  daysSinceLastAT: number | null; // ATAA / ATSA / ATJ
+  lastAT: AccidentItem | null;
+  daysSinceLastEvent: number | null; // Tous types (y compris soin bénin / presqu'AT)
+  lastEvent: AccidentItem | null;
+  over30DaysAlerts: AccidentItem[]; // Nombre jours arrêt > 30
+  enquetesAFaire: AccidentItem[];
+  animatricesActions: PaQseItem[];
+  visitesAnimatricesActions: PaQseItem[];
+}
+
+function parseNum(val: string | null | undefined): number {
+  if (!val) return 0;
+  const cleaned = String(val).replace(',', '.').replace(/[^\d.-]/g, '');
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function daysBetween(isoDate: string | null): number | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.slice(0, 10).split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.floor((today.getTime() - dt.getTime()) / (1000 * 60 * 60 * 24));
+  return Math.max(0, diff);
+}
+
+const ANIMATRICES_PILOTES = ['natacha', 'ketty', 'emilie', 'émilie', 'animatrices', 'animatrice'];
+
+export async function fetchQhseDashboard(forceRefresh = false): Promise<QhseDashboardData> {
+  if (forceRefresh) {
+    clearBoardCache(BOARD_AT_ID);
+    clearBoardCache(BOARD_PA_QSE_ID);
+  }
+
+  const query = `
+    query GetQhseHubData {
+      at: boards(ids: [${BOARD_AT_ID}]) {
+        items_page(limit: 200) {
+          items {
+            id
+            name
+            group { id title }
+            column_values(ids: [
+              "text_mkyn5gzz",
+              "date_mkz5mxyk",
+              "text_mkz52b6b",
+              "text_mkynpadx",
+              "dropdown_mkz5f34a",
+              "text_mkyn8egg",
+              "dropdown_mkz5jkcj",
+              "text_mkz5vqfx",
+              "dropdown_mkz5jx2e",
+              "dropdown_mkyn7cpv",
+              "dropdown_mkzb68z7",
+              "status",
+              "color_mkz51xg",
+              "numeric_mkz5ce51"
+            ]) {
+              id
+              text
+              ... on StatusValue { index label }
+            }
+          }
+        }
+      }
+      pa: boards(ids: [${BOARD_PA_QSE_ID}]) {
+        items_page(limit: 250) {
+          items {
+            id
+            name
+            group { id title }
+            column_values(ids: [
+              "color_mm2csmzz",
+              "color_mkzt8mng",
+              "board_relation_mkztfq14",
+              "dropdown_mkyn5t4h",
+              "text_mkynaqdr",
+              "dropdown_mkzs37vj",
+              "date_mkzz1svg",
+              "status"
+            ]) {
+              id
+              text
+              ... on StatusValue { index label }
+              ... on BoardRelationValue { display_value }
+            }
+            subitems {
+              id
+              name
+              column_values(ids: ["dropdown_mm0xws5p", "status"]) {
+                id
+                text
+                ... on StatusValue { label }
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const res: any = await callMondayApi(query);
+  const payload = res?.data ?? res;
+  const rawAt: any[] = payload?.at?.[0]?.items_page?.items || [];
+  const rawPa: any[] = payload?.pa?.[0]?.items_page?.items || [];
+  if (rawAt.length === 0 && rawPa.length === 0) {
+    clearBoardCache(BOARD_AT_ID);
+    clearBoardCache(BOARD_PA_QSE_ID);
+    console.warn('[Hub-Fiona] Réponse Monday vide pour AT/PA :', res);
+    if (res?.errors?.length) {
+      throw new Error(res.errors.map((e: any) => e?.message || String(e)).join(' · '));
+    }
+  }
+
+  const accidents: AccidentItem[] = rawAt.map((it) => {
+    const cv: Record<string, any> = {};
+    for (const c of it.column_values || []) cv[c.id] = c;
+    const statusObj = cv['status'] || {};
+    const enqueteIndex = typeof statusObj.index === 'number' ? statusObj.index : null;
+    const enqueteStatut = (statusObj.label || statusObj.text || '').trim();
+    const dateVal = (cv['date_mkz5mxyk']?.text || '').trim() || null;
+
+    return {
+      id: String(it.id),
+      name: (it.name || '').trim(),
+      groupId: it.group?.id || '',
+      groupTitle: it.group?.title || '',
+      numero: (cv['text_mkyn5gzz']?.text || '').trim(),
+      date: dateVal,
+      heure: (cv['text_mkz52b6b']?.text || '').trim(),
+      salarie: (cv['text_mkynpadx']?.text || '').trim(),
+      emploi: (cv['dropdown_mkz5f34a']?.text || '').trim(),
+      lieu: (cv['text_mkyn8egg']?.text || '').trim(),
+      type: (cv['dropdown_mkz5jkcj']?.text || '').trim(),
+      lesions: (cv['text_mkz5vqfx']?.text || '').trim(),
+      siege: (cv['dropdown_mkz5jx2e']?.text || '').trim(),
+      facteur: (cv['dropdown_mkyn7cpv']?.text || '').trim(),
+      categorie: (cv['dropdown_mkzb68z7']?.text || '').trim(),
+      enqueteStatut,
+      enqueteIndex,
+      flashInfo: (cv['color_mkz51xg']?.label || cv['color_mkz51xg']?.text || '').trim(),
+      joursArret: parseNum(cv['numeric_mkz5ce51']?.text),
+      isPurple: enqueteIndex === 14,
+    };
+  });
+
+  accidents.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  const paItems: PaQseItem[] = rawPa.map((it) => {
+    const cv: Record<string, any> = {};
+    for (const c of it.column_values || []) cv[c.id] = c;
+    const statusObj = cv['status'] || {};
+    const statutIndex = typeof statusObj.index === 'number' ? statusObj.index : null;
+    const statut = (statusObj.label || statusObj.text || '').trim();
+    const pilote = (cv['color_mkzt8mng']?.label || cv['color_mkzt8mng']?.text || '').trim();
+    const origine = (cv['dropdown_mkyn5t4h']?.text || '').trim();
+    const chantier = (cv['board_relation_mkztfq14']?.display_value || cv['board_relation_mkztfq14']?.text || '').trim();
+    const isVisiteAnimatrice = origine.toLowerCase().includes('animatrice');
+    const isPurpleStatus = statutIndex === 14;
+    const isPiloteAnimatrice = ANIMATRICES_PILOTES.some((p) => pilote.toLowerCase().includes(p));
+
+    return {
+      id: String(it.id),
+      name: (it.name || '').trim(),
+      groupId: it.group?.id || '',
+      groupTitle: it.group?.title || '',
+      isClosedGroup: it.group?.id === 'group_mm19sz3f' || (it.group?.title || '').toLowerCase().includes('clotur'),
+      priorite: (cv['color_mm2csmzz']?.label || cv['color_mm2csmzz']?.text || '').trim(),
+      pilote,
+      chantier,
+      origine,
+      commentaires: (cv['text_mkynaqdr']?.text || '').trim(),
+      domaine: (cv['dropdown_mkzs37vj']?.text || '').trim(),
+      date: (cv['date_mkzz1svg']?.text || '').trim() || null,
+      statut,
+      statutIndex,
+      isVisiteAnimatrice,
+      isPurpleStatus,
+      isFromAnimatrice: isVisiteAnimatrice || isPurpleStatus || isPiloteAnimatrice,
+      subitems: (it.subitems || []).map((sub: any) => {
+        const scv: Record<string, any> = {};
+        for (const c of sub.column_values || []) scv[c.id] = c;
+        return {
+          id: String(sub.id),
+          name: (sub.name || '').trim(),
+          pilote: (scv['dropdown_mm0xws5p']?.text || '').trim(),
+          statut: (scv['status']?.label || scv['status']?.text || '').trim(),
+        };
+      }),
+    };
+  });
+
+  paItems.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  // Dernier AT (ATAA, ATSA, ATJ) vs dernier événement tous types
+  const realATs = accidents.filter((a) => {
+    const t = a.type.toUpperCase();
+    return t === 'ATAA' || t === 'ATSA' || t === 'ATJ';
+  });
+  const lastAT = realATs.find((a) => a.date) || null;
+  const lastEvent = accidents.find((a) => a.date) || null;
+
+  const over30DaysAlerts = accidents.filter((a) => a.joursArret > 30);
+  const enquetesAFaire = accidents.filter((a) => a.enqueteStatut.toLowerCase() === 'a faire');
+  const animatricesActions = paItems.filter((p) => p.isFromAnimatrice);
+  const visitesAnimatricesActions = paItems.filter((p) => p.isVisiteAnimatrice || p.isPurpleStatus);
+
+  return {
+    accidents,
+    paItems,
+    daysSinceLastAT: daysBetween(lastAT?.date || null),
+    lastAT,
+    daysSinceLastEvent: daysBetween(lastEvent?.date || null),
+    lastEvent,
+    over30DaysAlerts,
+    enquetesAFaire,
+    animatricesActions,
+    visitesAnimatricesActions,
+  };
+}
+
+export async function updatePaQseStatus(itemId: string, newLabel: string): Promise<void> {
+  const colVals = JSON.stringify({ status: { label: newLabel } });
+  const mutation = `
+    mutation ($boardId: ID!, $itemId: ID!, $columnValues: JSON!) {
+      change_multiple_column_values(board_id: $boardId, item_id: $itemId, column_values: $columnValues) {
+        id
+      }
+    }
+  `;
+  const res: any = await callMondayApi(mutation, {
+    variables: {
+      boardId: BOARD_PA_QSE_ID,
+      itemId,
+      columnValues: colVals,
+    },
+  });
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || 'Impossible de mettre à jour le statut.');
+  }
+  clearBoardCache(BOARD_PA_QSE_ID);
+}
+
+export async function createPaQseSubitem(
+  parentItemId: string,
+  name: string,
+  pilote?: string,
+  statut = 'En attente'
+): Promise<PaQseSubitem> {
+  const colObj: Record<string, any> = {};
+  if (pilote?.trim()) colObj['dropdown_mm0xws5p'] = { labels: [pilote.trim()] };
+  if (statut?.trim()) colObj['status'] = { label: statut.trim() };
+
+  const mutation = `
+    mutation ($parentId: ID!, $itemName: String!, $columnValues: JSON!) {
+      create_subitem(parent_item_id: $parentId, item_name: $itemName, column_values: $columnValues, create_labels_if_missing: true) {
+        id
+        name
+      }
+    }
+  `;
+  const res: any = await callMondayApi(mutation, {
+    variables: {
+      parentId: parentItemId,
+      itemName: name.trim(),
+      columnValues: JSON.stringify(colObj),
+    },
+  });
+  const payload = res?.data ?? res;
+  const created = payload?.create_subitem;
+  if (!created?.id) {
+    throw new Error(res?.errors?.[0]?.message || 'Impossible de créer le sous-élément (vérifiez vos permissions sur PA QSE).');
+  }
+  clearBoardCache(BOARD_PA_QSE_ID);
+  return {
+    id: String(created.id),
+    name: name.trim(),
+    pilote: pilote?.trim() || '',
+    statut: statut?.trim() || '',
+  };
+}
+
+export async function updatePaQseSubitemStatus(subitemId: string, newLabel: string): Promise<void> {
+  const colVals = JSON.stringify({ status: { label: newLabel } });
+  const mutation = `
+    mutation ($boardId: ID!, $itemId: ID!, $columnValues: JSON!) {
+      change_multiple_column_values(board_id: $boardId, item_id: $itemId, column_values: $columnValues) {
+        id
+      }
+    }
+  `;
+  const res: any = await callMondayApi(mutation, {
+    variables: {
+      boardId: BOARD_PA_SUBITEMS_ID,
+      itemId: subitemId,
+      columnValues: colVals,
+    },
+  });
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || 'Impossible de mettre à jour le statut du sous-élément.');
+  }
+  clearBoardCache(BOARD_PA_QSE_ID);
+}
+
+export async function updatePaQseItem(
+  itemId: string,
+  updates: {
+    name: string;
+    pilote?: string;
+    priorite?: string;
+    domaine?: string;
+    commentaires?: string;
+  }
+): Promise<void> {
+  const colObj: Record<string, any> = {
+    name: updates.name.trim(),
+    text_mkynaqdr: (updates.commentaires || '').trim(),
+  };
+  if (updates.pilote !== undefined) {
+    colObj['color_mkzt8mng'] = updates.pilote.trim() ? { label: updates.pilote.trim() } : {};
+  }
+  if (updates.priorite !== undefined) {
+    colObj['color_mm2csmzz'] = updates.priorite.trim() ? { label: updates.priorite.trim() } : {};
+  }
+  if (updates.domaine !== undefined) {
+    colObj['dropdown_mkzs37vj'] = updates.domaine.trim() ? { labels: [updates.domaine.trim()] } : { labels: [] };
+  }
+
+  const mutation = `
+    mutation ($boardId: ID!, $itemId: ID!, $columnValues: JSON!) {
+      change_multiple_column_values(
+        board_id: $boardId,
+        item_id: $itemId,
+        column_values: $columnValues,
+        create_labels_if_missing: true
+      ) {
+        id
+      }
+    }
+  `;
+  const res: any = await callMondayApi(mutation, {
+    variables: {
+      boardId: BOARD_PA_QSE_ID,
+      itemId,
+      columnValues: JSON.stringify(colObj),
+    },
+  });
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || 'Impossible de modifier cette action (vérifiez vos permissions sur PA QSE).');
+  }
+  clearBoardCache(BOARD_PA_QSE_ID);
+}
+
+export async function archivePaQseItem(itemId: string): Promise<void> {
+  const mutation = `
+    mutation ($itemId: ID!) {
+      archive_item(item_id: $itemId) {
+        id
+      }
+    }
+  `;
+  const res: any = await callMondayApi(mutation, { variables: { itemId } });
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || 'Impossible d’archiver cet élément (vérifiez vos permissions sur PA QSE).');
+  }
+  clearBoardCache(BOARD_PA_QSE_ID);
+}
+
+export async function updatePaQseSubitem(
+  subitemId: string,
+  updates: { name: string; pilote?: string }
+): Promise<void> {
+  const colObj: Record<string, any> = {
+    name: updates.name.trim(),
+  };
+  if (updates.pilote !== undefined) {
+    colObj['dropdown_mm0xws5p'] = updates.pilote.trim() ? { labels: [updates.pilote.trim()] } : { labels: [] };
+  }
+  const mutation = `
+    mutation ($boardId: ID!, $itemId: ID!, $columnValues: JSON!) {
+      change_multiple_column_values(
+        board_id: $boardId,
+        item_id: $itemId,
+        column_values: $columnValues,
+        create_labels_if_missing: true
+      ) {
+        id
+      }
+    }
+  `;
+  const res: any = await callMondayApi(mutation, {
+    variables: {
+      boardId: BOARD_PA_SUBITEMS_ID,
+      itemId: subitemId,
+      columnValues: JSON.stringify(colObj),
+    },
+  });
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || 'Impossible de modifier le sous-élément (vérifiez vos permissions).');
+  }
+  clearBoardCache(BOARD_PA_QSE_ID);
+}
+
+export const BOARD_SALARIES_ID = '5108574616'; // 👥 Liste des Salariés
+export const BOARD_CHANTIERS_REF_ID = '1976599627'; // Tableau complet chantier
+
+export interface QhseFormOptions {
+  salaries: string[];
+  chantiers: Array<{ id: string; name: string }>;
+}
+
+export async function fetchQhseFormOptions(): Promise<QhseFormOptions> {
+  const q = `
+    query GetQhseFormOptions {
+      sal: boards(ids: [${BOARD_SALARIES_ID}]) {
+        items_page(limit: 400) {
+          items { id name }
+        }
+      }
+      ch: boards(ids: [${BOARD_CHANTIERS_REF_ID}]) {
+        items_page(limit: 400) {
+          items { id name group { id } }
+        }
+      }
+    }
+  `;
+  const res: any = await callMondayApi(q);
+  const payload = res?.data ?? res;
+  const rawSal: any[] = payload?.sal?.[0]?.items_page?.items || [];
+  const rawCh: any[] = payload?.ch?.[0]?.items_page?.items || [];
+
+  const salaries = Array.from(
+    new Set(rawSal.map((s) => (s.name || '').trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b, 'fr'));
+
+  const chantiers = rawCh
+    .filter((c) => c.group?.id === 'topics' && (c.name || '').trim())
+    .map((c) => ({ id: String(c.id), name: (c.name || '').trim() }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+
+  return { salaries, chantiers };
+}
+
+export async function createAccidentItem(params: {
+  circonstances: string;
+  numero: string;
+  date: string;
+  heure: string;
+  salarie: string;
+  emploi: string;
+  lieu: string;
+  type: string;
+  lesions: string;
+  siege: string;
+  facteur: string;
+  categorie: string;
+  joursArret: number;
+  enqueteStatut: string;
+}): Promise<string> {
+  const cv: Record<string, any> = {
+    text_mkyn5gzz: params.numero,
+    date_mkz5mxyk: { date: params.date },
+    text_mkz52b6b: params.heure,
+    text_mkynpadx: params.salarie,
+    text_mkyn8egg: params.lieu,
+    text_mkz5vqfx: params.lesions,
+    status: { label: params.enqueteStatut || 'A faire' },
+  };
+  if (params.emploi) cv.dropdown_mkz5f34a = { labels: [params.emploi] };
+  if (params.type) cv.dropdown_mkz5jkcj = { labels: [params.type] };
+  if (params.siege) cv.dropdown_mkz5jx2e = { labels: [params.siege] };
+  if (params.facteur) cv.dropdown_mkyn7cpv = { labels: [params.facteur] };
+  if (params.categorie) cv.dropdown_mkzb68z7 = { labels: [params.categorie] };
+  if (params.joursArret > 0) cv.numeric_mkz5ce51 = String(params.joursArret);
+
+  const mut = `
+    mutation ($boardId: ID!, $name: String!, $cv: JSON!) {
+      create_item(board_id: $boardId, item_name: $name, column_values: $cv, create_labels_if_missing: true) { id }
+    }
+  `;
+  const res: any = await callMondayApi(mut, {
+    variables: {
+      boardId: BOARD_AT_ID,
+      name: params.circonstances.trim(),
+      cv: JSON.stringify(cv),
+    },
+  });
+  const payload = res?.data ?? res;
+  const newId = payload?.create_item?.id ? String(payload.create_item.id) : '';
+  if (!newId) throw new Error(res?.errors?.[0]?.message || 'Impossible de créer la déclaration AT/MP.');
+  clearBoardCache(BOARD_AT_ID);
+  return newId;
+}
+
+export async function createPaQseItem(params: {
+  description: string;
+  domaine: string;
+  origine: string;
+  priorite: string;
+  pilote: string;
+  chantierId?: string;
+  date: string;
+  commentaires: string;
+}): Promise<string> {
+  const cv: Record<string, any> = {
+    status: { label: 'En cours' },
+    date_mkzz1svg: { date: params.date },
+  };
+  if (params.domaine) cv.dropdown_mkzs37vj = { labels: [params.domaine] };
+  if (params.origine) cv.dropdown_mkyn5t4h = { labels: [params.origine] };
+  if (params.priorite) cv.color_mm2csmzz = { label: params.priorite };
+  if (params.pilote) cv.color_mkzt8mng = { label: params.pilote };
+  if (params.commentaires) cv.text_mkynaqdr = params.commentaires;
+  if (params.chantierId && /^\d+$/.test(params.chantierId)) {
+    cv.board_relation_mkztfq14 = { item_ids: [Number(params.chantierId)] };
+  }
+
+  const mut = `
+    mutation ($boardId: ID!, $name: String!, $cv: JSON!) {
+      create_item(board_id: $boardId, group_id: "topics", item_name: $name, column_values: $cv, create_labels_if_missing: true) { id }
+    }
+  `;
+  const res: any = await callMondayApi(mut, {
+    variables: {
+      boardId: BOARD_PA_QSE_ID,
+      name: params.description.trim(),
+      cv: JSON.stringify(cv),
+    },
+  });
+  const payload = res?.data ?? res;
+  const newId = payload?.create_item?.id ? String(payload.create_item.id) : '';
+  if (!newId) throw new Error(res?.errors?.[0]?.message || "Impossible de créer l'action PA QSE.");
+  clearBoardCache(BOARD_PA_QSE_ID);
+  return newId;
+}

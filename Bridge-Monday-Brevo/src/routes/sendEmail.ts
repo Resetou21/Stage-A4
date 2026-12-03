@@ -1,0 +1,112 @@
+import { Router, Request, Response } from 'express';
+import { getItemContext, setSendStatus } from '../services/monday';
+import { sendTransactionalTemplateEmail } from '../services/brevo';
+import { logger } from '../utils/logger';
+
+export const sendEmailRouter = Router();
+
+interface MondayWebhookBody {
+  challenge?: string;
+  boardId?: string | number;
+  itemId?: string | number;
+  event?: {
+    boardId?: string | number;
+    pulseId?: string | number;
+    itemId?: string | number;
+  };
+}
+
+/**
+ * POST /send-email
+ * Déclenchée par un webhook natif Monday.com (ou un appel direct de test).
+ */
+sendEmailRouter.post('/send-email', async (req: Request, res: Response) => {
+  const body = (req.body || {}) as MondayWebhookBody;
+
+  // 1. Handshake obligatoire de Monday lors de la création du webhook
+  if (body.challenge) {
+    logger.info('Handshake webhook Monday validé');
+    return res.status(200).send(body);
+  }
+
+  const rawBoardId = body.event?.boardId ?? body.boardId;
+  const rawItemId = body.event?.pulseId ?? body.event?.itemId ?? body.itemId;
+
+  if (!rawBoardId || !rawItemId) {
+    logger.warn('POST /send-email : boardId ou itemId manquant');
+    return res.status(400).json({ ok: false, error: 'Missing boardId or itemId' });
+  }
+
+  const boardId = String(rawBoardId);
+  const itemId = String(rawItemId);
+
+  try {
+    const ctx = await getItemContext(boardId, itemId);
+
+    // 2. Respect strict de l'Opt-out (ne rien envoyer si Opt-out = Oui)
+    if (ctx.optOut) {
+      logger.info('Envoi ignoré : contact en Opt-out', { boardId, itemId });
+      return res.status(200).json({ ok: true, skipped: true, reason: 'opt_out' });
+    }
+
+    // 3. Vérification E-mail & ID Template
+    if (!ctx.email) {
+      await setSendStatus(boardId, itemId, 'Erreur', ctx.columns);
+      logger.warn('Envoi impossible : colonne E-mail vide ou invalide', { boardId, itemId });
+      return res.status(422).json({ ok: false, error: 'Missing recipient email' });
+    }
+
+    if (!ctx.templateId) {
+      await setSendStatus(boardId, itemId, 'Erreur', ctx.columns);
+      logger.warn('Envoi impossible : ID Template manquant ou invalide', { boardId, itemId });
+      return res.status(422).json({ ok: false, error: 'Missing or invalid templateId' });
+    }
+
+    // 4. Appel API Transactionnelle Brevo (zéro création de contact + tags board/item)
+    const params: Record<string, string> = {
+      INTERLOCUTEUR: ctx.interlocuteur || 'Madame, Monsieur',
+      SITE: ctx.site || '',
+    };
+
+    const result = await sendTransactionalTemplateEmail({
+      toEmail: ctx.email,
+      toName: ctx.interlocuteur || undefined,
+      templateId: ctx.templateId,
+      params,
+      boardId,
+      itemId,
+    });
+
+    // 5. Mise à jour Statut Envoi -> Envoyé dans Monday
+    await setSendStatus(boardId, itemId, 'Envoyé', ctx.columns);
+
+    logger.info('E-mail Brevo envoyé avec succès', {
+      boardId,
+      itemId,
+      templateId: ctx.templateId,
+      messageId: result.messageId,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      boardId,
+      itemId,
+      templateId: ctx.templateId,
+      messageId: result.messageId,
+    });
+  } catch (err) {
+    logger.error('Erreur lors du traitement /send-email', {
+      boardId,
+      itemId,
+      error: err instanceof Error ? err.message : 'Unknown error',
+    });
+
+    try {
+      await setSendStatus(boardId, itemId, 'Erreur');
+    } catch {
+      // Ne pas masquer l'erreur initiale
+    }
+
+    return res.status(500).json({ ok: false, error: 'Failed to send email' });
+  }
+});

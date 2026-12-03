@@ -33,6 +33,7 @@ import AnimatriceSelect from './AnimatriceSelect';
 import { 
   hasRealKey, 
   updateChantierDetails, 
+  updateVisitControlDate,
   ANIMATEURS_OPTIONS,
   DEFAULT_VILLES_OPTIONS,
   DEFAULT_ACTIVITES_OPTIONS,
@@ -78,6 +79,7 @@ interface ChantierDetailModalProps {
   chantier: ChantierItem | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialEditMode?: boolean;
   onChantierUpdated?: (updated: ChantierItem) => void;
 }
 
@@ -85,12 +87,15 @@ export default function ChantierDetailModal({
   chantier, 
   open, 
   onOpenChange,
+  initialEditMode = false,
   onChantierUpdated 
 }: ChantierDetailModalProps) {
   if (!chantier) return null;
 
-  const [isEditing, setIsEditing] = useState(false);
+  const [isEditing, setIsEditing] = useState(Boolean(initialEditMode));
   const [isSaving, setIsSaving] = useState(false);
+  const [editingControlSlot, setEditingControlSlot] = useState<null | { slot: 1 | 2 | 3; visitId?: string; date: string }>(null);
+  const [savingControlDate, setSavingControlDate] = useState(false);
   const [visitsHistory, setVisitsHistory] = useState<ChantierVisitHistoryItem[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [isVisitsExpanded, setIsVisitsExpanded] = useState(false);
@@ -160,7 +165,8 @@ export default function ChantierDetailModal({
         sensible: Boolean(chantier.sensible),
       });
       setEditContacts(initEditContacts(chantier));
-      setIsEditing(false);
+      setIsEditing(open ? Boolean(initialEditMode) : false);
+      setEditingControlSlot(null);
       setIsVisitsExpanded(false);
 
       // S'assurer que la ville/activité actuelle est dans la liste des options
@@ -175,7 +181,7 @@ export default function ChantierDetailModal({
         );
       }
     }
-  }, [chantier, open]);
+  }, [chantier, open, initialEditMode]);
 
   // Chargement de l'historique des contrôles qualité du chantier (3 derniers)
   useEffect(() => {
@@ -1133,92 +1139,137 @@ export default function ChantierDetailModal({
 
                 const last3Visits = visitsHistory.slice(0, 3);
 
+                const handleSaveControlDate = async () => {
+                  if (!editingControlSlot || !editingControlSlot.date) return;
+                  setSavingControlDate(true);
+                  try {
+                    await updateVisitControlDate({
+                      data: {
+                        chantierId: chantier.id,
+                        visitId: editingControlSlot.visitId,
+                        newDate: editingControlSlot.date,
+                        isLatestControl: editingControlSlot.slot === 1,
+                      },
+                    });
+                    // Mettre à jour l'historique local
+                    setVisitsHistory((prev) =>
+                      prev.map((v, idx) =>
+                        (editingControlSlot.visitId && v.id === editingControlSlot.visitId) ||
+                        (!editingControlSlot.visitId && idx === editingControlSlot.slot - 1)
+                          ? { ...v, date: editingControlSlot.date }
+                          : v
+                      )
+                    );
+                    if (editingControlSlot.slot === 1 && onChantierUpdated) {
+                      onChantierUpdated({ ...chantier, dernierControle: editingControlSlot.date });
+                    }
+                    toast.success(`Date du contrôle C${editingControlSlot.slot} mise à jour !`);
+                    setEditingControlSlot(null);
+                  } catch (err: any) {
+                    console.error('Erreur maj date contrôle:', err);
+                    toast.error(err?.message || 'Impossible de modifier la date du contrôle.');
+                  } finally {
+                    setSavingControlDate(false);
+                  }
+                };
+
+                const renderControlCard = (
+                  slot: 1 | 2 | 3,
+                  label: string,
+                  dateVal: string | null,
+                  qualVal: string | null,
+                  visitObj?: ChantierVisitHistoryItem
+                ) => {
+                  const isEditingThis = editingControlSlot?.slot === slot;
+                  const canEditDate = Boolean(dateVal || visitObj?.id || slot === 1);
+                  const isoDate = dateVal && /^\d{4}-\d{2}-\d{2}/.test(dateVal) ? dateVal.slice(0, 10) : '';
+
+                  return (
+                    <div key={slot} className="rounded-xl border border-border bg-card p-3 text-center flex flex-col justify-between shadow-2xs">
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
+                          {label}
+                        </p>
+                        {isEditingThis ? (
+                          <div className="flex flex-col items-center gap-1.5 mb-2">
+                            <input
+                              type="date"
+                              value={editingControlSlot.date}
+                              onChange={(e) =>
+                                setEditingControlSlot((prev) => (prev ? { ...prev, date: e.target.value } : null))
+                              }
+                              className="w-full max-w-[155px] rounded-md border border-primary/50 bg-background px-2 py-1 text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                              disabled={savingControlDate}
+                            />
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={handleSaveControlDate}
+                                disabled={savingControlDate || !editingControlSlot.date}
+                                className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-0.5 text-[11px] font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                              >
+                                {savingControlDate ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
+                                Enregistrer
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingControlSlot(null)}
+                                disabled={savingControlDate}
+                                className="inline-flex items-center rounded-md border border-border bg-muted px-1.5 py-0.5 text-[11px] font-semibold text-muted-foreground hover:text-foreground"
+                                title="Annuler"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-xs font-semibold text-foreground mb-2 flex items-center justify-center gap-1">
+                            <Calendar className="h-3 w-3 text-primary shrink-0" />
+                            <span>{fmtDate(dateVal)}</span>
+                            {canEditDate && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingControlSlot({
+                                    slot,
+                                    visitId: visitObj?.id,
+                                    date: isoDate || new Date().toISOString().slice(0, 10),
+                                  })
+                                }
+                                className="ml-1 inline-flex items-center justify-center rounded p-0.5 text-muted-foreground hover:bg-primary/10 hover:text-primary transition-colors"
+                                title={`Modifier la date du contrôle C${slot}`}
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div>
+                        <span
+                          className={`inline-block rounded-md px-2.5 py-1 text-xs font-bold ${
+                            qualVal === 'Globalement bon'
+                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+                              : qualVal === 'Bases non respectées' || qualVal === "Plan d'action urgent"
+                              ? 'bg-destructive/15 text-destructive border border-destructive/20'
+                              : qualVal
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20'
+                              : 'bg-muted text-muted-foreground'
+                          }`}
+                        >
+                          {qualVal || 'Non noté'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                };
+
                 return (
                   <>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      {/* C1 */}
-                      <div className="rounded-xl border border-border bg-card p-3 text-center flex flex-col justify-between shadow-2xs">
-                        <div>
-                          <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
-                            C1 (Le plus récent)
-                          </p>
-                          <p className="text-xs font-semibold text-foreground mb-2 flex items-center justify-center gap-1">
-                            <Calendar className="h-3 w-3 text-primary shrink-0" />
-                            <span>{fmtDate(dateC1)}</span>
-                          </p>
-                        </div>
-                        <div>
-                          <span
-                            className={`inline-block rounded-md px-2.5 py-1 text-xs font-bold ${
-                              qualC1 === 'Globalement bon'
-                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-                                : qualC1 === 'Bases non respectées' || qualC1 === "Plan d'action urgent"
-                                ? 'bg-destructive/15 text-destructive border border-destructive/20'
-                                : qualC1
-                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-                                : 'bg-muted text-muted-foreground'
-                            }`}
-                          >
-                            {qualC1 || 'Non noté'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* C2 */}
-                      <div className="rounded-xl border border-border bg-card p-3 text-center flex flex-col justify-between shadow-2xs">
-                        <div>
-                          <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
-                            C2 (Avant-dernier)
-                          </p>
-                          <p className="text-xs font-semibold text-foreground mb-2 flex items-center justify-center gap-1">
-                            <Calendar className="h-3 w-3 text-primary shrink-0" />
-                            <span>{fmtDate(dateC2)}</span>
-                          </p>
-                        </div>
-                        <div>
-                          <span
-                            className={`inline-block rounded-md px-2.5 py-1 text-xs font-bold ${
-                              qualC2 === 'Globalement bon'
-                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-                                : qualC2 === 'Bases non respectées' || qualC2 === "Plan d'action urgent"
-                                ? 'bg-destructive/15 text-destructive border border-destructive/20'
-                                : qualC2
-                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-                                : 'bg-muted text-muted-foreground'
-                            }`}
-                          >
-                            {qualC2 || 'Non noté'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* C3 */}
-                      <div className="rounded-xl border border-border bg-card p-3 text-center flex flex-col justify-between shadow-2xs">
-                        <div>
-                          <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
-                            C3 (3ème contrôle)
-                          </p>
-                          <p className="text-xs font-semibold text-foreground mb-2 flex items-center justify-center gap-1">
-                            <Calendar className="h-3 w-3 text-primary shrink-0" />
-                            <span>{fmtDate(dateC3)}</span>
-                          </p>
-                        </div>
-                        <div>
-                          <span
-                            className={`inline-block rounded-md px-2.5 py-1 text-xs font-bold ${
-                              qualC3 === 'Globalement bon'
-                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-                                : qualC3 === 'Bases non respectées' || qualC3 === "Plan d'action urgent"
-                                ? 'bg-destructive/15 text-destructive border border-destructive/20'
-                                : qualC3
-                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-                                : 'bg-muted text-muted-foreground'
-                            }`}
-                          >
-                            {qualC3 || 'Non noté'}
-                          </span>
-                        </div>
-                      </div>
+                      {renderControlCard(1, 'C1 (Le plus récent)', dateC1, qualC1, v1)}
+                      {renderControlCard(2, 'C2 (Avant-dernier)', dateC2, qualC2, v2)}
+                      {renderControlCard(3, 'C3 (3ème contrôle)', dateC3, qualC3, v3)}
                     </div>
 
                     {/* Historique unifié des passages & contrôles sur les 12 derniers mois */}

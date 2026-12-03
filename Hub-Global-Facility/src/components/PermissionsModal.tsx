@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ExternalLink,
+  Link2,
   Loader2,
   RefreshCw,
   Search,
@@ -22,6 +24,11 @@ import {
   PermissionRow,
   updatePermissionCell,
 } from '../services/permissionsService';
+import {
+  AccessSyncSummary,
+  syncAllAllowedHubsForUser,
+  syncHubToggleToMonday,
+} from '../services/mondayAccessSyncService';
 
 interface PermissionsModalProps {
   isOpen: boolean;
@@ -40,6 +47,7 @@ const PERMISSION_COLUMN_META: Record<HubKey, { title: string; subtitle: string }
   commercial: { title: 'Commercial', subtitle: 'Portefeuille & CA' },
   finance: { title: 'Finance', subtitle: 'Direction & CA' },
   salaries: { title: 'Salariés', subtitle: 'Enchantement RH' },
+  qhse: { title: 'QHSE', subtitle: 'Sécurité · Fiona' },
 };
 
 export default function PermissionsModal({
@@ -59,6 +67,42 @@ export default function PermissionsModal({
   const [highlightedItemId, setHighlightedItemId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [autoSyncMonday, setAutoSyncMonday] = useState<boolean>(true);
+  const [allowAutoRemove, setAllowAutoRemove] = useState<boolean>(true);
+  const [syncingUserId, setSyncingUserId] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<{
+    type: 'ok' | 'warn';
+    text: string;
+    missingScopes?: string[];
+  } | null>(null);
+
+  const formatSyncFeedback = (userName: string, summary: AccessSyncSummary) => {
+    if (!summary.userFound) {
+      return {
+        type: 'warn' as const,
+        text: `Droits Hub enregistrés, mais aucun compte Monday actif trouvé pour « ${userName} » (sync tableaux ignorée).`,
+      };
+    }
+    const parts: string[] = [];
+    if (summary.addedWorkspaces.length > 0) parts.push(`+${summary.addedWorkspaces.length} espace(s)`);
+    if (summary.addedBoards.length > 0) parts.push(`+${summary.addedBoards.length} tableau(x)`);
+    if (summary.removedWorkspaces.length > 0) parts.push(`-${summary.removedWorkspaces.length} espace(s) fermé(s)`);
+    if (summary.removedBoards.length > 0) parts.push(`-${summary.removedBoards.length} tableau(x)`);
+    if (summary.protectedSharedCount > 0) parts.push(`${summary.protectedSharedCount} partagé(s) protégé(s)`);
+    if (summary.skippedOwnerCount > 0) parts.push(`${summary.skippedOwnerCount} propriétaire(s) conservé(s)`);
+
+    if (summary.missingScopes.length > 0) {
+      return {
+        type: 'warn' as const,
+        text: `Droits Hub enregistrés pour ${summary.mondayUserName || userName}. Pour synchroniser automatiquement les accès Monday${parts.length ? ` (${parts.join(' · ')})` : ''}, vérifiez les scopes OAuth de l’application dans Monday Developers :`,
+        missingScopes: summary.missingScopes,
+      };
+    }
+    return {
+      type: 'ok' as const,
+      text: `Sync Monday OK (${summary.mondayUserName || userName}) : ${parts.length ? parts.join(' · ') : 'accès déjà à jour'}.`,
+    };
+  };
 
   // Détection des e-mails en doublon déjà présents dans le tableau Monday
   const duplicateEmails = useMemo(() => {
@@ -104,24 +148,34 @@ export default function PermissionsModal({
 
   const handleToggle = async (row: PermissionRow, hubKey: HubKey) => {
     const nextVal = !row.permissions[hubKey];
+    const nextPerms = { ...row.permissions, [hubKey]: nextVal };
     const cellKey = `${row.itemId}:${hubKey}`;
     setSavingKey(cellKey);
     setErrorMsg(null);
+    setSyncNotice(null);
 
     // Mise à jour optimiste
     setRows((prev) =>
-      prev.map((r) =>
-        r.itemId === row.itemId
-          ? { ...r, permissions: { ...r.permissions, [hubKey]: nextVal } }
-          : r
-      )
+      prev.map((r) => (r.itemId === row.itemId ? { ...r, permissions: nextPerms } : r))
     );
 
     try {
       await updatePermissionCell(monday, row.itemId, hubKey, nextVal);
       onPermissionsChanged();
+
+      if (autoSyncMonday) {
+        const syncRes = await syncHubToggleToMonday(monday, {
+          userName: row.userName,
+          email: row.email,
+          toggledHub: hubKey,
+          nextEnabled: nextVal,
+          updatedPermissions: nextPerms,
+          allowRemovals: allowAutoRemove,
+        });
+        setSyncNotice(formatSyncFeedback(row.userName, syncRes));
+      }
     } catch (err: any) {
-      // Rollback en cas d'erreur
+      // Rollback en cas d'erreur sur le tableau Autorisations Hubs
       setRows((prev) =>
         prev.map((r) =>
           r.itemId === row.itemId
@@ -132,6 +186,24 @@ export default function PermissionsModal({
       setErrorMsg(err?.message || 'Erreur lors de la mise à jour Monday.');
     } finally {
       setSavingKey(null);
+    }
+  };
+
+  const handleSyncRowAll = async (row: PermissionRow) => {
+    setSyncingUserId(row.itemId);
+    setSyncNotice(null);
+    setErrorMsg(null);
+    try {
+      const syncRes = await syncAllAllowedHubsForUser(monday, {
+        userName: row.userName,
+        email: row.email,
+        permissions: row.permissions,
+      });
+      setSyncNotice(formatSyncFeedback(row.userName, syncRes));
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erreur lors de la synchronisation Monday.');
+    } finally {
+      setSyncingUserId(null);
     }
   };
 
@@ -330,28 +402,112 @@ export default function PermissionsModal({
             />
           </div>
 
-          <button
-            type="button"
-            onClick={() => loadRows(true)}
-            disabled={loading}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <label
+              title="Abonner/désabonner automatiquement le collaborateur sur les tableaux et espaces fermés Monday liés à chaque Hub (protège les tableaux partagés, propriétaires et Admins)"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 10px',
+                borderRadius: '8px',
+                border: autoSyncMonday ? '1.5px solid #10B981' : '1px solid #CBD5E1',
+                backgroundColor: autoSyncMonday ? '#ECFDF5' : '#FFFFFF',
+                color: autoSyncMonday ? '#047857' : '#64748B',
+                fontSize: '11.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={autoSyncMonday}
+                onChange={(e) => setAutoSyncMonday(e.target.checked)}
+              />
+              <Link2 size={13} />
+              <span>Sync auto tableaux Monday</span>
+            </label>
+
+            {autoSyncMonday && (
+              <label
+                title="Si décoché : mode ajouts seuls (ne retire jamais un abonnement existant lors d'un passage à Non)"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  color: '#475569',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={allowAutoRemove}
+                  onChange={(e) => setAllowAutoRemove(e.target.checked)}
+                />
+                <span>Retirer si « Non » (sauf partagés)</span>
+              </label>
+            )}
+
+            <button
+              type="button"
+              onClick={() => loadRows(true)}
+              disabled={loading}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '7px 12px',
+                borderRadius: '8px',
+                border: '1px solid #B7D8EA',
+                backgroundColor: '#FFFFFF',
+                color: '#3989B7',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+              <span>Actualiser</span>
+            </button>
+          </div>
+        </div>
+
+        {syncNotice && (
+          <div
             style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '7px 12px',
-              borderRadius: '8px',
-              border: '1px solid #B7D8EA',
-              backgroundColor: '#FFFFFF',
-              color: '#3989B7',
-              fontSize: '12px',
+              padding: '9px 22px',
+              backgroundColor: syncNotice.type === 'ok' ? '#ECFDF5' : '#FFFBEB',
+              color: syncNotice.type === 'ok' ? '#047857' : '#92400E',
+              borderBottom: `1px solid ${syncNotice.type === 'ok' ? '#A7F3D0' : '#FDE68A'}`,
+              fontSize: '11.5px',
               fontWeight: 700,
-              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              flexWrap: 'wrap',
             }}
           >
-            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-            <span>Actualiser</span>
-          </button>
-        </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+              {syncNotice.type === 'ok' ? <Check size={14} /> : <AlertTriangle size={14} />}
+              <span>{syncNotice.text}</span>
+              {syncNotice.missingScopes && syncNotice.missingScopes.length > 0 && (
+                <code style={{ padding: '2px 7px', borderRadius: '6px', backgroundColor: '#FEF3C7', color: '#78350F', fontWeight: 900 }}>
+                  {syncNotice.missingScopes.join(' · ')}
+                </code>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              style={{ border: 'none', backgroundColor: 'transparent', color: 'inherit', cursor: 'pointer', fontWeight: 900 }}
+            >
+              ✕
+            </button>
+          </div>
+        )}
 
         {errorMsg && (
           <div style={{ padding: '10px 22px', backgroundColor: '#FEF2F2', color: '#DC2626', fontSize: '12px', fontWeight: 700 }}>
@@ -521,25 +677,47 @@ export default function PermissionsModal({
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(row.itemId)}
-                          title={`Retirer ${row.userName} (archive la ligne sur Monday)`}
-                          style={{
-                            width: '30px',
-                            height: '30px',
-                            borderRadius: '8px',
-                            border: '1px solid #FECACA',
-                            backgroundColor: '#FEF2F2',
-                            color: '#DC2626',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                          <button
+                            type="button"
+                            disabled={syncingUserId === row.itemId}
+                            onClick={() => void handleSyncRowAll(row)}
+                            title={`Synchroniser les accès Monday de ${row.userName} pour tous ses Hubs cochés « Oui » (ajouts seuls, sans rien supprimer)`}
+                            style={{
+                              width: '30px',
+                              height: '30px',
+                              borderRadius: '8px',
+                              border: '1px solid #B7D8EA',
+                              backgroundColor: '#EBF6FC',
+                              color: '#1B4565',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: syncingUserId === row.itemId ? 'wait' : 'pointer',
+                            }}
+                          >
+                            {syncingUserId === row.itemId ? <Loader2 size={13} className="animate-spin" /> : <Link2 size={13} />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(row.itemId)}
+                            title={`Retirer ${row.userName} (archive la ligne sur Monday)`}
+                            style={{
+                              width: '30px',
+                              height: '30px',
+                              borderRadius: '8px',
+                              border: '1px solid #FECACA',
+                              backgroundColor: '#FEF2F2',
+                              color: '#DC2626',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>

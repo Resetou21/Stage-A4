@@ -341,12 +341,14 @@ export function computePointageStatus(pointages: DriverPointageEntry[]): {
   };
 }
 
+const ANNIVERSAIRES_SALARIES_BOARD_ID = '5108873404';
+
 export const getRhEmployeeNames = createServerFn({ method: 'GET' })
   .validator(z.object({}).optional())
   .handler(async (): Promise<string[]> => {
     try {
       const q = `query {
-        boards(ids: [${POLE_RH_SALARIES_BOARD_ID}]) {
+        rh: boards(ids: [${POLE_RH_SALARIES_BOARD_ID}]) {
           items_page(limit: 500) {
             items {
               id
@@ -355,17 +357,40 @@ export const getRhEmployeeNames = createServerFn({ method: 'GET' })
             }
           }
         }
+        anniv: boards(ids: [${ANNIVERSAIRES_SALARIES_BOARD_ID}]) {
+          items_page(limit: 500) {
+            items {
+              id
+              name
+            }
+          }
+        }
       }`;
       const res = await callMondayApi(q);
-      const items: any[] = res?.boards?.[0]?.items_page?.items ?? res?.data?.boards?.[0]?.items_page?.items ?? [];
-      return items
-        .filter((it) => {
-          const st = String(it.column_values?.[0]?.text || '').trim().toLowerCase();
-          return st !== 'sorti';
-        })
-        .map((it) => String(it.name || '').trim())
-        .filter(Boolean)
-        .sort((a, b) => a.localeCompare(b, 'fr'));
+      const data = res?.data ?? res;
+      const rhItems: any[] = data?.rh?.[0]?.items_page?.items ?? [];
+      const annivItems: any[] = data?.anniv?.[0]?.items_page?.items ?? [];
+
+      const byKey = new Map<string, string>();
+      // 1. Base complète Anniversaires Salariés (121+ salariés)
+      for (const it of annivItems) {
+        const name = String(it.name || '').trim();
+        if (!name) continue;
+        byKey.set(name.toLowerCase(), name);
+      }
+      // 2. Liste des Salariés RH (prioritaire, exclut les "Sorti" et fiches de test)
+      for (const it of rhItems) {
+        const name = String(it.name || '').trim();
+        if (!name || /\(test\)/i.test(name)) continue;
+        const st = String(it.column_values?.[0]?.text || '').trim().toLowerCase();
+        if (st === 'sorti') {
+          byKey.delete(name.toLowerCase());
+          continue;
+        }
+        byKey.set(name.toLowerCase(), name);
+      }
+
+      return Array.from(byKey.values()).sort((a, b) => a.localeCompare(b, 'fr'));
     } catch {
       return [];
     }

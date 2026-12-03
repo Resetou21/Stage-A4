@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, ExternalLink, Pencil, X } from 'lucide-react';
+import { Check, ChevronDown, ExternalLink, Pencil, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { getSinglePlanAction, getVisitsDashboard, updatePlanActionStatus, updatePlanActionText } from '@generated/server/visits';
 import { monday } from '@api/BoardSDK';
@@ -21,24 +21,67 @@ const Skel = () => <div className="space-y-2">{['a', 'b', 'c'].map((k) => <div k
 const Empty = ({ text }: { text: string }) => <p className="py-6 text-center text-sm text-muted-foreground">{text}</p>;
 
 export default function VisitsTable({ visits, dateLabel = 'Date', qualLabel = 'Qualité', emptyText = 'Aucune visite.' }: { visits: Visit[] | null; dateLabel?: string; qualLabel?: string; emptyText?: string }) {
+  const [query, setQuery] = useState('');
   if (!visits) return <Skel />;
   if (visits.length === 0) return <Empty text={emptyText} />;
+
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? visits.filter((v) =>
+        (v.chantier || '').toLowerCase().includes(q) ||
+        (v.qualite || '').toLowerCase().includes(q) ||
+        fmt(v.date).toLowerCase().includes(q)
+      )
+    : visits;
+
   return (
-    <div className="max-h-80 overflow-auto rounded-[var(--radius-sm)] border border-border">
-      <table className="w-full min-w-[420px] text-sm">
-        <thead className="sticky top-0 bg-muted text-left text-xs uppercase tracking-wide text-muted-foreground">
-          <tr><th className="px-3 py-2">Chantier</th><th className="px-3 py-2">{dateLabel}</th><th className="px-3 py-2">{qualLabel}</th></tr>
-        </thead>
-        <tbody className="divide-y divide-border">
-          {visits.map((v) => (
-            <tr key={v.id}>
-              <td className="px-3 py-2 font-medium">{v.chantier}</td>
-              <td className="whitespace-nowrap px-3 py-2 tabular-nums">{fmt(v.date)}</td>
-              <td className="px-3 py-2"><span className={cn('rounded-full px-2 py-0.5 text-xs font-semibold', qualTone(v.qualite))}>{v.qualite ?? '—'}</span></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="space-y-2">
+      {visits.length > 5 && (
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Rechercher un chantier, une date ou une note..."
+            className="w-full rounded-full border border-border bg-background py-1.5 pl-8 pr-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary/50 focus:outline-none focus:ring-2 focus:ring-primary/20"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              title="Effacer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+      <div className="max-h-80 overflow-auto rounded-[var(--radius-sm)] border border-border">
+        <table className="w-full min-w-[420px] text-sm">
+          <thead className="sticky top-0 bg-muted text-left text-xs uppercase tracking-wide text-muted-foreground">
+            <tr><th className="px-3 py-2">Chantier</th><th className="px-3 py-2">{dateLabel}</th><th className="px-3 py-2">{qualLabel}</th></tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="px-3 py-6 text-center text-xs text-muted-foreground">
+                  Aucun résultat pour « {query} »
+                </td>
+              </tr>
+            ) : (
+              filtered.map((v) => (
+                <tr key={v.id}>
+                  <td className="px-3 py-2 font-medium">{v.chantier}</td>
+                  <td className="whitespace-nowrap px-3 py-2 tabular-nums">{fmt(v.date)}</td>
+                  <td className="px-3 py-2"><span className={cn('rounded-full px-2 py-0.5 text-xs font-semibold', qualTone(v.qualite))}>{v.qualite ?? '—'}</span></td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

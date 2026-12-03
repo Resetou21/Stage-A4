@@ -1,0 +1,307 @@
+import { callMondayApi, clearBoardCache } from '@api/mondayApi';
+
+export const BOARD_TROUSSES_ID = '5109024255'; // 🩹 Gestion des trousses de secours
+export const BOARD_TROUSSES_LOG_ID = '5109024266'; // 📋 Actions & Contrôles Trousses
+
+export const TROUSSES_COLS = {
+  type: 'color_mm9mvw87',
+  statut: 'color_mm9mznr5',
+  affecte: 'text_mm9mcf75',
+  responsable: 'color_mm9m3sgq',
+  dateAttribution: 'date_mm9mkvaw',
+  dernierControle: 'date_mm9m8zjv',
+  prochainControle: 'date_mm9me02n',
+  derniereUtilisation: 'date_mm9m10cd',
+  complete: 'color_mm9mwye4',
+  commentaire: 'long_text_mm9mbzxg',
+  qrCode: 'link_mm9m1c14',
+} as const;
+
+export const LOG_COLS = {
+  numero: 'text_mm9mz04y',
+  typeAction: 'color_mm9mxhr1',
+  affecte: 'text_mm9mjcw',
+  date: 'date_mm9mv26q',
+  contenuComplet: 'color_mm9mn2t0',
+  peremptionConforme: 'color_mm9m2xz',
+  bonEtat: 'color_mm9mdptg',
+  idLisible: 'color_mm9mmhb5',
+  etatRestitution: 'color_mm9m2c4x',
+  commentaire: 'long_text_mm9m3wwt',
+} as const;
+
+export interface TrousseItem {
+  id: string;
+  numero: string; // TS-0001
+  type: string;
+  statut: string;
+  affecte: string;
+  responsable: string;
+  dateAttribution: string | null;
+  dernierControle: string | null;
+  prochainControle: string | null;
+  derniereUtilisation: string | null;
+  complete: string; // Complète | Incomplète
+  commentaire: string;
+  qrUrl: string;
+  needsControlSoon: boolean; // prochain contrôle <= 30j ou dépassé
+  needsRestock: boolean; // Incomplète ou À réapprovisionner
+}
+
+function addOneYear(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  const dt = new Date(y + 1, m - 1, d);
+  return dt.toISOString().slice(0, 10);
+}
+
+function isWithin30DaysOrPast(iso: string | null): boolean {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return false;
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  const target = new Date(y, m - 1, d).getTime();
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diffDays = Math.floor((target - today) / (1000 * 60 * 60 * 24));
+  return diffDays <= 30;
+}
+
+export function buildTrousseQrTargetUrl(numero: string, itemId?: string): string {
+  if (itemId) {
+    return `https://groupefacility.monday.com/boards/${BOARD_TROUSSES_ID}/pulses/${itemId}?trousse=${encodeURIComponent(numero)}`;
+  }
+  return `https://groupefacility.monday.com/boards/${BOARD_TROUSSES_ID}?trousse=${encodeURIComponent(numero)}`;
+}
+
+export async function fetchTrousses(forceRefresh = false): Promise<TrousseItem[]> {
+  if (forceRefresh) clearBoardCache(BOARD_TROUSSES_ID);
+
+  const q = `
+    query GetTrousses {
+      boards(ids: [${BOARD_TROUSSES_ID}]) {
+        items_page(limit: 300) {
+          items {
+            id
+            name
+            column_values(ids: [
+              "${TROUSSES_COLS.type}",
+              "${TROUSSES_COLS.statut}",
+              "${TROUSSES_COLS.affecte}",
+              "${TROUSSES_COLS.responsable}",
+              "${TROUSSES_COLS.dateAttribution}",
+              "${TROUSSES_COLS.dernierControle}",
+              "${TROUSSES_COLS.prochainControle}",
+              "${TROUSSES_COLS.derniereUtilisation}",
+              "${TROUSSES_COLS.complete}",
+              "${TROUSSES_COLS.commentaire}",
+              "${TROUSSES_COLS.qrCode}"
+            ]) {
+              id
+              text
+              ... on StatusValue { label }
+              ... on LinkValue { url }
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const res: any = await callMondayApi(q);
+  const payload = res?.data ?? res;
+  const raw: any[] = payload?.boards?.[0]?.items_page?.items || [];
+
+  const items: TrousseItem[] = raw.map((it) => {
+    const cv: Record<string, any> = {};
+    for (const c of it.column_values || []) cv[c.id] = c;
+    const numero = (it.name || '').trim();
+    const statut = (cv[TROUSSES_COLS.statut]?.label || cv[TROUSSES_COLS.statut]?.text || '').trim();
+    const complete = (cv[TROUSSES_COLS.complete]?.label || cv[TROUSSES_COLS.complete]?.text || '').trim();
+    const prochainControle = (cv[TROUSSES_COLS.prochainControle]?.text || '').trim() || null;
+    const qrUrl =
+      (cv[TROUSSES_COLS.qrCode]?.url || '').trim() || buildTrousseQrTargetUrl(numero, String(it.id));
+
+    return {
+      id: String(it.id),
+      numero,
+      type: (cv[TROUSSES_COLS.type]?.label || cv[TROUSSES_COLS.type]?.text || '').trim(),
+      statut,
+      affecte: (cv[TROUSSES_COLS.affecte]?.text || '').trim(),
+      responsable: (cv[TROUSSES_COLS.responsable]?.label || cv[TROUSSES_COLS.responsable]?.text || '').trim(),
+      dateAttribution: (cv[TROUSSES_COLS.dateAttribution]?.text || '').trim() || null,
+      dernierControle: (cv[TROUSSES_COLS.dernierControle]?.text || '').trim() || null,
+      prochainControle,
+      derniereUtilisation: (cv[TROUSSES_COLS.derniereUtilisation]?.text || '').trim() || null,
+      complete,
+      commentaire: (cv[TROUSSES_COLS.commentaire]?.text || '').trim(),
+      qrUrl,
+      needsControlSoon:
+        statut.toLowerCase().includes('contrôl') ||
+        (statut.toLowerCase().includes('attribu') && isWithin30DaysOrPast(prochainControle)),
+      needsRestock:
+        complete.toLowerCase().includes('incompl') || statut.toLowerCase().includes('réappro'),
+    };
+  });
+
+  items.sort((a, b) => a.numero.localeCompare(b.numero, 'fr', { numeric: true }));
+  return items;
+}
+
+export async function createTrousse(params: {
+  numero: string;
+  type: string;
+  responsable: string;
+}): Promise<string> {
+  const today = new Date().toISOString().slice(0, 10);
+  const colVals = JSON.stringify({
+    [TROUSSES_COLS.type]: { label: params.type },
+    [TROUSSES_COLS.statut]: { label: 'Stock' },
+    [TROUSSES_COLS.responsable]: { label: params.responsable || 'Fiona' },
+    [TROUSSES_COLS.complete]: { label: 'Complète' },
+    [TROUSSES_COLS.dernierControle]: { date: today },
+    [TROUSSES_COLS.prochainControle]: { date: addOneYear(today) },
+    [TROUSSES_COLS.qrCode]: { url: buildTrousseQrTargetUrl(params.numero), text: `QR ${params.numero}` },
+  });
+
+  const mut = `
+    mutation ($boardId: ID!, $name: String!, $cv: JSON!) {
+      create_item(board_id: $boardId, item_name: $name, column_values: $cv) { id }
+    }
+  `;
+  const res: any = await callMondayApi(mut, {
+    variables: { boardId: BOARD_TROUSSES_ID, name: params.numero, cv: colVals },
+  });
+  const payload = res?.data ?? res;
+  const newId = payload?.create_item?.id ? String(payload.create_item.id) : '';
+  if (!newId) throw new Error(res?.errors?.[0]?.message || 'Impossible de créer la trousse.');
+  clearBoardCache(BOARD_TROUSSES_ID);
+  return newId;
+}
+
+async function logTrousseAction(params: {
+  numero: string;
+  typeAction: string;
+  affecte?: string;
+  date: string;
+  checklist?: { complet: boolean; peremption: boolean; bonEtat: boolean; lisible: boolean };
+  etatRestitution?: string;
+  commentaire?: string;
+}) {
+  const cv: Record<string, any> = {
+    [LOG_COLS.numero]: params.numero,
+    [LOG_COLS.typeAction]: { label: params.typeAction },
+    [LOG_COLS.date]: { date: params.date },
+  };
+  if (params.affecte) cv[LOG_COLS.affecte] = params.affecte;
+  if (params.checklist) {
+    cv[LOG_COLS.contenuComplet] = { label: params.checklist.complet ? 'Oui' : 'Non' };
+    cv[LOG_COLS.peremptionConforme] = { label: params.checklist.peremption ? 'Oui' : 'Non' };
+    cv[LOG_COLS.bonEtat] = { label: params.checklist.bonEtat ? 'Oui' : 'Non' };
+    cv[LOG_COLS.idLisible] = { label: params.checklist.lisible ? 'Oui' : 'Non' };
+  }
+  if (params.etatRestitution) cv[LOG_COLS.etatRestitution] = { label: params.etatRestitution };
+  if (params.commentaire) cv[LOG_COLS.commentaire] = { text: params.commentaire };
+
+  const mut = `
+    mutation ($boardId: ID!, $name: String!, $cv: JSON!) {
+      create_item(board_id: $boardId, item_name: $name, column_values: $cv) { id }
+    }
+  `;
+  await callMondayApi(mut, {
+    variables: {
+      boardId: BOARD_TROUSSES_LOG_ID,
+      name: `${params.numero} — ${params.typeAction}`,
+      cv: JSON.stringify(cv),
+    },
+  });
+}
+
+async function updateTrousseCols(itemId: string, cols: Record<string, any>) {
+  const mut = `
+    mutation ($boardId: ID!, $itemId: ID!, $cv: JSON!) {
+      change_multiple_column_values(board_id: $boardId, item_id: $itemId, column_values: $cv) { id }
+    }
+  `;
+  const res: any = await callMondayApi(mut, {
+    variables: { boardId: BOARD_TROUSSES_ID, itemId, cv: JSON.stringify(cols) },
+  });
+  if (res?.errors?.length) throw new Error(res.errors[0]?.message || 'Erreur mise à jour trousse.');
+  clearBoardCache(BOARD_TROUSSES_ID);
+}
+
+export async function attribuerTrousse(item: TrousseItem, affecte: string, date: string, commentaire: string) {
+  await updateTrousseCols(item.id, {
+    [TROUSSES_COLS.statut]: { label: 'Attribuée' },
+    [TROUSSES_COLS.affecte]: affecte,
+    [TROUSSES_COLS.dateAttribution]: { date },
+    [TROUSSES_COLS.prochainControle]: { date: addOneYear(date) },
+    ...(commentaire ? { [TROUSSES_COLS.commentaire]: { text: commentaire } } : {}),
+  });
+  await logTrousseAction({
+    numero: item.numero,
+    typeAction: 'Attribution',
+    affecte,
+    date,
+    commentaire,
+  });
+}
+
+export async function declarerUtilisationTrousse(item: TrousseItem, date: string, consommables: string) {
+  await updateTrousseCols(item.id, {
+    [TROUSSES_COLS.derniereUtilisation]: { date },
+    [TROUSSES_COLS.complete]: { label: 'Incomplète' },
+    [TROUSSES_COLS.statut]: { label: 'À réapprovisionner' },
+    [TROUSSES_COLS.commentaire]: { text: `Consommables utilisés (${date}) : ${consommables}` },
+  });
+  await logTrousseAction({
+    numero: item.numero,
+    typeAction: "Déclaration d'utilisation",
+    affecte: item.affecte,
+    date,
+    commentaire: consommables,
+  });
+}
+
+export async function controlerTrousse(
+  item: TrousseItem,
+  date: string,
+  checklist: { complet: boolean; peremption: boolean; bonEtat: boolean; lisible: boolean },
+  commentaire: string
+) {
+  const allOk = checklist.complet && checklist.peremption && checklist.bonEtat && checklist.lisible;
+  await updateTrousseCols(item.id, {
+    [TROUSSES_COLS.dernierControle]: { date },
+    [TROUSSES_COLS.prochainControle]: { date: addOneYear(date) },
+    [TROUSSES_COLS.complete]: { label: allOk ? 'Complète' : 'Incomplète' },
+    [TROUSSES_COLS.statut]: { label: allOk ? (item.affecte ? 'Attribuée' : 'Stock') : 'À réapprovisionner' },
+    ...(commentaire ? { [TROUSSES_COLS.commentaire]: { text: commentaire } } : {}),
+  });
+  await logTrousseAction({
+    numero: item.numero,
+    typeAction: 'Contrôle annuel',
+    affecte: item.affecte,
+    date,
+    checklist,
+    commentaire,
+  });
+}
+
+export async function restituerTrousse(
+  item: TrousseItem,
+  etat: 'Restituée' | 'Perdue' | 'Détériorée',
+  date: string,
+  commentaire: string
+) {
+  const nextStatut = etat === 'Restituée' ? 'Stock' : etat;
+  await updateTrousseCols(item.id, {
+    [TROUSSES_COLS.statut]: { label: nextStatut },
+    ...(etat === 'Restituée' ? { [TROUSSES_COLS.affecte]: '' } : {}),
+    ...(commentaire ? { [TROUSSES_COLS.commentaire]: { text: commentaire } } : {}),
+  });
+  await logTrousseAction({
+    numero: item.numero,
+    typeAction: 'Restitution',
+    affecte: item.affecte,
+    date,
+    etatRestitution: etat,
+    commentaire,
+  });
+}

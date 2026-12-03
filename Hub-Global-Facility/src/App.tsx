@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  Bell,
   BookOpen,
   BookUser,
   Briefcase,
@@ -19,11 +20,13 @@ import {
   Heart,
   Home,
   Landmark,
+  Layers,
   Lightbulb,
   Mail,
   Maximize2,
   PackageSearch,
   Palette,
+  Pencil,
   Phone,
   Receipt,
   RefreshCw,
@@ -31,6 +34,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Truck,
   User,
   Users,
@@ -55,7 +59,10 @@ import {
 } from './services/permissionsService';
 import {
   BrandingMap,
+  BrandingSlotKey,
+  CustomHubConfig,
   fetchBranding,
+  getCustomHubs,
   readCachedBranding,
   writeCachedBranding,
 } from './services/brandingService';
@@ -87,6 +94,16 @@ import FavoriteInfosSection from './components/FavoriteInfosSection';
 import NewsHubView from './components/NewsHubView';
 import FinanceHubView from './components/FinanceHubView';
 import CommunicationStudioModal, { StudioSlotDefault } from './components/CommunicationStudioModal';
+import InboxDrawer from './components/InboxDrawer';
+import {
+  InboxItem,
+  InboxUserSettings,
+  fetchInboxFeed,
+  getDefaultInboxSettings,
+  loadRemoteInboxSettings,
+  readLocalInboxSettings,
+  saveInboxSettings,
+} from './services/inboxService';
 import { prefetchCommercialData } from './services/commercialService';
 
 const monday = mondaySdk();
@@ -154,6 +171,8 @@ const URL_LEA_HUB =
   import.meta.env.VITE_URL_LEA_HUB || 'https://v35f08750a3aaae38eb0904b41deaf718.cdn2.monday.app';
 const URL_VINCENT_HUB =
   import.meta.env.VITE_URL_VINCENT_HUB || 'https://veb2db5fe34ecc3e1c1519f91c8d97c5a.cdn2.monday.app';
+const URL_FIONA_HUB =
+  import.meta.env.VITE_URL_FIONA_HUB || 'https://v601f152e4b1e5df6456f985d655ecf0f.cdn2.monday.app';
 
 const VALID_VIEWS: ViewId[] = [
   'home',
@@ -171,6 +190,7 @@ const VALID_VIEWS: ViewId[] = [
   'finance_direction',
   'commercial_contrats',
   'salaries_rh',
+  'qhse_fiona',
 ];
 
 const getInitialView = (): ViewId => {
@@ -245,6 +265,14 @@ export default function App() {
   const [birthdaysList, setBirthdaysList] = useState<BirthdayPerson[]>(() => readCachedBirthdays());
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [recentVisits, setRecentVisits] = useState<Array<{ view: ViewId; label: string }>>([]);
+  const [activeCustomHub, setActiveCustomHub] = useState<CustomHubConfig | null>(null);
+  const [studioInitialSlot, setStudioInitialSlot] = useState<string>('hero');
+  const [userId, setUserId] = useState<string>('');
+  const [showInboxDrawer, setShowInboxDrawer] = useState<boolean>(false);
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
+  const [inboxLoading, setInboxLoading] = useState<boolean>(false);
+  const [inboxSettings, setInboxSettings] = useState<InboxUserSettings>(getDefaultInboxSettings);
+  const inboxFetchedAtRef = useRef<number>(0);
 
   const CACHE_KEY = 'facility_portal_stats_v5';
   const USER_CACHE_KEY = 'facility_portal_user_v2';
@@ -281,6 +309,7 @@ export default function App() {
       'atelier_vehicules',
       'comm_lea',
       'direction_vincent',
+      'qhse_fiona',
     ],
     []
   );
@@ -288,7 +317,10 @@ export default function App() {
 
   useEffect(() => {
     const reqHub = VIEW_TO_HUB_KEY[currentView];
-    const allowed = !reqHub || (permissionsLoaded && permissions[reqHub]);
+    const allowed =
+      !reqHub ||
+      (reqHub === 'qhse' && (isAdmin || (userEmail || '').toLowerCase().includes('flucas'))) ||
+      (permissionsLoaded && permissions[reqHub]);
     if (allowed && IFRAME_VIEWS.includes(currentView)) {
       setVisitedIframeViews((prev) => (prev.includes(currentView) ? prev : [...prev, currentView]));
       activeIframeRef.current = iframeRefsMap.current[currentView] || null;
@@ -328,8 +360,10 @@ export default function App() {
     try {
       const meRes: any = await monday.api(`query { me { id name email } }`);
       if (meRes?.data?.me?.name || meRes?.data?.me?.email) {
+        const uid = String(meRes.data.me.id || '');
         const n = meRes.data.me.name || '';
         const em = meRes.data.me.email || '';
+        setUserId(uid);
         setUserName(n);
         setUserEmail(em);
         setUserIdentified(true);
@@ -363,6 +397,10 @@ export default function App() {
     loadRemoteUserPrefs(monday, userKey).then((remote) => {
       if (remote) setPrefs(remote);
     });
+    setInboxSettings(readLocalInboxSettings(userKey));
+    loadRemoteInboxSettings(monday, userKey).then((remote) => {
+      if (remote) setInboxSettings(remote);
+    });
     // Charger les dernières recherches & derniers endroits visités de l'utilisateur
     try {
       const raw = localStorage.getItem(`facility_recent_searches_${userKey}`);
@@ -395,6 +433,66 @@ export default function App() {
       setRecentVisits([]);
     }
   }, [userIdentified, userKey]);
+
+  const handleUpdateInboxSettings = (next: InboxUserSettings) => {
+    setInboxSettings(next);
+    void saveInboxSettings(monday, userKey, next);
+  };
+
+  const refreshInbox = async (force = false) => {
+    if (!userIdentified || !permissionsLoaded) return;
+    if (!force && inboxFetchedAtRef.current && Date.now() - inboxFetchedAtRef.current < 2 * 60 * 1000) {
+      return;
+    }
+    setInboxLoading(true);
+    try {
+      const feed = await fetchInboxFeed(monday, {
+        userId,
+        userName,
+        userEmail,
+        isAdmin,
+        permissions,
+      });
+      setInboxItems(feed.items);
+      inboxFetchedAtRef.current = feed.fetchedAt;
+    } catch (err) {
+      console.warn('[Inbox] Erreur chargement boîte de réception:', err);
+    } finally {
+      setInboxLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!userIdentified || !permissionsLoaded) return;
+    const t = window.setTimeout(() => {
+      void refreshInbox(false);
+    }, 1100);
+    // Auto-refresh silencieux toutes les 2 minutes tant que l'onglet est actif (pour recevoir les @mentions en direct)
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshInbox(true);
+      }
+    }, 2 * 60 * 1000);
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(interval);
+    };
+  }, [userIdentified, permissionsLoaded, userKey, isAdmin, permissions]);
+
+  const inboxUnreadCount = useMemo(() => {
+    const readSet = new Set(inboxSettings.readIds || []);
+    let count = 0;
+    for (const it of inboxItems) {
+      if (readSet.has(it.id)) continue;
+      if (it.tab === 'todo' && !inboxSettings.enableTodo) continue;
+      if (it.tab === 'mentions' && (!inboxSettings.enableMentions || !it.isDirectMention)) continue;
+      if (it.tab === 'alerts' && !inboxSettings.enableAlerts) continue;
+      if (it.tab === 'news' && !inboxSettings.enableNews) continue;
+      if (inboxSettings.hubFilters && inboxSettings.hubFilters[it.category] === false) continue;
+      count++;
+    }
+    return count;
+  }, [inboxItems, inboxSettings]);
 
   const recordRecentSearch = (term: string) => {
     const clean = term.trim();
@@ -477,8 +575,8 @@ export default function App() {
     ENABLE_SALARIES_RH_HUB ||
     (ENABLE_SALARIES_RH_PREVIEW_GUILLAUME && isGuillaumeUser(userName, userEmail));
 
-  // Construction des pôles unifiés (regroupement Facturation+Fournisseurs et Clients=Commerce+Contacts)
-  const allHubCards: HubCardData[] = useMemo(() => {
+  // Construction des pôles unifiés (titres/descriptions bruts avant surcharges sous-onglets)
+  const rawHubCards: HubCardData[] = useMemo(() => {
     const defByKey = new Map(HUB_DEFINITIONS.map((d) => [d.key, d]));
     const getDef = (k: HubKey) => defByKey.get(k)!;
 
@@ -734,6 +832,40 @@ export default function App() {
       });
     }
 
+    if (permissions.qhse || isAdmin || (userEmail || '').toLowerCase().includes('flucas')) {
+      const b = branding.qhse;
+      cards.push({
+        key: 'qhse',
+        title: b?.title || 'QHSE & Sécurité',
+        description:
+          b?.description ||
+          'Suivi AT/MP, jours sans accident, remontées animatrices, PA QSE, Plans de Prévention & Trousses QR Codes',
+        image: b?.imageUrl || getDef('qhse').image,
+        accentColor: '#0E7042',
+        bgLight: '#E6F9F1',
+        menuLabel: 'Onglets QHSE',
+        defaultView: 'qhse_fiona',
+        icon: ShieldCheck,
+        items: [
+          {
+            id: 'qhse_fiona',
+            title: 'Hub QHSE — Fiona',
+            description: 'Accidents AT/MP, Indicateurs, PA QSE, Plans de Prévention & Trousses',
+            icon: ShieldCheck,
+            sections: [
+              { label: "Vue d'ensemble", section: 'overview' },
+              { label: 'Indicateurs QHSE', section: 'indicateurs' },
+              { label: 'Remontées Animatrices', section: 'animatrices' },
+              { label: 'Accidents & AT/MP', section: 'accidents' },
+              { label: "Plan d'Action QSE", section: 'pa_qse' },
+              { label: 'Plans de Prévention', section: 'pdp' },
+              { label: 'Trousses & QR Codes', section: 'trousses' },
+            ],
+          },
+        ],
+      });
+    }
+
     if (isCommManager) {
       cards.push({
         key: 'communication',
@@ -765,9 +897,40 @@ export default function App() {
     return cards;
   }, [stats, curYear, permissions, canSeeSalariesRh, branding, isCommManager]);
 
+  // Appliquer les renommages personnalisés des sous-onglets (Studio Communication)
+  const allHubCards: HubCardData[] = useMemo(() => {
+    return rawHubCards.map((card) => {
+      const subOverrides = branding[card.key as BrandingSlotKey]?.subItems;
+      if (!subOverrides) return card;
+      return {
+        ...card,
+        items: card.items.map((it) => {
+          const ov = subOverrides[it.id];
+          if (!ov) return it;
+          return {
+            ...it,
+            title: ov.title?.trim() || it.title,
+            description: ov.description?.trim() || it.description,
+          };
+        }),
+      };
+    });
+  }, [rawHubCards, branding]);
+
   const studioSlots: StudioSlotDefault[] = useMemo(() => {
     const defByKey = new Map(HUB_DEFINITIONS.map((d) => [d.key, d]));
     const getDef = (k: HubKey) => defByKey.get(k)!;
+    const subItemsByKey = new Map<string, Array<{ id: string; defaultTitle: string; defaultDescription: string }>>();
+    rawHubCards.forEach((c) => {
+      subItemsByKey.set(
+        c.key,
+        c.items.map((it) => ({
+          id: it.id,
+          defaultTitle: it.title,
+          defaultDescription: it.description,
+        }))
+      );
+    });
     return [
       {
         key: 'hero',
@@ -782,6 +945,7 @@ export default function App() {
         defaultTitle: getDef('secteurs').label,
         defaultDescription: getDef('secteurs').description,
         defaultImage: getDef('secteurs').image,
+        defaultSubItems: subItemsByKey.get('secteurs'),
       },
       {
         key: 'atelier',
@@ -789,6 +953,7 @@ export default function App() {
         defaultTitle: getDef('atelier').label,
         defaultDescription: getDef('atelier').description,
         defaultImage: getDef('atelier').image,
+        defaultSubItems: subItemsByKey.get('atelier'),
       },
       {
         key: 'facturation',
@@ -796,6 +961,7 @@ export default function App() {
         defaultTitle: 'Facturation & Fournisseurs',
         defaultDescription: 'Saisie factures véhicules, imports énergie (Total, Chargemap, Wellborne) et partenaires SAV',
         defaultImage: getDef('facturation').image,
+        defaultSubItems: subItemsByKey.get('facturation'),
       },
       {
         key: 'commercial',
@@ -803,6 +969,7 @@ export default function App() {
         defaultTitle: 'Clients (Commerce & Contacts)',
         defaultDescription: 'Portefeuille chantiers, gains/pertes, tranches CA, annuaire clients et exports contacts',
         defaultImage: getDef('commercial').image,
+        defaultSubItems: subItemsByKey.get('commercial'),
       },
       {
         key: 'direction',
@@ -810,6 +977,7 @@ export default function App() {
         defaultTitle: getDef('direction').label,
         defaultDescription: getDef('direction').description,
         defaultImage: getDef('direction').image,
+        defaultSubItems: subItemsByKey.get('direction'),
       },
       {
         key: 'finance',
@@ -817,6 +985,7 @@ export default function App() {
         defaultTitle: 'Zone Finance & Direction',
         defaultDescription: 'Coût de non-qualité, gains financiers, CA / Résultat vs Budget et réunion d’associés',
         defaultImage: getDef('finance').image,
+        defaultSubItems: subItemsByKey.get('finance'),
       },
       {
         key: 'salaries',
@@ -824,33 +993,43 @@ export default function App() {
         defaultTitle: 'Enchantement Salarié',
         defaultDescription: 'Annuaire centralisé Enchantement salarié, dossiers d’accompagnement et préparation groupes WhatsApp',
         defaultImage: getDef('salaries').image,
+        defaultSubItems: subItemsByKey.get('salaries'),
+      },
+      {
+        key: 'qhse',
+        label: 'QHSE',
+        defaultTitle: 'QHSE & Sécurité',
+        defaultDescription: 'Accidents du travail, Plan d’Action QSE, Plans de Prévention et Trousses de secours',
+        defaultImage: getDef('qhse').image,
+        defaultSubItems: subItemsByKey.get('qhse'),
       },
     ];
-  }, [greetingText]);
+  }, [greetingText, rawHubCards]);
 
   // Hubs autorisés uniquement (déjà filtrés finement par permission individuelle ci-dessus)
   const authorizedHubCards = allHubCards;
 
-  // Hubs visibles et ordonnés selon les préférences de l'utilisateur
+  // Hubs visibles et ordonnés selon les préférences de l'utilisateur (et visibilité Studio Communication)
   const visibleOrderedHubCards = useMemo(() => {
+    const isHiddenGlobally = (k: HubKey) => Boolean(branding[k as BrandingSlotKey]?.hidden);
     const byKey = new Map(authorizedHubCards.map((c) => [c.key, c]));
     const ordered: HubCardData[] = [];
 
     prefs.hubOrder.forEach((k) => {
       const card = byKey.get(k);
-      if (card && !prefs.hiddenHubs.includes(k)) {
+      if (card && !prefs.hiddenHubs.includes(k) && !isHiddenGlobally(k)) {
         ordered.push(card);
       }
     });
 
     authorizedHubCards.forEach((c) => {
-      if (!ordered.some((o) => o.key === c.key) && !prefs.hiddenHubs.includes(c.key)) {
+      if (!ordered.some((o) => o.key === c.key) && !prefs.hiddenHubs.includes(c.key) && !isHiddenGlobally(c.key)) {
         ordered.push(c);
       }
     });
 
     return ordered;
-  }, [authorizedHubCards, prefs]);
+  }, [authorizedHubCards, prefs, branding]);
 
   // Recherche en avant-première dans le Hero (uniquement dans les Hubs autorisés !)
   const heroSearchResults = useMemo(() => {
@@ -867,6 +1046,7 @@ export default function App() {
     }> = [];
 
     authorizedHubCards.forEach((card) => {
+      if (branding[card.key as BrandingSlotKey]?.hidden) return;
       card.items.forEach((item) => {
         const sectionsText = (item.sections || []).map((s) => s.label).join(' ');
         const match =
@@ -952,6 +1132,31 @@ export default function App() {
       },
     ];
 
+    // Inclure les Hubs personnalisés visibles dans la recherche
+    getCustomHubs(branding)
+      .filter((ch) => !ch.hidden)
+      .forEach((ch) => {
+        if (!q || ch.title.toLowerCase().includes(q) || (ch.description || '').toLowerCase().includes(q)) {
+          results.push({
+            id: ch.id,
+            title: ch.title,
+            subtitle: ch.description || ch.targetUrl,
+            badge: 'Hub ajouté',
+            accentColor: ch.accentColor || '#1B4565',
+            bgLight: '#FFF7ED',
+            icon: Layers,
+            onSelect: () => {
+              setSearchFocused(false);
+              if (ch.openMode === 'iframe') {
+                setActiveCustomHub(ch);
+              } else {
+                window.open(ch.targetUrl, '_blank', 'noopener,noreferrer');
+              }
+            },
+          });
+        }
+      });
+
     quickTools.forEach((t) => {
       if (!q || t.title.toLowerCase().includes(q) || t.subtitle.toLowerCase().includes(q)) {
         results.push(t);
@@ -968,7 +1173,7 @@ export default function App() {
     }
 
     return results.slice(0, 8);
-  }, [authorizedHubCards, heroSearch, recentVisits]);
+  }, [authorizedHubCards, heroSearch, recentVisits, branding]);
 
   // Synchronisation stats temps réel Monday.com
   const loadLiveStats = async (force: boolean = false) => {
@@ -1391,7 +1596,8 @@ export default function App() {
   useEffect(() => {
     if (!permissionsLoaded || currentView === 'home') return;
     const reqHub = VIEW_TO_HUB_KEY[currentView];
-    if (reqHub && !permissions[reqHub]) {
+    const isQhseAllowed = reqHub === 'qhse' && (isAdmin || (userEmail || '').toLowerCase().includes('flucas'));
+    if (reqHub && !isQhseAllowed && !permissions[reqHub]) {
       setCurrentView('home');
       try {
         localStorage.removeItem('hub_global_active_view');
@@ -1449,7 +1655,8 @@ export default function App() {
       return;
     }
     const reqHub = VIEW_TO_HUB_KEY[view];
-    if (reqHub && (!permissionsLoaded || !permissions[reqHub])) {
+    const isQhseAllowed = reqHub === 'qhse' && (isAdmin || (userEmail || '').toLowerCase().includes('flucas'));
+    if (reqHub && !isQhseAllowed && (!permissionsLoaded || !permissions[reqHub])) {
       return;
     }
     setSearchFocused(false);
@@ -1525,6 +1732,7 @@ export default function App() {
     currentView === 'atelier_erp' ||
     currentView === 'comm_lea' ||
     currentView === 'direction_vincent' ||
+    currentView === 'qhse_fiona' ||
     currentView === 'secteur_natacha' ||
     currentView === 'secteur_ketty' ||
     currentView === 'secteur_emilie';
@@ -1706,6 +1914,53 @@ export default function App() {
             type="button"
             className="ui-btn"
             onClick={() => {
+              setShowInboxDrawer(true);
+              void refreshInbox(false);
+            }}
+            title="Boîte de réception (À faire, @ Mentions, Alertes, Nouveautés)"
+            style={{
+              position: 'relative',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 11px',
+              borderRadius: '9px',
+              border: showInboxDrawer ? '1.5px solid #1B4565' : '1px solid #B7D8EA',
+              backgroundColor: showInboxDrawer ? '#1B4565' : '#FFFFFF',
+              color: showInboxDrawer ? '#FFFFFF' : '#1B4565',
+              fontSize: '12px',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            <Bell size={14} color={showInboxDrawer ? '#F7AC37' : '#1B4565'} />
+            <span className="header-btn-label">Notifs</span>
+            {inboxUnreadCount > 0 && (
+              <span
+                style={{
+                  minWidth: '18px',
+                  height: '18px',
+                  padding: '0 5px',
+                  borderRadius: '999px',
+                  backgroundColor: '#DC2626',
+                  color: '#FFFFFF',
+                  fontSize: '10.5px',
+                  fontWeight: 900,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  lineHeight: 1,
+                }}
+              >
+                {inboxUnreadCount > 99 ? '99+' : inboxUnreadCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="ui-btn"
+            onClick={() => {
               setRoadmapInitialTab('company_ideas');
               setShowRoadmapModal(true);
             }}
@@ -1785,6 +2040,7 @@ export default function App() {
               setRefreshKey(Date.now());
               loadLiveStats(true);
               void refreshUserPermissions(true);
+              void refreshInbox(true);
               fetchBranding(monday).then(setBranding).catch(() => {});
             }}
             title="Actualiser les données Monday"
@@ -2042,6 +2298,73 @@ export default function App() {
                   }}
                 />
               </div>
+
+              {/* Bouton Boîte de réception glassmorphism en haut à droite du Hero */}
+              <button
+                type="button"
+                className="desktop-only ui-btn"
+                onClick={() => {
+                  setShowInboxDrawer(true);
+                  void refreshInbox(false);
+                }}
+                title="Ouvrir ma Boîte de réception (À faire, @ Mentions, Alertes, Nouveautés)"
+                style={{
+                  position: 'absolute',
+                  top: '16px',
+                  right: '18px',
+                  zIndex: 25,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '7px 13px',
+                  borderRadius: '999px',
+                  backgroundColor: 'rgba(255, 255, 255, 0.16)',
+                  border: '1px solid rgba(255, 255, 255, 0.34)',
+                  backdropFilter: 'blur(10px)',
+                  color: '#FFFFFF',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  boxShadow: '0 6px 20px rgba(15, 23, 42, 0.22)',
+                }}
+              >
+                <Bell size={14} color="#F7AC37" />
+                <span>Boîte de réception</span>
+                {inboxUnreadCount > 0 ? (
+                  <span
+                    style={{
+                      minWidth: '19px',
+                      height: '19px',
+                      padding: '0 6px',
+                      borderRadius: '999px',
+                      backgroundColor: '#DC2626',
+                      color: '#FFFFFF',
+                      fontSize: '10.5px',
+                      fontWeight: 900,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      lineHeight: 1,
+                    }}
+                  >
+                    {inboxUnreadCount > 99 ? '99+' : inboxUnreadCount}
+                  </span>
+                ) : (
+                  <span
+                    style={{
+                      padding: '2px 7px',
+                      borderRadius: '999px',
+                      backgroundColor: 'rgba(16, 185, 129, 0.28)',
+                      border: '1px solid rgba(110, 231, 183, 0.5)',
+                      color: '#D1FAE5',
+                      fontSize: '10px',
+                      fontWeight: 800,
+                    }}
+                  >
+                    À jour ✓
+                  </span>
+                )}
+              </button>
 
               <div style={{ position: 'relative', zIndex: 2 }}>
                 {/* Salutation personnalisée */}
@@ -2716,6 +3039,136 @@ export default function App() {
               onOpenCustomize={() => setShowCustomizeModal(true)}
             />
 
+            {/* 3 bis. HUBS PERSONNALISÉS (AJOUTÉS PAR LA COMMUNICATION) */}
+            {(() => {
+              const visibleCustomHubs = getCustomHubs(branding).filter((h) => !h.hidden);
+              if (visibleCustomHubs.length === 0) return null;
+              return (
+                <section style={{ marginBottom: '26px' }}>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 300px), 1fr))',
+                      gap: '18px',
+                    }}
+                  >
+                    {visibleCustomHubs.map((ch) => (
+                      <div
+                        key={ch.id}
+                        style={{
+                          backgroundColor: '#FFFFFF',
+                          borderRadius: '18px',
+                          border: `1.5px solid ${ch.accentColor || '#1B4565'}33`,
+                          overflow: 'hidden',
+                          boxShadow: '0 6px 20px rgba(27, 69, 101, 0.06)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                        }}
+                      >
+                        <div
+                          onClick={() => {
+                            if (ch.openMode === 'iframe') {
+                              setActiveCustomHub(ch);
+                            } else {
+                              window.open(ch.targetUrl, '_blank', 'noopener,noreferrer');
+                            }
+                          }}
+                          style={{
+                            position: 'relative',
+                            height: '132px',
+                            backgroundImage: `linear-gradient(135deg, rgba(16, 43, 66, 0.78) 0%, rgba(27, 69, 101, 0.65) 100%), url('${ch.imageUrl || './images/hero-banner.jpg'}')`,
+                            backgroundSize: 'cover',
+                            backgroundPosition: 'center',
+                            padding: '14px 16px',
+                            display: 'flex',
+                            alignItems: 'flex-end',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 900, color: '#FFFFFF', textShadow: '0 2px 8px rgba(0,0,0,0.4)' }}>
+                            {ch.title}
+                          </div>
+                          <span
+                            style={{
+                              padding: '5px 12px',
+                              borderRadius: '999px',
+                              backgroundColor: '#F7AC37',
+                              color: '#1B4565',
+                              fontSize: '11.5px',
+                              fontWeight: 900,
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {ch.openMode === 'iframe' ? 'Ouvrir →' : 'Ouvrir ↗'}
+                          </span>
+                        </div>
+                        {(ch.description || isCommManager) && (
+                          <div style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: '8px', flex: 1, justifyContent: 'space-between' }}>
+                            {ch.description && (
+                              <div style={{ fontSize: '12.5px', color: '#475569', lineHeight: 1.45 }}>
+                                {ch.description}
+                              </div>
+                            )}
+                            {isCommManager && (
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', paddingTop: '6px', borderTop: '1px solid #F1F5F9' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStudioInitialSlot(ch.id);
+                                    setShowStudioModal(true);
+                                  }}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '4px 9px',
+                                    borderRadius: '7px',
+                                    border: '1px solid #CBD5E1',
+                                    backgroundColor: '#FFFFFF',
+                                    color: '#1B4565',
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <Pencil size={11} /> Modifier
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStudioInitialSlot(ch.id);
+                                    setShowStudioModal(true);
+                                  }}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '4px 9px',
+                                    borderRadius: '7px',
+                                    border: '1px solid #FECACA',
+                                    backgroundColor: '#FEF2F2',
+                                    color: '#DC2626',
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <Trash2 size={11} /> Supprimer
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              );
+            })()}
+
             {/* 4. BOÎTE À IDÉES SÉPARÉE : MES IDÉES VS IDÉES DE L'ENTREPRISE */}
             <section
               className="hub-roadmap-banner reveal-4"
@@ -3262,6 +3715,9 @@ export default function App() {
           } else if (viewId === 'direction_vincent') {
             src = `${URL_VINCENT_HUB}?v=20428306&ts=${refreshKey}${secQuery}`;
             title = 'Hub Véhicules — Flotte & Géolocalisation';
+          } else if (viewId === 'qhse_fiona') {
+            src = `${URL_FIONA_HUB}?v=21006513&ts=${refreshKey}${secQuery}`;
+            title = 'Hub QHSE — Fiona';
           }
 
           if (!src) return null;
@@ -3373,13 +3829,116 @@ export default function App() {
         )}
 
         {/* Modales */}
+        {activeCustomHub && (
+          <div
+            onClick={() => setActiveCustomHub(null)}
+            className="modal-backdrop-in facility-modal-overlay"
+            style={{ backgroundColor: 'rgba(15, 23, 42, 0.6)', backdropFilter: 'blur(4px)', zIndex: 280 }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '94vw',
+                height: '88vh',
+                maxWidth: '1400px',
+                backgroundColor: '#FFFFFF',
+                borderRadius: '18px',
+                overflow: 'hidden',
+                display: 'flex',
+                flexDirection: 'column',
+                boxShadow: '0 24px 60px rgba(15, 23, 42, 0.35)',
+              }}
+            >
+              <div
+                style={{
+                  padding: '12px 18px',
+                  backgroundColor: activeCustomHub.accentColor || '#1B4565',
+                  color: '#FFFFFF',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ fontWeight: 900, fontSize: '15px' }}>{activeCustomHub.title}</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <a
+                    href={activeCustomHub.targetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: '8px',
+                      backgroundColor: 'rgba(255,255,255,0.18)',
+                      color: '#FFFFFF',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      textDecoration: 'none',
+                    }}
+                  >
+                    Ouvrir dans un onglet ↗
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setActiveCustomHub(null)}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      backgroundColor: 'rgba(255,255,255,0.2)',
+                      color: '#FFFFFF',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Fermer ✕
+                  </button>
+                </div>
+              </div>
+              <iframe
+                src={activeCustomHub.targetUrl}
+                title={activeCustomHub.title}
+                style={{ flex: 1, width: '100%', border: 'none' }}
+              />
+            </div>
+          </div>
+        )}
+        <InboxDrawer
+          isOpen={showInboxDrawer}
+          onClose={() => setShowInboxDrawer(false)}
+          monday={monday}
+          items={inboxItems}
+          loading={inboxLoading}
+          settings={inboxSettings}
+          permissions={permissions}
+          isAdmin={isAdmin}
+          onUpdateSettings={handleUpdateInboxSettings}
+          onRefresh={() => void refreshInbox(true)}
+          onNavigateView={(view, section) => handleNavigate(view as ViewId, section)}
+          onOpenRoadmap={() => {
+            setRoadmapInitialTab('company_ideas');
+            setShowRoadmapModal(true);
+          }}
+        />
+
         <RoadmapModal
           isOpen={showRoadmapModal}
-          onClose={() => setShowRoadmapModal(false)}
+          onClose={() => {
+            setShowRoadmapModal(false);
+            void refreshInbox(true);
+          }}
           monday={monday}
           currentUserName={userName}
           currentUserEmail={userEmail}
           isAdmin={isAdmin}
+          branding={branding}
+          canManageConfig={isCommManager}
+          onOpenRoadmapConfig={() => {
+            setShowRoadmapModal(false);
+            setStudioInitialSlot('__roadmap_config__');
+            setShowStudioModal(true);
+          }}
           initialTab={roadmapInitialTab}
         />
 
@@ -3390,6 +3949,7 @@ export default function App() {
             monday={monday}
             branding={branding}
             slots={studioSlots}
+            initialSlotKey={studioInitialSlot}
             onBrandingUpdated={(next) => {
               setBranding(next);
               writeCachedBranding(next);

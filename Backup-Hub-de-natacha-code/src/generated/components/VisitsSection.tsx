@@ -5,6 +5,12 @@ import { getChantierQuality, getVisitsOverview, getVisitsPlans } from '@generate
 import { Gauge, MonthlyChart } from '@generated/components/VisitsCharts';
 import VisitsTable, { PlansTable } from '@generated/components/VisitsTables';
 import InfoTip from '@generated/components/InfoTip';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@components/ui/dialog';
+
+const MONTHS_FULL = [
+  'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+  'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre',
+];
 
 type Overview = Awaited<ReturnType<typeof getVisitsOverview>>;
 type Plans = Awaited<ReturnType<typeof getVisitsPlans>>;
@@ -61,6 +67,9 @@ export default function VisitsSection({ firstName }: { firstName: string }) {
   const [plans, setPlans] = useState<Plans | null>(null);
   const [quality, setQuality] = useState<Quality | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedMonthIdx, setSelectedMonthIdx] = useState<number | null>(null);
+  const [satisfactionModal, setSatisfactionModal] = useState<'total' | 'month' | null>(null);
+  const [satFilter, setSatFilter] = useState<'unsatisfied' | 'all'>('unsatisfied');
 
   useEffect(() => {
     let active = true;
@@ -123,7 +132,16 @@ export default function VisitsSection({ firstName }: { firstName: string }) {
 
       <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Panel title={`Nombre de visites clients par mois — ${overview?.year ?? ''}`} className="lg:col-span-2">
-          {overview ? <MonthlyChart monthly={overview.monthly} /> : <div className="h-64 animate-pulse rounded bg-muted" />}
+          {overview ? (
+            <MonthlyChart
+              monthly={overview.monthly}
+              onSelectMonth={(idx) => {
+                if ((overview.monthly[idx] ?? 0) > 0) setSelectedMonthIdx(idx);
+              }}
+            />
+          ) : (
+            <div className="h-64 animate-pulse rounded bg-muted" />
+          )}
         </Panel>
         <div className="flex flex-col items-center justify-center rounded-[var(--radius-md)] bg-primary p-6 text-primary-foreground">
           <p className="text-xs font-semibold uppercase tracking-widest opacity-80">Visites clients année</p>
@@ -141,8 +159,58 @@ export default function VisitsSection({ firstName }: { firstName: string }) {
           }
         >
           <div className="grid grid-cols-2 gap-4">
-            <Gauge value={overview?.satTotal ?? null} label="Total" />
-            <Gauge value={overview?.satMonth ?? null} label="Mois" />
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                if (!overview) return;
+                const allRated = (overview.monthlyVisits ?? []).flat().filter((v) => v.qualite);
+                const hasBad = allRated.some((v) => v.qualite !== 'Globalement bon');
+                setSatFilter(hasBad ? 'unsatisfied' : 'all');
+                setSatisfactionModal('total');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  if (!overview) return;
+                  const allRated = (overview.monthlyVisits ?? []).flat().filter((v) => v.qualite);
+                  const hasBad = allRated.some((v) => v.qualite !== 'Globalement bon');
+                  setSatFilter(hasBad ? 'unsatisfied' : 'all');
+                  setSatisfactionModal('total');
+                }
+              }}
+              title="Cliquer pour voir le détail des visites notées sur l'année"
+              className="rounded-xl p-1.5 cursor-pointer transition-colors hover:bg-primary/5"
+            >
+              <Gauge value={overview?.satTotal ?? null} label="Total" />
+            </div>
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                if (!overview) return;
+                const curMonth = new Date().getMonth();
+                const monthRated = (overview.monthlyVisits?.[curMonth] ?? []).filter((v) => v.qualite);
+                const hasBad = monthRated.some((v) => v.qualite !== 'Globalement bon');
+                setSatFilter(hasBad ? 'unsatisfied' : 'all');
+                setSatisfactionModal('month');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  if (!overview) return;
+                  const curMonth = new Date().getMonth();
+                  const monthRated = (overview.monthlyVisits?.[curMonth] ?? []).filter((v) => v.qualite);
+                  const hasBad = monthRated.some((v) => v.qualite !== 'Globalement bon');
+                  setSatFilter(hasBad ? 'unsatisfied' : 'all');
+                  setSatisfactionModal('month');
+                }
+              }}
+              title="Cliquer pour voir le détail des visites notées ce mois-ci"
+              className="rounded-xl p-1.5 cursor-pointer transition-colors hover:bg-primary/5"
+            >
+              <Gauge value={overview?.satMonth ?? null} label="Mois" />
+            </div>
           </div>
         </Panel>
         <Panel
@@ -160,18 +228,47 @@ export default function VisitsSection({ firstName }: { firstName: string }) {
           }
         >
           <div className="grid grid-cols-2 gap-3">
-            {stars.map((s) => (
-              <div key={s.label + s.icon} className="rounded-[var(--radius-md)] border border-border p-3">
-                <div className="flex items-center justify-between">
-                  <p className="flex items-center gap-1 text-xs font-semibold text-muted-foreground">
-                    {s.label}
-                    {s.icon > 0 ? Array.from({ length: s.icon }).map((_, i) => <Sun key={i} className="h-3.5 w-3.5 text-[hsl(var(--brand-orange))]" />) : <Frown className="h-3.5 w-3.5 text-destructive" />}
-                  </p>
-                  <InfoTip label={s.tipLabel} text={s.tipText} />
+            {stars.map((s) => {
+              const starKey = s.icon === 3 ? '3🌟' : s.icon === 2 ? '2🌟' : s.icon === 1 ? '1🌟' : '🙁';
+              return (
+                <div
+                  key={s.label + s.icon}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent('FACILITY_FILTER_STAR', { detail: { star: starKey } }));
+                    const target = document.getElementById('chantiers');
+                    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      window.dispatchEvent(new CustomEvent('FACILITY_FILTER_STAR', { detail: { star: starKey } }));
+                      const target = document.getElementById('chantiers');
+                      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                  }}
+                  title={`Voir la liste des clients ${starKey}`}
+                  className="rounded-[var(--radius-md)] border border-border p-3 cursor-pointer transition-all hover:border-primary/60 hover:bg-primary/5 hover:shadow-xs group"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="flex items-center gap-1 text-xs font-semibold text-muted-foreground group-hover:text-foreground transition-colors">
+                      {s.label}
+                      {s.icon > 0 ? Array.from({ length: s.icon }).map((_, i) => <Sun key={i} className="h-3.5 w-3.5 text-[hsl(var(--brand-orange))]" />) : <Frown className="h-3.5 w-3.5 text-destructive" />}
+                    </p>
+                    <div onClick={(e) => e.stopPropagation()}>
+                      <InfoTip label={s.tipLabel} text={s.tipText} />
+                    </div>
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between gap-2">
+                    <p className="text-3xl font-extrabold tabular-nums text-primary">{s.value ?? sk}</p>
+                    <span className="text-[10px] font-semibold text-primary/70 opacity-0 group-hover:opacity-100 transition-opacity">
+                      Voir la liste →
+                    </span>
+                  </div>
                 </div>
-                <p className="mt-1 text-3xl font-extrabold tabular-nums text-primary">{s.value ?? sk}</p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </Panel>
       </div>
@@ -217,6 +314,95 @@ export default function VisitsSection({ firstName }: { firstName: string }) {
           )}
         </div>
       </div>
+
+      {/* Modale soft : détail des visites d'un mois cliqué sur le graphique */}
+      <Dialog open={selectedMonthIdx !== null} onOpenChange={(o) => { if (!o) setSelectedMonthIdx(null); }}>
+        <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              Visites de {selectedMonthIdx !== null ? MONTHS_FULL[selectedMonthIdx] : ''} {overview?.year ?? ''}
+            </DialogTitle>
+            <DialogDescription>
+              {selectedMonthIdx !== null ? `${overview?.monthlyVisits?.[selectedMonthIdx]?.length ?? 0} visite(s) enregistrée(s) sur ce mois.` : ''}
+            </DialogDescription>
+          </DialogHeader>
+          {selectedMonthIdx !== null && (
+            <VisitsTable
+              visits={[...(overview?.monthlyVisits?.[selectedMonthIdx] ?? [])].sort((a, b) =>
+                (b.date || '').localeCompare(a.date || '')
+              )}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Modale soft : détail de la satisfaction (Total ou Mois en cours) */}
+      <Dialog open={satisfactionModal !== null} onOpenChange={(o) => { if (!o) setSatisfactionModal(null); }}>
+        <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+          {(() => {
+            if (!satisfactionModal || !overview) return null;
+            const curMonth = new Date().getMonth();
+            const rawVisits =
+              satisfactionModal === 'total'
+                ? (overview.monthlyVisits ?? []).flat()
+                : overview.monthlyVisits?.[curMonth] ?? [];
+            const rated = rawVisits.filter((v) => v.qualite);
+            const goodCount = rated.filter((v) => v.qualite === 'Globalement bon').length;
+            const badVisits = rated.filter((v) => v.qualite !== 'Globalement bon');
+            const displayed = (satFilter === 'unsatisfied' ? badVisits : rated).sort((a, b) =>
+              (b.date || '').localeCompare(a.date || '')
+            );
+            const titleLabel =
+              satisfactionModal === 'total'
+                ? `Satisfaction annuelle (${overview.year})`
+                : `Satisfaction — ${MONTHS_FULL[curMonth]} ${overview.year}`;
+
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle>{titleLabel}</DialogTitle>
+                  <DialogDescription>
+                    {goodCount} « Globalement bon » · {badVisits.length} non satisfaisante(s) sur {rated.length} visite(s) notée(s).
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="flex items-center gap-2 mb-3">
+                  <button
+                    type="button"
+                    onClick={() => setSatFilter('unsatisfied')}
+                    className={cn(
+                      'rounded-full px-3 py-1 text-xs font-semibold transition-colors border',
+                      satFilter === 'unsatisfied'
+                        ? 'bg-destructive/15 text-destructive border-destructive/30'
+                        : 'bg-muted/50 text-muted-foreground border-border hover:bg-muted'
+                    )}
+                  >
+                    Non satisfaisantes ({badVisits.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSatFilter('all')}
+                    className={cn(
+                      'rounded-full px-3 py-1 text-xs font-semibold transition-colors border',
+                      satFilter === 'all'
+                        ? 'bg-primary/15 text-primary border-primary/30'
+                        : 'bg-muted/50 text-muted-foreground border-border hover:bg-muted'
+                    )}
+                  >
+                    Toutes ({rated.length})
+                  </button>
+                </div>
+                {displayed.length === 0 ? (
+                  <p className="py-6 text-center text-sm text-muted-foreground">
+                    Aucune visite non satisfaisante sur cette période.
+                  </p>
+                ) : (
+                  <VisitsTable visits={displayed} />
+                )}
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

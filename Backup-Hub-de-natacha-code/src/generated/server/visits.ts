@@ -76,6 +76,7 @@ export const getVisitsOverview = createServerFn({ method: 'GET' })
       const empty = {
         year: new Date().getFullYear(),
         monthly: Array(12).fill(0) as number[],
+        monthlyVisits: Array.from({ length: 12 }, () => [] as VisitItem[]),
         yearCount: 0,
         satTotal: null as number | null,
         satMonth: null as number | null,
@@ -182,6 +183,7 @@ export const getVisitsOverview = createServerFn({ method: 'GET' })
           if (dtStr >= from && dtStr <= to) {
             const m = parseInt(dtStr.slice(5, 7), 10) - 1;
             res.monthly[m]! += 1;
+            res.monthlyVisits[m]?.push({ id: it.id, chantier, date: dtStr, qualite: qStr });
             res.yearCount++;
             if (qStr) {
               ratedAll++;

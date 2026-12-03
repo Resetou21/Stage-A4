@@ -28,6 +28,7 @@ export const createAllAllowedPermissions = (): UserHubPermissions => ({
   commercial: true,
   finance: true,
   salaries: true,
+  qhse: true,
 });
 
 export const createEmptyPermissions = (): UserHubPermissions => ({
@@ -40,6 +41,7 @@ export const createEmptyPermissions = (): UserHubPermissions => ({
   commercial: false,
   finance: false,
   salaries: false,
+  qhse: false,
 });
 
 export const isGuillaumeUser = (userName?: string, userEmail?: string): boolean => {
@@ -166,6 +168,7 @@ export const fetchAllPermissionsRows = async (
       commercial: parseCheckboxValue(byId.get(PERMISSIONS_COLUMN_IDS.commercial)),
       finance: parseCheckboxValue(byId.get(PERMISSIONS_COLUMN_IDS.finance)),
       salaries: parseCheckboxValue(byId.get(PERMISSIONS_COLUMN_IDS.salaries)),
+      qhse: parseCheckboxValue(byId.get(PERMISSIONS_COLUMN_IDS.qhse)),
     };
 
     return {

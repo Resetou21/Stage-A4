@@ -16,7 +16,65 @@ export type BrandingSlotKey =
   | 'commercial'
   | 'direction'
   | 'finance'
-  | 'salaries';
+  | 'salaries'
+  | 'qhse'
+  | '__custom_hubs__'
+  | '__roadmap_config__';
+
+export interface SubItemOverride {
+  title?: string;
+  description?: string;
+}
+
+export interface CustomHubConfig {
+  id: string;
+  title: string;
+  description: string;
+  imageUrl?: string;
+  targetUrl: string;
+  openMode?: 'external' | 'iframe';
+  accentColor?: string;
+  hidden?: boolean;
+}
+
+export interface RoadmapPoleConfig {
+  id: string;
+  label: string;
+  color: string;
+  bg: string;
+  iconKey?: string;
+}
+
+export interface RoadmapTypeConfig {
+  id: string;
+  label: string;
+  color: string;
+  iconKey?: string;
+}
+
+export interface RoadmapDynamicConfig {
+  poles: RoadmapPoleConfig[];
+  types: RoadmapTypeConfig[];
+}
+
+export const DEFAULT_ROADMAP_POLES: RoadmapPoleConfig[] = [
+  { id: 'Monday Global', label: 'Monday Global (Intranet)', color: '#0E7042', bg: '#E6F9F1', iconKey: 'globe' },
+  { id: 'Communication', label: 'Communication & Actualités', color: '#D66927', bg: '#FFF4EB', iconKey: 'megaphone' },
+  { id: 'Animatrices', label: 'R. Secteur & Chantiers', color: '#3989B7', bg: '#EBF6FC', iconKey: 'building' },
+  { id: 'Gros Matos', label: 'Matériels & Parc', color: '#39A9DC', bg: '#EBF6FC', iconKey: 'wrench' },
+  { id: 'Suivi Vehicules', label: 'Facturation & Véhicules', color: '#1B4565', bg: '#EBF6FC', iconKey: 'truck' },
+  { id: 'Enchantement client', label: 'Commercial & Contrats', color: '#B87414', bg: '#FEF6E7', iconKey: 'file' },
+  { id: 'QHSE', label: 'QHSE & Sécurité', color: '#7C3AED', bg: '#F5F3FF', iconKey: 'shield' },
+  { id: 'Salariés RH', label: 'Salariés / RH', color: '#0284C7', bg: '#F0F9FF', iconKey: 'users' },
+  { id: 'Finance Direction', label: 'Finance & Direction', color: '#0F766E', bg: '#F0FDFA', iconKey: 'trending' },
+];
+
+export const DEFAULT_ROADMAP_TYPES: RoadmapTypeConfig[] = [
+  { id: 'feat', label: 'Nouvelle idée / Fonction', color: '#39A9DC', iconKey: 'sparkles' },
+  { id: 'adjust', label: 'Ajustement / Amélioration', color: '#3989B7', iconKey: 'trending' },
+  { id: 'remove', label: 'À retirer / Simplifier', color: '#E2445C', iconKey: 'trash' },
+  { id: 'bug', label: 'Signalement de bug', color: '#D66927', iconKey: 'alert' },
+];
 
 export interface BrandingOverride {
   itemId?: string;
@@ -24,9 +82,86 @@ export interface BrandingOverride {
   title?: string;
   description?: string;
   imageUrl?: string;
+  hidden?: boolean;
+  subItems?: Record<string, SubItemOverride>;
+  customHubs?: CustomHubConfig[];
+  roadmapConfig?: RoadmapDynamicConfig;
 }
 
 export type BrandingMap = Partial<Record<BrandingSlotKey, BrandingOverride>>;
+
+const META_MARKER = '\n<!--FACILITY_META:';
+const META_SUFFIX = '-->';
+
+function parseDescriptionAndMeta(raw: string): {
+  description?: string;
+  hidden?: boolean;
+  subItems?: Record<string, SubItemOverride>;
+} {
+  const str = String(raw || '');
+  const idx = str.indexOf(META_MARKER);
+  if (idx === -1) {
+    return { description: str.trim() || undefined };
+  }
+  const cleanDesc = str.slice(0, idx).trim() || undefined;
+  const endIdx = str.indexOf(META_SUFFIX, idx + META_MARKER.length);
+  const jsonStr =
+    endIdx !== -1
+      ? str.slice(idx + META_MARKER.length, endIdx)
+      : str.slice(idx + META_MARKER.length);
+  try {
+    const parsed = JSON.parse(jsonStr);
+    return {
+      description: cleanDesc,
+      hidden: Boolean(parsed?.hidden) || undefined,
+      subItems:
+        parsed?.subItems && typeof parsed.subItems === 'object'
+          ? (parsed.subItems as Record<string, SubItemOverride>)
+          : undefined,
+    };
+  } catch {
+    return { description: cleanDesc };
+  }
+}
+
+function encodeDescriptionAndMeta(
+  description: string,
+  hidden?: boolean,
+  subItems?: Record<string, SubItemOverride>
+): string {
+  const cleanDesc = description.trim();
+  const cleanSubItems: Record<string, SubItemOverride> = {};
+  if (subItems) {
+    Object.entries(subItems).forEach(([k, v]) => {
+      const t = v?.title?.trim();
+      const d = v?.description?.trim();
+      if (t || d) {
+        cleanSubItems[k] = {
+          ...(t ? { title: t } : {}),
+          ...(d ? { description: d } : {}),
+        };
+      }
+    });
+  }
+  const hasMeta = Boolean(hidden) || Object.keys(cleanSubItems).length > 0;
+  if (!hasMeta) return cleanDesc;
+  const meta: Record<string, any> = {};
+  if (hidden) meta.hidden = true;
+  if (Object.keys(cleanSubItems).length > 0) meta.subItems = cleanSubItems;
+  return `${cleanDesc}${META_MARKER}${JSON.stringify(meta)}${META_SUFFIX}`;
+}
+
+export function getCustomHubs(branding: BrandingMap): CustomHubConfig[] {
+  const list = branding.__custom_hubs__?.customHubs;
+  return Array.isArray(list) ? list : [];
+}
+
+export function getRoadmapConfig(branding?: BrandingMap): RoadmapDynamicConfig {
+  const cfg = branding?.__roadmap_config__?.roadmapConfig;
+  const poles = Array.isArray(cfg?.poles) && cfg.poles.length > 0 ? cfg.poles : DEFAULT_ROADMAP_POLES;
+  const types = Array.isArray(cfg?.types) && cfg.types.length > 0 ? cfg.types : DEFAULT_ROADMAP_TYPES;
+  return { poles, types };
+}
 
 const BRANDING_CACHE_KEY = 'facility_hub_branding_v1';
 
@@ -104,7 +239,46 @@ export async function fetchBranding(monday: any): Promise<BrandingMap> {
       if (!rawKey) return;
 
       const title = String(byId.get(BRANDING_COLS.title)?.text || '').trim() || undefined;
-      const description = String(byId.get(BRANDING_COLS.description)?.text || '').trim() || undefined;
+      const rawDesc = String(byId.get(BRANDING_COLS.description)?.text || '');
+
+      if (rawKey === '__custom_hubs__') {
+        let customHubs: CustomHubConfig[] = [];
+        try {
+          const parsed = JSON.parse(rawDesc);
+          if (Array.isArray(parsed)) customHubs = parsed;
+        } catch {
+          // ignore
+        }
+        map[rawKey] = {
+          itemId: String(it.id),
+          key: rawKey,
+          customHubs,
+        };
+        return;
+      }
+
+      if (rawKey === '__roadmap_config__') {
+        let roadmapConfig: RoadmapDynamicConfig | undefined;
+        try {
+          const parsed = JSON.parse(rawDesc);
+          if (parsed && typeof parsed === 'object') {
+            roadmapConfig = {
+              poles: Array.isArray(parsed.poles) && parsed.poles.length > 0 ? parsed.poles : DEFAULT_ROADMAP_POLES,
+              types: Array.isArray(parsed.types) && parsed.types.length > 0 ? parsed.types : DEFAULT_ROADMAP_TYPES,
+            };
+          }
+        } catch {
+          // ignore
+        }
+        map[rawKey] = {
+          itemId: String(it.id),
+          key: rawKey,
+          roadmapConfig,
+        };
+        return;
+      }
+
+      const { description, hidden, subItems } = parseDescriptionAndMeta(rawDesc);
 
       // Priorité : fichier uploadé le plus récent dans Monday > URL image manuelle
       let imageUrl = '';
@@ -126,6 +300,8 @@ export async function fetchBranding(monday: any): Promise<BrandingMap> {
         title,
         description,
         imageUrl: imageUrl || undefined,
+        hidden,
+        subItems,
       };
     });
 
@@ -196,15 +372,23 @@ export async function saveBrandingSlot(
     imageUrlText: string;
     imageFile?: File | null;
     clearUploadedImage?: boolean;
+    hidden?: boolean;
+    subItems?: Record<string, SubItemOverride>;
   }
 ): Promise<BrandingOverride> {
   const current = existingMap[payload.key];
   let itemId = current?.itemId;
 
+  const encodedDesc = encodeDescriptionAndMeta(
+    payload.description,
+    payload.hidden,
+    payload.subItems
+  );
+
   const colObj: Record<string, any> = {
     [BRANDING_COLS.key]: payload.key,
     [BRANDING_COLS.title]: payload.title.trim(),
-    [BRANDING_COLS.description]: { text: payload.description.trim() },
+    [BRANDING_COLS.description]: { text: encodedDesc },
     [BRANDING_COLS.imageUrl]: payload.imageUrlText.trim(),
   };
 
@@ -270,6 +454,121 @@ export async function saveBrandingSlot(
     title: payload.title.trim() || undefined,
     description: payload.description.trim() || undefined,
     imageUrl: finalImageUrl || undefined,
+    hidden: payload.hidden || undefined,
+    subItems: payload.subItems,
+  };
+}
+
+export async function saveCustomHubs(
+  monday: any,
+  existingMap: BrandingMap,
+  customHubs: CustomHubConfig[]
+): Promise<BrandingOverride> {
+  const current = existingMap.__custom_hubs__;
+  let itemId = current?.itemId;
+
+  const colObj: Record<string, any> = {
+    [BRANDING_COLS.key]: '__custom_hubs__',
+    [BRANDING_COLS.title]: 'Hubs personnalisés (Studio Comm)',
+    [BRANDING_COLS.description]: { text: JSON.stringify(customHubs) },
+  };
+
+  if (itemId) {
+    const mut = `mutation ($itemId: ID!, $vals: JSON!) {
+      change_multiple_column_values(board_id: ${BOARD_BRANDING_ID}, item_id: $itemId, column_values: $vals) {
+        id
+      }
+    }`;
+    const res: any = await monday.api(mut, {
+      variables: { itemId, vals: JSON.stringify(colObj) },
+    });
+    if (res?.errors?.length) {
+      throw new Error(res.errors.map((e: any) => e.message).join(' | '));
+    }
+  } else {
+    const mut = `mutation ($name: String!, $vals: JSON!) {
+      create_item(board_id: ${BOARD_BRANDING_ID}, item_name: $name, column_values: $vals) {
+        id
+      }
+    }`;
+    const res: any = await monday.api(mut, {
+      variables: { name: 'Hubs personnalisés', vals: JSON.stringify(colObj) },
+    });
+    if (res?.errors?.length) {
+      throw new Error(res.errors.map((e: any) => e.message).join(' | '));
+    }
+    itemId = String(res?.data?.create_item?.id || '');
+  }
+
+  return {
+    itemId,
+    key: '__custom_hubs__',
+    customHubs,
+  };
+}
+
+export async function uploadCustomHubCoverImage(
+  monday: any,
+  existingMap: BrandingMap,
+  file: File
+): Promise<{ itemId: string; imageUrl?: string }> {
+  let itemId = existingMap.__custom_hubs__?.itemId;
+  if (!itemId) {
+    const saved = await saveCustomHubs(monday, existingMap, getCustomHubs(existingMap));
+    itemId = saved.itemId;
+  }
+  if (!itemId) {
+    throw new Error('Impossible d’initialiser le support image pour les Hubs personnalisés.');
+  }
+  const uploadedUrl = await uploadBrandingImage(monday, itemId, file);
+  return { itemId, imageUrl: uploadedUrl };
+}
+
+export async function saveRoadmapConfig(
+  monday: any,
+  existingMap: BrandingMap,
+  config: RoadmapDynamicConfig
+): Promise<BrandingOverride> {
+  const current = existingMap.__roadmap_config__;
+  let itemId = current?.itemId;
+
+  const colObj: Record<string, any> = {
+    [BRANDING_COLS.key]: '__roadmap_config__',
+    [BRANDING_COLS.title]: 'Configuration Boîte à Idées (Pôles & Natures)',
+    [BRANDING_COLS.description]: { text: JSON.stringify(config) },
+  };
+
+  if (itemId) {
+    const mut = `mutation ($itemId: ID!, $vals: JSON!) {
+      change_multiple_column_values(board_id: ${BOARD_BRANDING_ID}, item_id: $itemId, column_values: $vals) {
+        id
+      }
+    }`;
+    const res: any = await monday.api(mut, {
+      variables: { itemId, vals: JSON.stringify(colObj) },
+    });
+    if (res?.errors?.length) {
+      throw new Error(res.errors.map((e: any) => e.message).join(' | '));
+    }
+  } else {
+    const mut = `mutation ($name: String!, $vals: JSON!) {
+      create_item(board_id: ${BOARD_BRANDING_ID}, item_name: $name, column_values: $vals) {
+        id
+      }
+    }`;
+    const res: any = await monday.api(mut, {
+      variables: { name: 'Configuration Boîte à Idées', vals: JSON.stringify(colObj) },
+    });
+    if (res?.errors?.length) {
+      throw new Error(res.errors.map((e: any) => e.message).join(' | '));
+    }
+    itemId = String(res?.data?.create_item?.id || '');
+  }
+
+  return {
+    itemId,
+    key: '__roadmap_config__',
+    roadmapConfig: config,
   };
 }
 

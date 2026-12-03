@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 
 export type GeoAlertStatus =
   | 'Conforme'
@@ -406,9 +407,44 @@ export async function parseGeolocWorkbook(
   data: ArrayBuffer | Uint8Array,
   fileName: string = 'Export_GPS.xlsx',
 ): Promise<GeoWorkbookResult> {
+  const rawBuffer = data instanceof ArrayBuffer ? data : (data.buffer as ArrayBuffer);
+
+  // Certains exports GPS contiennent des onglets > 31 caractères (ex: "21-gt-771-nj-sophie-gicquiaud-fabienne-cheruel")
+  // ou des noms tronqués identiques, ce qui fait planter ExcelJS ("Worksheet name already exists").
+  // On assainit xl/workbook.xml via JSZip AVANT le chargement ExcelJS pour couvrir 100 % des fichiers GPS.
+  let safeBuffer = rawBuffer;
+  try {
+    const zip = await JSZip.loadAsync(rawBuffer);
+    const wbFile = zip.file('xl/workbook.xml');
+    if (wbFile) {
+      const wbXml = await wbFile.async('string');
+      const usedNames = new Set<string>();
+      const cleanXml = wbXml.replace(/(<sheet\b[^>]*\bname=")([^"]+)(")/g, (_, pre, rawName, post) => {
+        const base =
+          String(rawName)
+            .replace(/[\\/*?:\[\]]/g, '-')
+            .slice(0, 31)
+            .trim() || 'Sheet';
+        let finalName = base;
+        let idx = 2;
+        while (usedNames.has(finalName.toLowerCase())) {
+          const suf = `_${idx++}`;
+          finalName = base.slice(0, 31 - suf.length) + suf;
+        }
+        usedNames.add(finalName.toLowerCase());
+        return `${pre}${finalName}${post}`;
+      });
+      if (cleanXml !== wbXml) {
+        zip.file('xl/workbook.xml', cleanXml);
+        safeBuffer = await zip.generateAsync({ type: 'arraybuffer' });
+      }
+    }
+  } catch (e) {
+    console.warn('[geolocParser] Fallback chargement direct ExcelJS:', e);
+  }
+
   const wb = new ExcelJS.Workbook();
-  const buffer = data instanceof ArrayBuffer ? data : (data.buffer as ArrayBuffer);
-  await wb.xlsx.load(buffer);
+  await wb.xlsx.load(safeBuffer);
 
   if (wb.worksheets.length === 0) {
     throw new Error('Le fichier Excel ne contient aucun onglet.');
@@ -782,8 +818,23 @@ export async function parseGeolocWorkbook(
       : maxTripDate || startDate;
 
   const { year, week } = getIsoWeek(startDate);
-  const weekId = `${year}-S${pad2(week)}`;
-  const weekLabel = `Semaine ${pad2(week)} · ${formatDateFrShort(startDate)} → ${formatDateFrFull(endDate)}`;
+  // Si le fichier couvre plusieurs semaines (ex: 09/11 → 30/11 = 3 semaines), on génère un identifiant et libellé multi-semaines
+  const spanDays = Math.round(
+    (new Date(`${endDate}T12:00:00Z`).getTime() - new Date(`${startDate}T12:00:00Z`).getTime()) / (1000 * 60 * 60 * 24),
+  );
+  let weekId = `${year}-S${pad2(week)}`;
+  let weekLabel = `Semaine ${pad2(week)} · ${formatDateFrShort(startDate)} → ${formatDateFrFull(endDate)}`;
+  if (spanDays > 8) {
+    // Si endDate est un lundi exclusif (fin de période à 00h), on prend la veille pour la dernière semaine couverte
+    const endDt = new Date(`${endDate}T12:00:00Z`);
+    if (endDt.getUTCDay() === 1) endDt.setUTCDate(endDt.getUTCDate() - 1);
+    const endIsoAdj = endDt.toISOString().slice(0, 10);
+    const endW = getIsoWeek(endIsoAdj).week;
+    if (endW !== week) {
+      weekId = `${year}-S${pad2(week)}-S${pad2(endW)}`;
+      weekLabel = `Semaines ${pad2(week)}–${pad2(endW)} · ${formatDateFrShort(startDate)} → ${formatDateFrFull(endDate)}`;
+    }
+  }
 
   const activeVehicles = vehicles.filter((v) => v.tripCount > 0 || v.distanceKm > 0).length;
   const fleets = Array.from(new Set(vehicles.map((v) => v.fleet).filter(Boolean))).sort((a, b) =>

@@ -161,7 +161,26 @@ export default function GeolocDayDetailCard({
   onSaveDayToMonday,
 }: GeolocDayDetailCardProps) {
   const [infoOpen, setInfoOpen] = useState(false);
+  const [pointageOpen, setPointageOpen] = useState(false);
   const infoWrapRef = useRef<HTMLDivElement | null>(null);
+  const lastSavedJsonRef = useRef<string>(JSON.stringify(annotation));
+  const saveTimerRef = useRef<number | null>(null);
+  const onSaveRef = useRef(onSaveDayToMonday);
+  onSaveRef.current = onSaveDayToMonday;
+
+  // Sauvegarde automatique silencieuse sur Monday dès qu'une modification est faite (debounce 1,2s)
+  useEffect(() => {
+    const serialized = JSON.stringify(annotation);
+    if (serialized === lastSavedJsonRef.current) return;
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      lastSavedJsonRef.current = serialized;
+      onSaveRef.current();
+    }, 1200);
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, [annotation]);
 
   useEffect(() => {
     if (!infoOpen) return;
@@ -186,16 +205,33 @@ export default function GeolocDayDetailCard({
     [annotation.pointages]
   );
 
+  // Cherche si le conducteur par défaut du véhicule correspond à un vrai salarié RH
+  const matchedDefaultEmployee = useMemo(() => {
+    const raw = (defaultDriverName || '').trim().toLowerCase();
+    if (!raw || raw === '—') return '';
+    const exact = employeeOptions.find((n) => n.toLowerCase() === raw);
+    if (exact) return exact;
+    // Correspondance partielle uniquement si le nom contient au moins 2 mots et correspond à un seul salarié
+    const parts = raw.split(/\s+/).filter((p) => p.length >= 3);
+    if (parts.length >= 2) {
+      const matches = employeeOptions.filter((n) => {
+        const low = n.toLowerCase();
+        return parts.every((p) => low.includes(p));
+      });
+      if (matches.length === 1) return matches[0];
+    }
+    return '';
+  }, [defaultDriverName, employeeOptions]);
+
   const selectOptions = useMemo(() => {
     const set = new Set<string>(employeeOptions);
-    if (defaultDriverName && defaultDriverName !== '—') set.add(defaultDriverName);
     annotation.pointages.forEach((p) => {
       if (p.employeeName.trim()) set.add(p.employeeName.trim());
     });
     return Array.from(set)
       .sort((a, b) => a.localeCompare(b, 'fr'))
       .map((name) => ({ value: name, label: name }));
-  }, [employeeOptions, defaultDriverName, annotation.pointages]);
+  }, [employeeOptions, annotation.pointages]);
 
   const toggleTripExcluded = (tripId: string) => {
     const next = new Set(annotation.excludedTripIds);
@@ -220,7 +256,7 @@ export default function GeolocDayDetailCard({
     const isFirst = annotation.pointages.length === 0;
     const entry: DriverPointageEntry = {
       id: `pt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      employeeName: isFirst && defaultDriverName !== '—' ? defaultDriverName : '',
+      employeeName: isFirst ? matchedDefaultEmployee : '',
       plannedStart: metrics.usefulStartLabel !== '—' ? metrics.usefulStartLabel : day.firstDeparture,
       plannedEnd: metrics.usefulEndLabel !== '—' ? metrics.usefulEndLabel : day.lastArrival,
       compliant: true,
@@ -360,25 +396,50 @@ export default function GeolocDayDetailCard({
             )}
           </div>
 
-          {/* Pastille Pointage sur la même ligne : gris = à faire, vert = fait, rouge = écart */}
+          {/* Pastille Pointage sur la même ligne : ouvre UNIQUEMENT le bloc Pointage & Conformité */}
           {annotation.pointages.length === 0 ? (
             <button
               type="button"
-              onClick={onToggleOpen}
-              className="inline-flex items-center gap-1 rounded-full border border-slate-300/80 bg-slate-100 px-2.5 py-0.5 text-[10.5px] font-bold text-slate-600 transition hover:border-slate-400 hover:bg-slate-200/70 cursor-pointer"
-              title="Pointage non effectué — cliquer pour ouvrir les détails"
+              onClick={() => setPointageOpen((v) => !v)}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold transition cursor-pointer',
+                pointageOpen
+                  ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+                  : 'border-slate-300/80 bg-slate-100 text-slate-600 hover:border-slate-400 hover:bg-slate-200/70'
+              )}
+              title="Cliquer pour ouvrir ou masquer le pointage de cette journée"
             >
               <Clock className="h-3 w-3" />
               <span>Pointage à faire</span>
             </button>
           ) : pointageSummary.status === 'Conforme' ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10.5px] font-bold text-emerald-700 border border-emerald-500/30">
+            <button
+              type="button"
+              onClick={() => setPointageOpen((v) => !v)}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold transition cursor-pointer',
+                pointageOpen
+                  ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                  : 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30 hover:bg-emerald-500/25'
+              )}
+              title="Cliquer pour voir ou modifier le pointage"
+            >
               <CheckCircle2 className="h-3 w-3" /> Pointage fait ({annotation.pointages.length})
-            </span>
+            </button>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded-full bg-red-500/15 px-2.5 py-0.5 text-[10.5px] font-bold text-red-700 border border-red-500/30">
+            <button
+              type="button"
+              onClick={() => setPointageOpen((v) => !v)}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold transition cursor-pointer',
+                pointageOpen
+                  ? 'border-red-600 bg-red-600 text-white shadow-xs'
+                  : 'bg-red-500/15 text-red-700 border-red-500/30 hover:bg-red-500/25'
+              )}
+              title="Cliquer pour voir ou corriger l'écart de pointage"
+            >
               <AlertTriangle className="h-3 w-3" /> Pointage · Écart {pointageSummary.totalDeltaMin > 0 ? `+${pointageSummary.totalDeltaMin}` : pointageSummary.totalDeltaMin} min
-            </span>
+            </button>
           )}
         </div>
 
@@ -403,10 +464,11 @@ export default function GeolocDayDetailCard({
         usefulAmplitudeMin={metrics.usefulAmplitudeMin}
       />
 
-      {/* Panneau dépliable : 1) Pointage Multi-Salariés + 2) Trajets avec case Domicile-Travail */}
-      {isOpen && (
+      {/* Panneaux dépliables indépendants : Pointage (via pastille Pointage) et Trajets (via bouton Détails) */}
+      {(pointageOpen || isOpen) && (
         <div className="mt-3.5 space-y-3.5">
-          {/* BLOC 1 : POINTAGE & CONTRÔLE CONFORMITÉ MULTI-SALARIÉS */}
+          {/* BLOC 1 : POINTAGE & CONTRÔLE CONFORMITÉ MULTI-SALARIÉS (uniquement si pointageOpen) */}
+          {pointageOpen && (
           <div className="rounded-xl border border-primary/25 bg-primary/[0.03] p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -429,15 +491,19 @@ export default function GeolocDayDetailCard({
                   <span>{annotation.pointages.length === 0 ? 'Pointer un salarié' : 'Ajouter un salarié (relais)'}</span>
                 </button>
 
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={onSaveDayToMonday}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-                >
-                  {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
-                  <span>{saving ? 'Enreg...' : 'Enregistrer sur Monday'}</span>
-                </button>
+                <span className="inline-flex items-center gap-1 rounded-lg border border-border/70 bg-card/80 px-2.5 py-1 text-[10.5px] font-semibold text-muted-foreground">
+                  {saving ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin text-primary" />
+                      <span>Enregistrement...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                      <span>Auto-sync Monday</span>
+                    </>
+                  )}
+                </span>
               </div>
             </div>
 
@@ -612,8 +678,10 @@ export default function GeolocDayDetailCard({
               </div>
             )}
           </div>
+          )}
 
-          {/* BLOC 2 : TABLEAU DES TRAJETS AVEC CASE "EXCLURE DOMICILE ↔ TRAVAIL" */}
+          {/* BLOC 2 : TABLEAU DES TRAJETS AVEC CASE "EXCLURE DOMICILE ↔ TRAVAIL" (uniquement si isOpen / Détails) */}
+          {isOpen && (
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-bold text-muted-foreground">
@@ -708,6 +776,7 @@ export default function GeolocDayDetailCard({
               </table>
             </div>
           </div>
+          )}
         </div>
       )}
     </div>

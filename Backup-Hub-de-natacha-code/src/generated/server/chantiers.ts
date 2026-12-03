@@ -825,3 +825,64 @@ export const getChantierVisitsHistory = createServerFn({ method: 'GET' })
     }
   });
 
+export const updateVisitControlDate = createServerFn({ method: 'POST' })
+  .validator(
+    z.object({
+      chantierId: z.string().min(1),
+      visitId: z.string().optional(),
+      newDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format de date invalide (YYYY-MM-DD)'),
+      isLatestControl: z.boolean().optional(),
+    })
+  )
+  .handler(async ({ data }) => {
+    const { chantierId, visitId, newDate, isLatestControl } = data;
+    const isRealVisitId = Boolean(visitId && /^\d+$/.test(visitId));
+
+    // 1. Mettre à jour la date sur la visite client (board 1977798116, colonne date_mkrcgy18)
+    if (isRealVisitId && visitId) {
+      const colValsVisit = JSON.stringify({ date_mkrcgy18: { date: newDate } });
+      const mutVisit = `
+        mutation ($boardId: ID!, $itemId: ID!, $columnValues: JSON!) {
+          change_multiple_column_values(board_id: $boardId, item_id: $itemId, column_values: $columnValues) {
+            id
+          }
+        }
+      `;
+      const resVisit: any = await callMondayApi(mutVisit, {
+        variables: {
+          boardId: '1977798116',
+          itemId: visitId,
+          columnValues: colValsVisit,
+        },
+      });
+      if (resVisit?.errors?.length) {
+        throw new Error(resVisit.errors[0]?.message || 'Erreur lors de la mise à jour de la date de visite.');
+      }
+    }
+
+    // 2. Si c'est le dernier contrôle (C1) ou pas d'ID visite, synchroniser aussi Tableau Complet Chantier (1976599627, date_mkzy6s01)
+    if (isLatestControl || !isRealVisitId) {
+      const colValsChantier = JSON.stringify({ date_mkzy6s01: { date: newDate } });
+      const mutChantier = `
+        mutation ($boardId: ID!, $itemId: ID!, $columnValues: JSON!) {
+          change_multiple_column_values(board_id: $boardId, item_id: $itemId, column_values: $columnValues) {
+            id
+          }
+        }
+      `;
+      const resChantier: any = await callMondayApi(mutChantier, {
+        variables: {
+          boardId: '1976599627',
+          itemId: chantierId,
+          columnValues: colValsChantier,
+        },
+      });
+      if (resChantier?.errors?.length) {
+        throw new Error(resChantier.errors[0]?.message || 'Erreur lors de la mise à jour de la date sur le chantier.');
+      }
+    }
+
+    chantierVisitsHistoryCache.delete(chantierId);
+    return { success: true, newDate };
+  });
+

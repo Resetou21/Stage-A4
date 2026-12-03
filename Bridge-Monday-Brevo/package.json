@@ -1,0 +1,29 @@
+{
+  "name": "bridge-monday-brevo",
+  "version": "1.0.0",
+  "description": "Pont backend multi-tableaux Monday.com <-> Brevo (Monday Code, TypeScript/Express)",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "check:brevo": "tsx scripts/check-brevo.ts",
+    "test:send": "tsx scripts/test-send.ts",
+    "test:webhook": "tsx scripts/test-webhook.ts"
+  },
+  "dependencies": {
+    "@mondaycom/apps-sdk": "^3.1.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

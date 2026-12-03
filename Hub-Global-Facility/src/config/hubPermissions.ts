@@ -7,7 +7,8 @@ export type HubKey =
   | 'direction'
   | 'commercial'
   | 'finance'
-  | 'salaries';
+  | 'salaries'
+  | 'qhse';
 
 export type ViewId =
   | 'home'
@@ -26,7 +27,8 @@ export type ViewId =
   | 'direction_vincent'
   | 'finance_direction'
   | 'commercial_contrats'
-  | 'salaries_rh';
+  | 'salaries_rh'
+  | 'qhse_fiona';
 
 export const PERMISSIONS_BOARD_ID = 5108553085;
 export const PERMISSIONS_BOARD_URL = `https://groupefacility.monday.com/boards/${PERMISSIONS_BOARD_ID}`;
@@ -47,6 +49,7 @@ export const PERMISSIONS_COLUMN_IDS = {
   commercial: 'boolean_mm9ex175',
   finance: 'boolean_mm9gahq0',
   salaries: 'boolean_mm9grt24',
+  qhse: 'boolean_mm9ms244',
 } as const;
 
 export const HUB_DEFINITIONS: Array<{
@@ -159,6 +162,17 @@ export const HUB_DEFINITIONS: Array<{
     description: 'Annuaire centralisé Enchantement salarié, dossiers d’accompagnement et groupes WhatsApp',
     defaultView: 'salaries_rh',
   },
+  {
+    key: 'qhse',
+    label: 'QHSE & Sécurité (Fiona)',
+    shortLabel: 'QHSE',
+    columnId: PERMISSIONS_COLUMN_IDS.qhse,
+    image: './images/hub-atelier.jpg',
+    accentColor: '#0E7042',
+    bgLight: '#E6F9F1',
+    description: 'Suivi AT/MP, jours sans accident, PA QSE, Plans de Prévention & Trousses QR Codes',
+    defaultView: 'qhse_fiona',
+  },
 ];
 
 export const ALL_HUB_KEYS: HubKey[] = HUB_DEFINITIONS.map((h) => h.key);
@@ -181,4 +195,5 @@ export const VIEW_TO_HUB_KEY: Record<ViewId, HubKey | null> = {
   finance_direction: 'finance',
   commercial_contrats: 'commercial',
   salaries_rh: 'salaries',
+  qhse_fiona: 'qhse',
 };

@@ -1310,10 +1310,6 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                       )}
                     </div>
                   </div>
-
-                  <p className="text-[10.5px] leading-snug text-slate-600">
-                    💡 Mode 0 € : cet écran affiche l’historique complet des messages envoyés par les animatrices. Les réponses du salarié arrivent directement dans votre application WhatsApp.
-                  </p>
                 </div>
 
                 <div className="space-y-2.5">
@@ -1326,22 +1322,6 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                     {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
                     <span>{sending ? 'Enregistrement Monday...' : 'Enregistrer & Ouvrir WhatsApp'}</span>
                   </button>
-
-                  <div className="flex items-center justify-between text-[11px] text-slate-600">
-                    <span className="inline-flex items-center gap-1 font-semibold">
-                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
-                      Trace archivée sur Monday (Pole RH)
-                    </span>
-                    <a
-                      href={`https://groupefacility.monday.com/boards/${BOARD_ACCOMPAGNEMENTS_ID}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 font-bold text-[#075E54] hover:underline"
-                    >
-                      <span>Tableau</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  </div>
                 </div>
               </div>
             </div>

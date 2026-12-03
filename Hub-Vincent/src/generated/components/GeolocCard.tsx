@@ -31,6 +31,7 @@ import {
   Heart,
   Home,
   UserCheck,
+  MoreVertical,
 } from 'lucide-react';
 import {
   Bar,
@@ -142,6 +143,7 @@ function AlertBadge({ status }: { status: GeoAlertStatus }) {
 
 export default function GeolocCard() {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [geolocActionsOpen, setGeolocActionsOpen] = useState(false);
   const { exportToXlsx } = useXlsxExport();
 
   // Mode principal : Historique Monday ou Explorateur Excel
@@ -946,13 +948,17 @@ export default function GeolocCard() {
   };
 
   const mergedEmployeeOptions = useMemo(() => {
-    const set = new Set<string>(rhEmployees);
+    // Base officielle des vrais salariés (🎂 Anniversaires Salariés + 👥 Liste des Salariés RH)
+    // On n'injecte PAS les noms d'onglets/véhicules Excel (ex: "9 PLACES", "ANCIEN CAMION POUBELLE", "sanitaire"...)
+    const vehicleLabels = new Set<string>();
     workbook?.vehicles.forEach((v) => {
-      if (v.driverName && v.driverName !== '—') set.add(v.driverName);
+      if (v.driverName) vehicleLabels.add(v.driverName.trim().toLowerCase());
     });
+    const set = new Set<string>(rhEmployees);
     Object.values(dayAnnotations).forEach((ann) => {
       ann.pointages.forEach((p) => {
-        if (p.employeeName.trim()) set.add(p.employeeName.trim());
+        const n = p.employeeName.trim();
+        if (n && !vehicleLabels.has(n.toLowerCase())) set.add(n);
       });
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
@@ -1300,28 +1306,52 @@ export default function GeolocCard() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 sm:shrink-0">
+        <div className="relative flex items-center sm:shrink-0">
           <button
             type="button"
-            disabled={parsing}
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-[var(--radius-md)] bg-primary px-4 text-xs font-bold text-primary-foreground shadow-xs transition hover:brightness-95 cursor-pointer disabled:opacity-60"
+            onClick={() => setGeolocActionsOpen((v) => !v)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-muted-foreground/70 transition hover:border-border hover:bg-muted hover:text-foreground cursor-pointer"
+            title="Options Géolocalisation (Import Excel / Tableau Monday)"
+            aria-label="Options Géolocalisation"
           >
-            {parsing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-            <span>{workbook ? 'Importer un autre Excel GPS' : 'Importer un Excel GPS (.xlsx)'}</span>
+            {parsing ? <Loader2 className="h-4 w-4 animate-spin text-primary" /> : <MoreVertical className="h-4 w-4" />}
           </button>
 
-          <a
-            href={GEOLOC_BOARD_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-[var(--radius-md)] border border-border bg-background px-3.5 text-xs font-bold text-foreground transition hover:bg-muted"
-            title="Ouvrir le tableau Monday Synthèse Géolocalisation"
-          >
-            <Database className="h-3.5 w-3.5 text-primary" />
-            <span>Tableau Monday</span>
-            <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
-          </a>
+          {geolocActionsOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setGeolocActionsOpen(false)}
+              />
+              <div className="absolute right-0 top-9 z-50 w-56 rounded-xl border border-border bg-card p-1.5 shadow-lg">
+                <button
+                  type="button"
+                  disabled={parsing}
+                  onClick={() => {
+                    setGeolocActionsOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-foreground transition hover:bg-muted cursor-pointer disabled:opacity-50"
+                >
+                  <Upload className="h-3.5 w-3.5 text-primary shrink-0" />
+                  <span>{workbook ? 'Importer un autre Excel GPS' : 'Importer un Excel GPS (.xlsx)'}</span>
+                </button>
+                <a
+                  href={GEOLOC_BOARD_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setGeolocActionsOpen(false)}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-foreground transition hover:bg-muted"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Database className="h-3.5 w-3.5 text-primary shrink-0" />
+                    <span>Tableau Monday</span>
+                  </span>
+                  <ExternalLink className="h-3 w-3 text-muted-foreground" />
+                </a>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
