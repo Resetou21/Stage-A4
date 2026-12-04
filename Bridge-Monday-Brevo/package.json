@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
+    "deploy": "npm run build && npx @mondaycom/apps-cli code:push -i 21115881 -f",
     "check:brevo": "tsx scripts/check-brevo.ts",
     "test:send": "tsx scripts/test-send.ts",
     "test:webhook": "tsx scripts/test-webhook.ts"

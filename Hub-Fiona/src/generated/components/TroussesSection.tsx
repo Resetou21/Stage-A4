@@ -12,11 +12,13 @@ import {
   QrCode,
   RotateCcw,
   Search,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
 import {
   BOARD_TROUSSES_ID,
+  archiveTrousse,
   attribuerTrousse,
   controlerTrousse,
   createTrousse,
@@ -209,6 +211,20 @@ export default function TroussesSection() {
       toast.error(err?.message || 'Erreur lors de la sauvegarde.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleArchiveTrousse = async (t: TrousseItem) => {
+    const ok = window.confirm(
+      `Archiver la trousse ${t.numero} ? Elle disparaîtra de la liste active mais son historique restera conservé dans Monday.`
+    );
+    if (!ok) return;
+    try {
+      await archiveTrousse(t.id);
+      toast.success(`Trousse ${t.numero} archivée.`);
+      await load(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Impossible d'archiver cette trousse.");
     }
   };
 
@@ -475,6 +491,14 @@ export default function TroussesSection() {
                         >
                           <QrCode className="h-3.5 w-3.5" />
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => handleArchiveTrousse(t)}
+                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-400 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                          title="Archiver cette trousse"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -516,14 +540,28 @@ export default function TroussesSection() {
                 />
                 <p className="text-base font-extrabold text-[#0B2D48]">{modal.items[0].numero}</p>
                 <p className="text-xs text-slate-500">{modal.items[0].type}</p>
-                <button
-                  type="button"
-                  onClick={() => handlePrintQrs(modal.items)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B2D48] px-4 py-2 text-xs font-bold text-white hover:bg-[#0B2D48]/90"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>Imprimer l&apos;étiquette QR</span>
-                </button>
+                <p className="text-[11px] text-emerald-700 font-semibold bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5">
+                  Scannez ce QR Code avec n&apos;importe quel smartphone
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handlePrintQrs(modal.items)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B2D48] px-4 py-2 text-xs font-bold text-white hover:bg-[#0B2D48]/90"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    <span>Imprimer l&apos;étiquette QR</span>
+                  </button>
+                  <a
+                    href={modal.items[0].qrUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-[#0B2D48] hover:bg-slate-50"
+                  >
+                    <span>Tester le formulaire</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                </div>
               </div>
             ) : (
               <div className="space-y-3 text-xs">

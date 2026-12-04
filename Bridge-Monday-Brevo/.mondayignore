@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+.mappsrc
+node_modules/
+scripts/
+.git/
+*.log

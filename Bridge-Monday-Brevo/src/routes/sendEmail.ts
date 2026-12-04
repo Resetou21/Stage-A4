@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { normalizeColumnTitle } from '../config/columns';
 import { getItemContext, setSendStatus } from '../services/monday';
 import { sendTransactionalTemplateEmail } from '../services/brevo';
 import { logger } from '../utils/logger';
@@ -13,6 +14,11 @@ interface MondayWebhookBody {
     boardId?: string | number;
     pulseId?: string | number;
     itemId?: string | number;
+    value?: {
+      label?: {
+        text?: string;
+      };
+    };
   };
 }
 
@@ -27,6 +33,15 @@ sendEmailRouter.post('/send-email', async (req: Request, res: Response) => {
   if (body.challenge) {
     logger.info('Handshake webhook Monday validé');
     return res.status(200).send(body);
+  }
+
+  // Garde anti-doublon : si le webhook envoie un changement vers un statut autre que "À envoyer", on ignore
+  const triggeredLabel = body.event?.value?.label?.text;
+  if (typeof triggeredLabel === 'string' && triggeredLabel.trim()) {
+    const normLabel = normalizeColumnTitle(triggeredLabel);
+    if (normLabel !== 'a envoyer') {
+      return res.status(200).json({ ok: true, skipped: true, reason: 'status_not_a_envoyer' });
+    }
   }
 
   const rawBoardId = body.event?.boardId ?? body.boardId;
@@ -49,17 +64,17 @@ sendEmailRouter.post('/send-email', async (req: Request, res: Response) => {
       return res.status(200).json({ ok: true, skipped: true, reason: 'opt_out' });
     }
 
-    // 3. Vérification E-mail & ID Template
+    // 3. Vérification E-mail & ID Template (retourne 200 pour éviter la notif générique "serveur injoignable" côté Monday)
     if (!ctx.email) {
       await setSendStatus(boardId, itemId, 'Erreur', ctx.columns);
       logger.warn('Envoi impossible : colonne E-mail vide ou invalide', { boardId, itemId });
-      return res.status(422).json({ ok: false, error: 'Missing recipient email' });
+      return res.status(200).json({ ok: false, error: 'Missing recipient email' });
     }
 
     if (!ctx.templateId) {
       await setSendStatus(boardId, itemId, 'Erreur', ctx.columns);
       logger.warn('Envoi impossible : ID Template manquant ou invalide', { boardId, itemId });
-      return res.status(422).json({ ok: false, error: 'Missing or invalid templateId' });
+      return res.status(200).json({ ok: false, error: 'Missing or invalid templateId' });
     }
 
     // 4. Appel API Transactionnelle Brevo (zéro création de contact + tags board/item)

@@ -12,6 +12,7 @@ export type LogicalColumnKey =
   | 'statutTracking'
   | 'nbClics'
   | 'dernierLienClique'
+  | 'dateEnvoi'
   | 'dateDerniereInteraction'
   | 'optOut';
 
@@ -32,6 +33,7 @@ const COLUMN_ALIASES: Record<LogicalColumnKey, string[]> = {
   statutTracking: ['statut tracking', 'tracking', 'statut brevo', 'suivi mail'],
   nbClics: ['nb clics', 'nombre clics', 'nombre de clics', 'clics'],
   dernierLienClique: ['dernier lien clique', 'lien clique', 'url cliquee', 'dernier lien'],
+  dateEnvoi: ['date d envoi', 'date denvoi', 'date envoi', 'envoye le'],
   dateDerniereInteraction: ['date derniere interaction', 'derniere interaction', 'date interaction'],
   optOut: ['opt-out', 'opt out', 'optout', 'desinscrit', 'stop relance'],
 };

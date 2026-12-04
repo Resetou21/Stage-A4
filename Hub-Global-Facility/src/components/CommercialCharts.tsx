@@ -21,16 +21,24 @@ const fmt = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigit
 /* ============================================================================
  * 1. GRAPHIQUE SVG INTERACTIF : GAINS VS PERTES (MENSUEL OU ANNUEL)
  * ==========================================================================*/
+export interface GainsLossesPeriodDetail {
+  label: string;
+  gains: ChantierCommercial[];
+  losses: ChantierCommercial[];
+}
+
 interface GainsLossesChartProps {
   allItems: ChantierCommercial[];
   selectedYear: string;
   availableYears: string[];
+  onInspectPeriod?: (detail: GainsLossesPeriodDetail) => void;
 }
 
 export function GainsLossesBarChart({
   allItems,
   selectedYear,
   availableYears,
+  onInspectPeriod,
 }: GainsLossesChartProps) {
   const defaultChartYear = useMemo(() => {
     if (selectedYear !== 'all') return selectedYear;
@@ -49,45 +57,68 @@ export function GainsLossesBarChart({
     if (effectiveMode === 'yearly') {
       const yrs = [...availableYears].sort((a, b) => a.localeCompare(b)).slice(-6);
       return yrs.map((yr) => {
-        let gains = 0;
-        let losses = 0;
+        const gainItems: ChantierCommercial[] = [];
+        const lossItems: ChantierCommercial[] = [];
         let hGain = 0;
         let hLoss = 0;
         allItems.forEach((c) => {
           if (c.dateDebut.startsWith(yr)) {
-            gains += 1;
+            gainItems.push(c);
             hGain += c.heuresMois;
           }
           const isLost = c.groupId === 'group_mkx4z7nh' || c.groupId === 'group_mkzbvaee';
           if (isLost && c.dateFin.startsWith(yr)) {
-            losses += 1;
+            lossItems.push(c);
             hLoss += c.heuresMois;
           }
         });
-        return { label: yr, gains, losses, net: gains - losses, hGain, hLoss };
+        return {
+          label: yr,
+          fullLabel: `Année ${yr}`,
+          gains: gainItems.length,
+          losses: lossItems.length,
+          gainItems,
+          lossItems,
+          net: gainItems.length - lossItems.length,
+          hGain,
+          hLoss,
+        };
       });
     }
 
     return MONTHS_FR.map((label, idx) => {
       const prefix = `${targetYear}-${String(idx + 1).padStart(2, '0')}`;
-      let gains = 0;
-      let losses = 0;
+      const gainItems: ChantierCommercial[] = [];
+      const lossItems: ChantierCommercial[] = [];
       let hGain = 0;
       let hLoss = 0;
       allItems.forEach((c) => {
         if (c.dateDebut.startsWith(prefix)) {
-          gains += 1;
+          gainItems.push(c);
           hGain += c.heuresMois;
         }
         const isLost = c.groupId === 'group_mkx4z7nh' || c.groupId === 'group_mkzbvaee';
         if (isLost && c.dateFin.startsWith(prefix)) {
-          losses += 1;
+          lossItems.push(c);
           hLoss += c.heuresMois;
         }
       });
-      return { label, gains, losses, net: gains - losses, hGain, hLoss };
+      return {
+        label,
+        fullLabel: `${label} ${targetYear}`,
+        gains: gainItems.length,
+        losses: lossItems.length,
+        gainItems,
+        lossItems,
+        net: gainItems.length - lossItems.length,
+        hGain,
+        hLoss,
+      };
     });
   }, [allItems, effectiveMode, targetYear, availableYears]);
+
+  const allSeriesGains = useMemo(() => series.flatMap((s) => s.gainItems), [series]);
+  const allSeriesLosses = useMemo(() => series.flatMap((s) => s.lossItems), [series]);
 
   const maxBar = Math.max(4, ...series.map((s) => Math.max(s.gains, s.losses)));
   const totGains = series.reduce((a, s) => a + s.gains, 0);
@@ -127,7 +158,7 @@ export function GainsLossesBarChart({
             Dynamique Gains vs Pertes {effectiveMode === 'monthly' ? `(${targetYear})` : '(Par année)'}
           </h3>
           <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
-            Nouveaux chantiers gagnés face aux arrêts enregistrés
+            Dates « ➕ chantiers » (gains) vs « ➖ chantiers » (arrêts) — cliquez sur une période pour vérifier
           </p>
         </div>
 
@@ -217,11 +248,37 @@ export function GainsLossesBarChart({
             Pertes : <strong style={{ color: '#D66927' }}>-{activePoint ? activePoint.losses : totLosses}</strong>
           </span>
         </div>
-        <span style={{ fontWeight: 700, color: '#3989B7' }}>
-          {activePoint
-            ? `${activePoint.label} • Solde ${activePoint.net >= 0 ? '+' : ''}${activePoint.net} (${activePoint.hGain > 0 ? `+${fmt(activePoint.hGain)}h` : '0h'} / -${fmt(activePoint.hLoss)}h)`
-            : 'Survolez une période pour le détail'}
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <span style={{ fontWeight: 700, color: '#3989B7' }}>
+            {activePoint
+              ? `${activePoint.fullLabel} • Solde ${activePoint.net >= 0 ? '+' : ''}${activePoint.net}`
+              : 'Cliquez sur un mois ou sur Détail pour voir les fiches'}
+          </span>
+          {onInspectPeriod && (
+            <button
+              type="button"
+              onClick={() =>
+                onInspectPeriod({
+                  label: effectiveMode === 'monthly' ? `Toute l’année ${targetYear}` : 'Toutes les années affichées',
+                  gains: allSeriesGains,
+                  losses: allSeriesLosses,
+                })
+              }
+              style={{
+                padding: '3px 9px',
+                borderRadius: '7px',
+                border: '1px solid #B7D8EA',
+                backgroundColor: '#FFFFFF',
+                color: '#1B4565',
+                fontSize: '11px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              Voir tout ({totGains + totLosses}) →
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Graphique SVG responsive */}
@@ -262,7 +319,17 @@ export function GainsLossesBarChart({
                 style={{ cursor: 'pointer' }}
                 onMouseEnter={() => setHoveredIdx(idx)}
                 onMouseLeave={() => setHoveredIdx(null)}
-                onClick={() => setHoveredIdx(hoveredIdx === idx ? null : idx)}
+                onClick={() => {
+                  if (onInspectPeriod) {
+                    onInspectPeriod({
+                      label: s.fullLabel,
+                      gains: s.gainItems,
+                      losses: s.lossItems,
+                    });
+                  } else {
+                    setHoveredIdx(hoveredIdx === idx ? null : idx);
+                  }
+                }}
               >
                 {/* Zone de survol complète */}
                 <rect
@@ -551,29 +618,42 @@ interface SectorBalanceChartProps {
   activeChantiers: ChantierCommercial[];
   selectedAnim: string;
   onSelectAnim: (anim: string) => void;
+  onInspectSector?: (animName: string, items: ChantierCommercial[]) => void;
 }
 
 export function SectorBalanceChart({
   activeChantiers,
   selectedAnim,
   onSelectAnim,
+  onInspectSector,
 }: SectorBalanceChartProps) {
+  const [metric, setMetric] = useState<'count' | 'hours'>('count');
+
   const sectors = useMemo(() => {
-    const map = new Map<string, { name: string; count: number; hours: number; sensibles: number }>();
+    const map = new Map<
+      string,
+      { name: string; count: number; hours: number; hoursFilledCount: number; sensibles: number; items: ChantierCommercial[] }
+    >();
     activeChantiers.forEach((c) => {
       const name = c.animateur.trim() || 'Non assigné';
-      const cur = map.get(name) || { name, count: 0, hours: 0, sensibles: 0 };
+      const cur = map.get(name) || { name, count: 0, hours: 0, hoursFilledCount: 0, sensibles: 0, items: [] };
       cur.count += 1;
-      cur.hours += c.heuresMois;
+      cur.items.push(c);
+      if (c.heuresMois > 0) {
+        cur.hours += c.heuresMois;
+        cur.hoursFilledCount += 1;
+      }
       if (c.sensible) cur.sensibles += 1;
       map.set(name, cur);
     });
     return Array.from(map.values())
       .filter((s) => s.count > 0)
-      .sort((a, b) => b.hours - a.hours);
-  }, [activeChantiers]);
+      .sort((a, b) => (metric === 'hours' ? b.hours - a.hours || b.count - a.count : b.count - a.count));
+  }, [activeChantiers, metric]);
 
-  const maxHours = Math.max(1, ...sectors.map((s) => s.hours));
+  const totalCount = Math.max(1, activeChantiers.length);
+  const totalHoursFilled = sectors.reduce((acc, s) => acc + s.hoursFilledCount, 0);
+  const maxVal = Math.max(1, ...sectors.map((s) => (metric === 'hours' ? s.hours : s.count)));
   const colors = ['#39A9DC', '#3989B7', '#D66927', '#1B4565', '#F7AC37'];
 
   return (
@@ -586,56 +666,147 @@ export function SectorBalanceChart({
         boxShadow: '0 4px 16px rgba(27, 69, 101, 0.04)',
         display: 'flex',
         flexDirection: 'column',
+        justifyContent: 'space-between',
         gap: '12px',
       }}
     >
       <div>
-        <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15.5px', fontWeight: 900, color: '#1B4565' }}>
-          Charge &amp; Volume Horaire par Secteur
-        </h3>
-        <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
-          Heures contractuelles mensuelles et nombre de sites actifs par animatrice
-        </p>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+          <div>
+            <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+              Charge par Secteur
+            </h3>
+            <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
+              Chantiers actifs &amp; heures saisies (Tableau complet chantier)
+            </p>
+          </div>
+          <div
+            style={{
+              display: 'inline-flex',
+              backgroundColor: '#F4F9FC',
+              border: '1px solid #D7EAF5',
+              borderRadius: '8px',
+              padding: '2px',
+              gap: '2px',
+            }}
+          >
+            {(
+              [
+                { id: 'count', label: 'Chantiers' },
+                { id: 'hours', label: 'Heures' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setMetric(opt.id)}
+                style={{
+                  padding: '3px 8px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  fontSize: '10.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  backgroundColor: metric === opt.id ? '#1B4565' : 'transparent',
+                  color: metric === opt.id ? '#FFFFFF' : '#475569',
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          {sectors.map((s, idx) => {
+            const rawVal = metric === 'hours' ? s.hours : s.count;
+            const pct = rawVal > 0 ? Math.max(8, Math.round((rawVal / maxVal) * 100)) : 0;
+            const sharePct = Math.round((s.count / totalCount) * 100);
+            const color = colors[idx % colors.length];
+            const isSelected = selectedAnim === s.name;
+            return (
+              <div
+                key={s.name}
+                onClick={() => onSelectAnim(isSelected ? 'all' : s.name)}
+                style={{
+                  border: isSelected ? `1.5px solid ${color}` : '1px solid #EBF6FC',
+                  borderRadius: '12px',
+                  padding: '10px 12px',
+                  backgroundColor: isSelected ? '#F4F9FC' : '#FFFFFF',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
+                  <span style={{ fontWeight: 800, fontSize: '12.5px', color: '#1B4565' }}>{s.name}</span>
+                  <span style={{ fontSize: '12px', fontWeight: 900, color }}>
+                    {metric === 'hours' ? `${fmt(s.hours)} h/mois` : `${s.count} chantiers (${sharePct}%)`}
+                  </span>
+                </div>
+                <div style={{ height: '7px', borderRadius: '999px', backgroundColor: '#EBF6FC', overflow: 'hidden', marginBottom: '6px' }}>
+                  <div style={{ width: `${pct}%`, height: '100%', borderRadius: '999px', backgroundColor: color, transition: 'width 0.35s ease' }} />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap', fontSize: '11px', color: '#64748B' }}>
+                  <span>
+                    {metric === 'hours' ? (
+                      <>
+                        <strong>{s.count}</strong> actifs • <strong>{s.hoursFilledCount}/{s.count}</strong> heures saisies
+                      </>
+                    ) : (
+                      <>
+                        {s.hoursFilledCount > 0 ? (
+                          <>
+                            <strong>{fmt(s.hours)} h/m</strong> ({s.hoursFilledCount}/{s.count} saisis)
+                          </>
+                        ) : (
+                          <span>Heures non saisies sur Monday</span>
+                        )}
+                      </>
+                    )}
+                  </span>
+                  {onInspectSector && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onInspectSector(s.name, s.items);
+                      }}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: '#3989B7',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        padding: 0,
+                      }}
+                    >
+                      Détail →
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}>
-        {sectors.map((s, idx) => {
-          const pct = Math.max(8, Math.round((s.hours / maxHours) * 100));
-          const color = colors[idx % colors.length];
-          const isSelected = selectedAnim === s.name;
-          return (
-            <button
-              key={s.name}
-              type="button"
-              onClick={() => onSelectAnim(isSelected ? 'all' : s.name)}
-              style={{
-                border: isSelected ? `1.5px solid ${color}` : '1px solid #EBF6FC',
-                borderRadius: '12px',
-                padding: '10px 12px',
-                backgroundColor: isSelected ? '#F4F9FC' : '#FFFFFF',
-                cursor: 'pointer',
-                textAlign: 'left',
-                transition: 'all 0.15s ease',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
-                <span style={{ fontWeight: 800, fontSize: '12.5px', color: '#1B4565' }}>{s.name}</span>
-                <span style={{ fontSize: '12px', fontWeight: 900, color }}>
-                  {fmt(s.hours)} h/mois
-                </span>
-              </div>
-              <div style={{ height: '8px', borderRadius: '999px', backgroundColor: '#EBF6FC', overflow: 'hidden', marginBottom: '6px' }}>
-                <div style={{ width: `${pct}%`, height: '100%', borderRadius: '999px', backgroundColor: color, transition: 'width 0.4s ease' }} />
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px', color: '#64748B' }}>
-                <span><strong>{s.count}</strong> chantiers actifs</span>
-                {s.sensibles > 0 && (
-                  <span style={{ color: '#D66927', fontWeight: 700 }}>{s.sensibles} sensibles</span>
-                )}
-              </div>
-            </button>
-          );
-        })}
+      <div
+        style={{
+          paddingTop: '8px',
+          borderTop: '1px dashed #E2EFF7',
+          fontSize: '11px',
+          color: '#64748B',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+        }}
+      >
+        <span>Colonne « H par mois » renseignée</span>
+        <strong style={{ color: '#1B4565' }}>
+          {totalHoursFilled} / {activeChantiers.length} fiches
+        </strong>
       </div>
     </div>
   );

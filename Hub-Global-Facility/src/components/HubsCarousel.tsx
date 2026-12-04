@@ -28,7 +28,7 @@ export interface HubCardSubItem {
 }
 
 export interface HubCardData {
-  key: HubKey;
+  key: HubKey | 'prospection';
   title: string;
   description: string;
   image: string;

@@ -111,3 +111,51 @@ export async function checkBrevoAccount(): Promise<BrevoAccountStatus> {
 
   return { ok: true, statusCode: response.status, plans };
 }
+
+export interface BrevoTemplateSummary {
+  id: number;
+  name: string;
+  subject: string;
+  isActive: boolean;
+  modifiedAt: string;
+}
+
+/**
+ * Liste les templates transactionnels Brevo (lecture seule, aucun secret exposé).
+ */
+export async function listBrevoTemplates(): Promise<BrevoTemplateSummary[]> {
+  const apiKey = getSecret('BREVO_API_KEY');
+
+  const response = await fetch(`${BREVO_API_BASE}/smtp/templates?limit=50&sort=desc`, {
+    method: 'GET',
+    headers: {
+      accept: 'application/json',
+      'api-key': apiKey,
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`Brevo templates HTTP ${response.status}`);
+  }
+
+  const data = (await response.json()) as {
+    templates?: Array<{
+      id?: number;
+      name?: string;
+      subject?: string;
+      isActive?: boolean;
+      modifiedAt?: string;
+    }>;
+  };
+
+  return (data.templates || [])
+    .filter((t) => typeof t.id === 'number')
+    .map((t) => ({
+      id: Number(t.id),
+      name: String(t.name || `Template #${t.id}`).trim(),
+      subject: String(t.subject || '').trim(),
+      isActive: Boolean(t.isActive),
+      modifiedAt: String(t.modifiedAt || ''),
+    }))
+    .sort((a, b) => Number(b.isActive) - Number(a.isActive) || b.id - a.id);
+}

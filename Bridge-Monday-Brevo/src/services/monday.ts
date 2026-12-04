@@ -17,7 +17,7 @@ interface MondayGraphQLResponse<T> {
   errors?: Array<{ message?: string }>;
 }
 
-async function mondayGraphQL<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+export async function mondayGraphQL<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
   const token = getSecret('MONDAY_API_TOKEN');
 
   const response = await fetch(MONDAY_API_URL, {
@@ -212,7 +212,13 @@ export async function setSendStatus(
     logger.warn('Colonne "Statut Envoi" absente sur le tableau', { boardId, itemId });
     return;
   }
-  await updateItemColumns(boardId, itemId, { [colId]: { label: statusLabel } });
+  const payload: Record<string, unknown> = {
+    [colId]: { label: statusLabel },
+  };
+  if (statusLabel === 'Envoyé' && colMap.ids.dateEnvoi) {
+    payload[colMap.ids.dateEnvoi] = formatMondayDateFromUnix();
+  }
+  await updateItemColumns(boardId, itemId, payload);
 }
 
 export interface BrevoTrackingUpdate {

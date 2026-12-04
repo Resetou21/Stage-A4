@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Search } from 'lucide-react';
+import { Check, ChevronDown, Plus, Search, X } from 'lucide-react';
 
 export interface SelectOption {
   value: string;
@@ -16,6 +16,8 @@ interface CustomSelectProps {
   disabled?: boolean;
   searchable?: boolean;
   allowCreate?: boolean;
+  onCreateOption?: (newLabel: string) => void;
+  onDeleteOption?: (value: string) => void;
   variant?: 'default' | 'pill';
   pillClassName?: string;
   className?: string;
@@ -29,6 +31,8 @@ export default function CustomSelect({
   disabled = false,
   searchable,
   allowCreate = false,
+  onCreateOption,
+  onDeleteOption,
   variant = 'default',
   pillClassName = '',
   className = '',
@@ -155,34 +159,41 @@ export default function CustomSelect({
                   <button
                     type="button"
                     onClick={() => {
-                      onChange(query.trim());
+                      const created = query.trim();
+                      onCreateOption?.(created);
+                      onChange(created);
                       setOpen(false);
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg bg-sky-50 px-2.5 py-1.5 text-left text-xs font-bold text-[#0097D7] hover:bg-sky-100 cursor-pointer"
+                    className="flex w-full items-center gap-1.5 rounded-lg bg-sky-50 px-2.5 py-1.5 text-left text-xs font-bold text-[#0097D7] hover:bg-sky-100 cursor-pointer"
                   >
-                    + Utiliser « {query.trim()} »
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">Ajouter « {query.trim()} »</span>
                   </button>
                 )}
               {filtered.length === 0 ? (
-                <p className="px-2.5 py-2 text-center text-[11px] text-slate-400">Aucun résultat</p>
+                <p className="px-2.5 py-2 text-center text-[11px] text-slate-400">
+                  {allowCreate ? 'Tapez un nom pour l’ajouter' : 'Aucun résultat'}
+                </p>
               ) : (
                 filtered.map((opt) => {
                   const active = opt.value === value;
                   return (
-                    <button
+                    <div
                       key={opt.value}
-                      type="button"
-                      onClick={() => {
-                        onChange(opt.value);
-                        setOpen(false);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                      className={`group flex w-full items-center justify-between gap-1 rounded-lg transition-colors ${
                         active
                           ? 'bg-sky-50 font-bold text-[#0B2D48]'
                           : 'font-medium text-slate-700 hover:bg-slate-100'
                       }`}
                     >
-                      <span className="flex items-center gap-2 truncate">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChange(opt.value);
+                          setOpen(false);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left text-xs cursor-pointer"
+                      >
                         {opt.dotColor && (
                           <span
                             className="h-2.5 w-2.5 shrink-0 rounded-full"
@@ -190,9 +201,25 @@ export default function CustomSelect({
                           />
                         )}
                         <span className="truncate">{opt.label}</span>
-                      </span>
-                      {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#0097D7]" />}
-                    </button>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-1 pr-1.5">
+                        {active && <Check className="h-3.5 w-3.5 text-[#0097D7]" />}
+                        {onDeleteOption && opt.value && (
+                          <button
+                            type="button"
+                            title={`Retirer « ${opt.label} »`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteOption(opt.value);
+                              if (active) onChange('');
+                            }}
+                            className="rounded p-0.5 text-slate-300 opacity-60 hover:bg-red-50 hover:text-red-600 group-hover:opacity-100 cursor-pointer"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   );
                 })
               )}

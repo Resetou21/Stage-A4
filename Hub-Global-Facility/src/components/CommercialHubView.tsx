@@ -17,10 +17,13 @@ import {
   TrendingDown,
   TrendingUp,
   Users,
+  X,
 } from 'lucide-react';
 import {
   BOARD_CHANTIERS_ID,
+  BOARD_RELANCE_ID,
   ChantierCommercial,
+  RelanceDevisItem,
   fetchCommercialDataset,
   getCachedCommercialData,
   isCommercialCacheFresh,
@@ -29,6 +32,7 @@ import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import {
   CaDonutChart,
   GainsLossesBarChart,
+  GainsLossesPeriodDetail,
   SectorBalanceChart,
 } from './CommercialCharts';
 
@@ -71,6 +75,7 @@ const buildBreakdown = (
 export default function CommercialHubView({ monday, initialSection, sectionNonce }: CommercialHubViewProps) {
   const initialCache = getCachedCommercialData();
   const [items, setItems] = useState<ChantierCommercial[]>(() => initialCache?.items || []);
+  const [relances, setRelances] = useState<RelanceDevisItem[]>(() => initialCache?.relances || []);
   const [loading, setLoading] = useState<boolean>(() => !initialCache);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +85,25 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
   const [selectedAnim, setSelectedAnim] = useState<string>('all');
   const [selectedCa, setSelectedCa] = useState<string>('all');
   const [activeTab, setActiveTab] = useState<'actifs' | 'nouveaux' | 'perdus' | 'sensibles'>('actifs');
+  const [activiteSource, setActiviteSource] = useState<'chantiers' | 'relance' | 'relance_signes'>('chantiers');
+  const [provenanceSource, setProvenanceSource] = useState<'devis' | 'signes' | 'contrats' | 'chantiers'>('devis');
+  const [kpiModal, setKpiModal] = useState<'actifs' | 'heures' | 'nouveaux' | 'perdus' | 'hygiene' | null>(null);
+  const [kpiModalSearch, setKpiModalSearch] = useState('');
+
+  // Modales de vérification pour Graphiques (Gains/Pertes, Provenance Devis, Secteur, Activité, Motif)
+  const [gainsPeriodModal, setGainsPeriodModal] = useState<GainsLossesPeriodDetail | null>(null);
+  const [gainsPeriodTab, setGainsPeriodTab] = useState<'gains' | 'losses'>('gains');
+  const [relanceDetailModal, setRelanceDetailModal] = useState<{ title: string; subtitle: string; rows: RelanceDevisItem[] } | null>(null);
+  const [customChantiersModal, setCustomChantiersModal] = useState<{ title: string; subtitle: string; rows: ChantierCommercial[] } | null>(null);
+  const [drillSearch, setDrillSearch] = useState('');
+
+  const openMondayItem = (itemId: string, boardId: number = BOARD_CHANTIERS_ID) => {
+    try {
+      monday.execute('openItemCard', { itemId: Number(itemId) });
+    } catch {
+      window.open(`https://groupefacility.monday.com/boards/${boardId}/pulses/${itemId}`, '_blank', 'noopener,noreferrer');
+    }
+  };
 
   const scrollToCommercialSection = (id: string) => {
     const el = document.getElementById(`commercial-sec-${id}`);
@@ -97,6 +121,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
     const cached = getCachedCommercialData();
     if (!force && cached && isCommercialCacheFresh(cached)) {
       setItems(cached.items);
+      setRelances(cached.relances || []);
       setLastSync(cached.syncTime);
       setLoading(false);
       return;
@@ -105,6 +130,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
     // Stale-while-revalidate : si on a déjà des données, on n'affiche jamais d'écran blanc
     if (cached && cached.items.length > 0) {
       setItems(cached.items);
+      setRelances(cached.relances || []);
       setLastSync(cached.syncTime);
       setLoading(false);
       setRefreshing(true);
@@ -116,6 +142,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
     try {
       const ds = await fetchCommercialDataset(monday, force);
       setItems(ds.items);
+      setRelances(ds.relances || []);
       setLastSync(ds.syncTime);
     } catch (err: any) {
       setError(err?.message || 'Impossible de charger les données du Tableau Complet Chantier.');
@@ -269,6 +296,71 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
     };
   }, [activeChantiers, nouveauxChantiers, perdusChantiers, sensiblesChantiers]);
 
+  // Provenance issue du tableau Relance (Devis — 98 % renseigné !) filtrée par année si sélectionnée
+  const scopedRelances = useMemo(() => {
+    return relances.filter((r) => {
+      if (selectedYear !== 'all' && r.date && !r.date.startsWith(selectedYear)) return false;
+      if (provenanceSource === 'signes') return r.isSigned;
+      if (provenanceSource === 'contrats') return r.type.toUpperCase() === 'CONTRAT';
+      return true;
+    });
+  }, [relances, selectedYear, provenanceSource]);
+
+  const relanceProvenanceBreakdown = useMemo(() => {
+    const map = new Map<string, { label: string; count: number; signed: number; ca: number; rows: RelanceDevisItem[] }>();
+    let missingCount = 0;
+    const missingRows: RelanceDevisItem[] = [];
+
+    scopedRelances.forEach((r) => {
+      const key = r.provenance.trim();
+      if (!key) {
+        missingCount += 1;
+        missingRows.push(r);
+        return;
+      }
+      const cur = map.get(key) || { label: key, count: 0, signed: 0, ca: 0, rows: [] };
+      cur.count += 1;
+      if (r.isSigned) cur.signed += 1;
+      cur.ca += r.caAnnuel;
+      cur.rows.push(r);
+      map.set(key, cur);
+    });
+
+    const rows = Array.from(map.values()).sort((a, b) => b.count - a.count).slice(0, 7);
+    return { rows, missingCount, missingRows, knownTotal: scopedRelances.length - missingCount };
+  }, [scopedRelances]);
+
+  // Top Secteurs d'Activité sur le tableau Relance (filtré par année si sélectionnée + option Signés)
+  const scopedRelancesActivite = useMemo(() => {
+    return relances.filter((r) => {
+      if (selectedYear !== 'all' && r.date && !r.date.startsWith(selectedYear)) return false;
+      if (activiteSource === 'relance_signes') return r.isSigned;
+      return true;
+    });
+  }, [relances, selectedYear, activiteSource]);
+
+  const relanceActiviteBreakdown = useMemo(() => {
+    const map = new Map<string, { label: string; count: number; signed: number; ca: number; rows: RelanceDevisItem[] }>();
+    let missingCount = 0;
+
+    scopedRelancesActivite.forEach((r) => {
+      const key = r.activite.trim();
+      if (!key) {
+        missingCount += 1;
+        return;
+      }
+      const cur = map.get(key) || { label: key, count: 0, signed: 0, ca: 0, rows: [] };
+      cur.count += 1;
+      if (r.isSigned) cur.signed += 1;
+      cur.ca += r.caAnnuel;
+      cur.rows.push(r);
+      map.set(key, cur);
+    });
+
+    const rows = Array.from(map.values()).sort((a, b) => b.count - a.count).slice(0, 7);
+    return { rows, missingCount, knownTotal: scopedRelancesActivite.length - missingCount };
+  }, [scopedRelancesActivite]);
+
   // Répartitions analytiques (avec Non renseigné séparé pour ne pas écraser l'échelle)
   const provenanceData = useMemo(() => buildBreakdown(activeChantiers, (c) => c.provenance, 7), [activeChantiers]);
   const activiteData = useMemo(() => buildBreakdown(activeChantiers, (c) => c.activite, 7), [activeChantiers]);
@@ -306,7 +398,8 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
     subtitle: string,
     data: { rows: Array<{ label: string; count: number; hours: number }>; missingCount: number; knownTotal: number },
     accentColor: string,
-    emptyText: string
+    emptyText: string,
+    onRowClick?: (label: string) => void
   ) => {
     const maxVal = Math.max(1, ...data.rows.map((d) => d.count));
     const denom = Math.max(1, data.knownTotal);
@@ -343,7 +436,18 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                 const pctOfMax = Math.max(8, Math.round((row.count / maxVal) * 100));
                 const share = Math.round((row.count / denom) * 100);
                 return (
-                  <div key={row.label}>
+                  <div
+                    key={row.label}
+                    onClick={onRowClick ? () => onRowClick(row.label) : undefined}
+                    title={onRowClick ? `Cliquer pour voir les ${row.count} fiches « ${row.label} »` : undefined}
+                    style={{
+                      cursor: onRowClick ? 'pointer' : 'default',
+                      padding: '3px 4px',
+                      margin: '-3px -4px',
+                      borderRadius: '8px',
+                      transition: 'background-color 0.12s ease',
+                    }}
+                  >
                     <div
                       style={{
                         display: 'flex',
@@ -698,7 +802,10 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
           >
             <div
               className="kpi-interactive-card"
-              onClick={() => setActiveTab('actifs')}
+              onClick={() => {
+                setKpiModalSearch('');
+                setKpiModal('actifs');
+              }}
               style={{
                 backgroundColor: '#FFFFFF',
                 borderRadius: '16px',
@@ -715,19 +822,25 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#1B4565', lineHeight: 1.1 }}>
                 {kpis.actifs}
               </div>
-              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px' }}>
-                dont <strong style={{ color: '#D66927' }}>{kpis.sensibles} sensibles</strong> à suivre
+              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                <span>dont <strong style={{ color: '#D66927' }}>{kpis.sensibles} sensibles</strong></span>
+                <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#3989B7' }}>Détail →</span>
               </div>
             </div>
 
             <div
               className="kpi-interactive-card"
+              onClick={() => {
+                setKpiModalSearch('');
+                setKpiModal('heures');
+              }}
               style={{
                 backgroundColor: '#FFFFFF',
                 borderRadius: '16px',
                 border: '1.5px solid #D7EAF5',
                 borderLeft: '4px solid #1B4565',
                 padding: '16px 18px',
+                cursor: 'pointer',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
@@ -737,14 +850,18 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#1B4565', lineHeight: 1.1 }}>
                 {formatNumber(kpis.totalHoursActive)} h
               </div>
-              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px' }}>
-                soit <strong>{formatNumber(kpis.totalHoursYear)} h / an</strong> contractuelles
+              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                <span>soit <strong>{formatNumber(kpis.totalHoursYear)} h/an</strong></span>
+                <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#1B4565' }}>Détail →</span>
               </div>
             </div>
 
             <div
               className="kpi-interactive-card"
-              onClick={() => setActiveTab('nouveaux')}
+              onClick={() => {
+                setKpiModalSearch('');
+                setKpiModal('nouveaux');
+              }}
               style={{
                 backgroundColor: '#FFFFFF',
                 borderRadius: '16px',
@@ -761,14 +878,18 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#0E7042', lineHeight: 1.1 }}>
                 +{kpis.nouveaux}
               </div>
-              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px' }}>
-                {kpis.totalHoursNew > 0 ? `+${formatNumber(kpis.totalHoursNew)} h/mois gagnées` : 'Gains enregistrés'}
+              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                <span>{kpis.totalHoursNew > 0 ? `+${formatNumber(kpis.totalHoursNew)} h/mois` : 'Gains enregistrés'}</span>
+                <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#0E7042' }}>Détail →</span>
               </div>
             </div>
 
             <div
               className="kpi-interactive-card"
-              onClick={() => setActiveTab('perdus')}
+              onClick={() => {
+                setKpiModalSearch('');
+                setKpiModal('perdus');
+              }}
               style={{
                 backgroundColor: '#FFFFFF',
                 borderRadius: '16px',
@@ -785,19 +906,25 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#D66927', lineHeight: 1.1 }}>
                 {kpis.perdus}
               </div>
-              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px' }}>
-                Rétention : <strong style={{ color: '#1B4565' }}>{kpis.retentionPct}%</strong>
+              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                <span>Rétention : <strong style={{ color: '#1B4565' }}>{kpis.retentionPct}%</strong></span>
+                <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#D66927' }}>Détail →</span>
               </div>
             </div>
 
             <div
               className="kpi-interactive-card"
+              onClick={() => {
+                setKpiModalSearch('');
+                setKpiModal('hygiene');
+              }}
               style={{
                 backgroundColor: '#FFFFFF',
                 borderRadius: '16px',
                 border: '1.5px solid #D7EAF5',
                 borderLeft: '4px solid #F7AC37',
                 padding: '16px 18px',
+                cursor: 'pointer',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
@@ -807,8 +934,9 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#1B4565', lineHeight: 1.1 }}>
                 {kpis.hygieneCount}
               </div>
-              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px' }}>
-                <strong>{kpis.hygienePct}%</strong> du parc équipé consommables
+              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                <span><strong>{kpis.hygienePct}%</strong> du parc équipé</span>
+                <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#B87414' }}>Détail →</span>
               </div>
             </div>
           </div>
@@ -828,6 +956,11 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               allItems={scopedItems}
               selectedYear={selectedYear}
               availableYears={availableYears}
+              onInspectPeriod={(detail) => {
+                setDrillSearch('');
+                setGainsPeriodTab(detail.gains.length > 0 ? 'gains' : 'losses');
+                setGainsPeriodModal(detail);
+              }}
             />
             <CaDonutChart
               activeChantiers={activeChantiersAllCa}
@@ -836,7 +969,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
             />
           </div>
 
-          {/* Ligne 2 : Charge Secteurs + 3 Analyses détaillées */}
+          {/* Ligne 2 : Charge Secteurs + 3 Analyses détaillées (toutes cliquables) */}
           <div
             style={{
               display: 'grid',
@@ -849,27 +982,396 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               activeChantiers={activeChantiers}
               selectedAnim={selectedAnim}
               onSelectAnim={setSelectedAnim}
+              onInspectSector={(animName, sectorItems) => {
+                setDrillSearch('');
+                const filled = sectorItems.filter((c) => c.heuresMois > 0).length;
+                const totalH = sectorItems.reduce((a, c) => a + c.heuresMois, 0);
+                setCustomChantiersModal({
+                  title: `Secteur ${animName} (${sectorItems.length} chantiers actifs)`,
+                  subtitle: `${formatNumber(totalH)} h/mois cumulées — colonne « H par mois » renseignée sur ${filled} / ${sectorItems.length} fiches.`,
+                  rows: [...sectorItems].sort((a, b) => b.heuresMois - a.heuresMois || a.name.localeCompare(b.name)),
+                });
+              }}
             />
-            {renderAnalyticalCard(
-              'Top Secteurs d’Activité',
-              'Typologie métier du portefeuille actif',
-              activiteData,
-              '#3989B7',
-              'Aucune activité renseignée.'
-            )}
-            {renderAnalyticalCard(
-              'Provenance Commerciale',
-              'Canaux d’acquisition des chantiers renseignés',
-              provenanceData,
-              '#39A9DC',
-              'Aucune provenance renseignée.'
-            )}
+            {/* CARTE TOP SECTEURS D'ACTIVITÉ : SWITCH CHANTIERS EN COURS <-> RELANCE (DEVIS) */}
+            <div
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: '18px',
+                border: '1.5px solid #D7EAF5',
+                padding: '18px 20px',
+                boxShadow: '0 4px 16px rgba(27, 69, 101, 0.04)',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                gap: '12px',
+              }}
+            >
+              <div>
+                <div style={{ marginBottom: '10px' }}>
+                  <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                    Top Secteurs d’Activité
+                  </h3>
+                  <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
+                    {activiteSource === 'chantiers'
+                      ? 'Portefeuille chantiers en cours (cliquez pour le détail)'
+                      : 'Tableau Relance / Devis (cliquez sur un secteur)'}
+                  </p>
+                </div>
+
+                {/* Switch Chantiers <-> Devis <-> Signés sur 1 seule ligne */}
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    flexWrap: 'nowrap',
+                    backgroundColor: '#F4F9FC',
+                    border: '1px solid #D7EAF5',
+                    borderRadius: '9px',
+                    padding: '2px',
+                    gap: '2px',
+                    marginBottom: '12px',
+                    maxWidth: '100%',
+                  }}
+                >
+                  {(
+                    [
+                      { id: 'chantiers', label: 'Chantiers' },
+                      { id: 'relance', label: 'Devis' },
+                      { id: 'relance_signes', label: 'Signés' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiviteSource(tab.id)}
+                      style={{
+                        padding: '3px 9px',
+                        borderRadius: '7px',
+                        border: 'none',
+                        fontSize: '10.5px',
+                        fontWeight: 800,
+                        whiteSpace: 'nowrap',
+                        cursor: 'pointer',
+                        backgroundColor: activiteSource === tab.id ? '#1B4565' : 'transparent',
+                        color: activiteSource === tab.id ? '#FFFFFF' : '#475569',
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {activiteSource === 'chantiers' ? (
+                  activiteData.rows.length === 0 ? (
+                    <div style={{ padding: '18px 0', textAlign: 'center', color: '#94A3B8', fontSize: '12px' }}>
+                      Aucune activité renseignée.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
+                      {activiteData.rows.map((row) => {
+                        const maxV = Math.max(1, ...activiteData.rows.map((d) => d.count));
+                        const pctOfMax = Math.max(8, Math.round((row.count / maxV) * 100));
+                        const share = Math.round((row.count / Math.max(1, activiteData.knownTotal)) * 100);
+                        return (
+                          <div
+                            key={row.label}
+                            onClick={() => {
+                              setDrillSearch('');
+                              const matched = activeChantiers.filter((c) => c.activite.trim() === row.label);
+                              setCustomChantiersModal({
+                                title: `Secteur d’activité (Chantiers) : ${row.label} (${matched.length})`,
+                                subtitle: 'Chantiers actifs issus du « Tableau complet chantier ».',
+                                rows: matched,
+                              });
+                            }}
+                            style={{ cursor: 'pointer' }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '4px', fontSize: '12px' }}>
+                              <span style={{ fontWeight: 700, color: '#1B4565', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {row.label}
+                              </span>
+                              <span style={{ fontWeight: 800, color: '#3989B7', whiteSpace: 'nowrap', fontSize: '11.5px' }}>
+                                {row.count} <span style={{ color: '#94A3B8', fontWeight: 600 }}>({share}%)</span>
+                              </span>
+                            </div>
+                            <div style={{ height: '7px', borderRadius: '999px', backgroundColor: '#EBF6FC', overflow: 'hidden' }}>
+                              <div style={{ width: `${pctOfMax}%`, height: '100%', borderRadius: '999px', backgroundColor: '#3989B7', transition: 'width 0.35s ease' }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : relanceActiviteBreakdown.rows.length === 0 ? (
+                  <div style={{ padding: '18px 0', textAlign: 'center', color: '#94A3B8', fontSize: '12px' }}>
+                    Aucun devis renseigné sur ce filtre.
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
+                    {relanceActiviteBreakdown.rows.map((row) => {
+                      const maxV = Math.max(1, ...relanceActiviteBreakdown.rows.map((d) => d.count));
+                      const pctOfMax = Math.max(8, Math.round((row.count / maxV) * 100));
+                      const share = Math.round((row.count / Math.max(1, relanceActiviteBreakdown.knownTotal)) * 100);
+                      const convPct = row.count > 0 ? Math.round((row.signed / row.count) * 100) : 0;
+                      return (
+                        <div
+                          key={row.label}
+                          onClick={() => {
+                            setDrillSearch('');
+                            setRelanceDetailModal({
+                              title: `Secteur d’activité (Relance) : ${row.label} (${row.count})`,
+                              subtitle: `Tableau Relance (5093424499) — ${row.signed} signé${row.signed > 1 ? 's' : ''} sur ${row.count} (${convPct}% transformation).`,
+                              rows: row.rows,
+                            });
+                          }}
+                          style={{ cursor: 'pointer' }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '4px', fontSize: '12px' }}>
+                            <span style={{ fontWeight: 700, color: '#1B4565', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {row.label}
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', fontSize: '11.5px' }}>
+                              {activiteSource === 'relance' && (
+                                <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#E6F9F1', color: '#0E7042' }}>
+                                  {convPct}% signés
+                                </span>
+                              )}
+                              <strong style={{ color: '#3989B7' }}>{row.count}</strong>
+                              <span style={{ color: '#94A3B8', fontWeight: 600 }}>({share}%)</span>
+                            </span>
+                          </div>
+                          <div style={{ height: '7px', borderRadius: '999px', backgroundColor: '#EBF6FC', overflow: 'hidden' }}>
+                            <div style={{ width: `${pctOfMax}%`, height: '100%', borderRadius: '999px', backgroundColor: '#3989B7', transition: 'width 0.35s ease' }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  paddingTop: '8px',
+                  borderTop: '1px dashed #E2EFF7',
+                  fontSize: '11px',
+                  color: '#94A3B8',
+                  fontWeight: 600,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span>
+                  {activiteSource === 'chantiers'
+                    ? 'Non renseigné (Chantiers)'
+                    : `Renseigné (Relance) : ${relanceActiviteBreakdown.knownTotal} / ${scopedRelancesActivite.length}`}
+                </span>
+                <strong style={{ color: '#64748B' }}>
+                  {activiteSource === 'chantiers'
+                    ? `${activiteData.missingCount} fiches`
+                    : `${relanceActiviteBreakdown.missingCount} vide${relanceActiviteBreakdown.missingCount > 1 ? 's' : ''}`}
+                </strong>
+              </div>
+            </div>
+
+            {/* CARTE PROVENANCE COMMERCIALE UNIFIÉE : RELANCE (DEVIS, 98 % REMPLI) + CHANTIERS */}
+            <div
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: '18px',
+                border: '1.5px solid #D7EAF5',
+                padding: '18px 20px',
+                boxShadow: '0 4px 16px rgba(27, 69, 101, 0.04)',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                gap: '12px',
+              }}
+            >
+              <div>
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
+                  <div>
+                    <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                      Provenance Commerciale
+                    </h3>
+                    <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
+                      {provenanceSource === 'chantiers'
+                        ? 'Tableau complet chantier (cliquez pour le détail)'
+                        : 'Tableau Relance / Devis (98 % renseigné — cliquez sur un canal)'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Mini-sélecteur propre en 1 ligne */}
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    flexWrap: 'wrap',
+                    backgroundColor: '#F4F9FC',
+                    border: '1px solid #D7EAF5',
+                    borderRadius: '9px',
+                    padding: '2px',
+                    gap: '2px',
+                    marginBottom: '12px',
+                  }}
+                >
+                  {(
+                    [
+                      { id: 'devis', label: 'Devis' },
+                      { id: 'signes', label: 'Signés' },
+                      { id: 'contrats', label: 'Contrats' },
+                      { id: 'chantiers', label: 'Chantiers' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setProvenanceSource(tab.id)}
+                      style={{
+                        padding: '3px 8px',
+                        borderRadius: '7px',
+                        border: 'none',
+                        fontSize: '10.5px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        backgroundColor: provenanceSource === tab.id ? '#1B4565' : 'transparent',
+                        color: provenanceSource === tab.id ? '#FFFFFF' : '#475569',
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {provenanceSource === 'chantiers' ? (
+                  provenanceData.rows.length === 0 ? (
+                    <div style={{ padding: '18px 0', textAlign: 'center', color: '#94A3B8', fontSize: '12px' }}>
+                      Aucune provenance renseignée sur les chantiers.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
+                      {provenanceData.rows.map((row) => {
+                        const maxV = Math.max(1, ...provenanceData.rows.map((d) => d.count));
+                        const pctOfMax = Math.max(8, Math.round((row.count / maxV) * 100));
+                        const share = Math.round((row.count / Math.max(1, provenanceData.knownTotal)) * 100);
+                        return (
+                          <div
+                            key={row.label}
+                            onClick={() => {
+                              setDrillSearch('');
+                              const matched = activeChantiers.filter((c) => c.provenance.trim() === row.label);
+                              setCustomChantiersModal({
+                                title: `Provenance Chantiers : ${row.label} (${matched.length})`,
+                                subtitle: 'Chantiers actifs issus du « Tableau complet chantier ».',
+                                rows: matched,
+                              });
+                            }}
+                            style={{ cursor: 'pointer' }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '4px', fontSize: '12px' }}>
+                              <span style={{ fontWeight: 700, color: '#1B4565' }}>{row.label}</span>
+                              <span style={{ fontWeight: 800, color: '#39A9DC', fontSize: '11.5px' }}>
+                                {row.count} <span style={{ color: '#94A3B8', fontWeight: 600 }}>({share}%)</span>
+                              </span>
+                            </div>
+                            <div style={{ height: '7px', borderRadius: '999px', backgroundColor: '#EBF6FC', overflow: 'hidden' }}>
+                              <div style={{ width: `${pctOfMax}%`, height: '100%', borderRadius: '999px', backgroundColor: '#39A9DC' }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : relanceProvenanceBreakdown.rows.length === 0 ? (
+                  <div style={{ padding: '18px 0', textAlign: 'center', color: '#94A3B8', fontSize: '12px' }}>
+                    Aucun devis trouvé pour ce filtre.
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
+                    {relanceProvenanceBreakdown.rows.map((row) => {
+                      const maxV = Math.max(1, ...relanceProvenanceBreakdown.rows.map((d) => d.count));
+                      const pctOfMax = Math.max(8, Math.round((row.count / maxV) * 100));
+                      const share = Math.round((row.count / Math.max(1, relanceProvenanceBreakdown.knownTotal)) * 100);
+                      const convPct = row.count > 0 ? Math.round((row.signed / row.count) * 100) : 0;
+                      return (
+                        <div
+                          key={row.label}
+                          onClick={() => {
+                            setDrillSearch('');
+                            setRelanceDetailModal({
+                              title: `Provenance Devis : ${row.label} (${row.count})`,
+                              subtitle: `Tableau Relance (5093424499) — ${row.signed} signé${row.signed > 1 ? 's' : ''} sur ${row.count} (${convPct}% transformation).`,
+                              rows: row.rows,
+                            });
+                          }}
+                          title="Cliquer pour voir tous les devis de cette provenance"
+                          style={{ cursor: 'pointer' }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '4px', fontSize: '12px' }}>
+                            <span style={{ fontWeight: 700, color: '#1B4565', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {row.label}
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', fontSize: '11.5px' }}>
+                              {provenanceSource !== 'signes' && (
+                                <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#E6F9F1', color: '#0E7042' }}>
+                                  {convPct}% signés
+                                </span>
+                              )}
+                              <strong style={{ color: '#39A9DC' }}>{row.count}</strong>
+                              <span style={{ color: '#94A3B8', fontWeight: 600 }}>({share}%)</span>
+                            </span>
+                          </div>
+                          <div style={{ height: '7px', borderRadius: '999px', backgroundColor: '#EBF6FC', overflow: 'hidden' }}>
+                            <div style={{ width: `${pctOfMax}%`, height: '100%', borderRadius: '999px', backgroundColor: '#39A9DC', transition: 'width 0.35s ease' }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  paddingTop: '8px',
+                  borderTop: '1px dashed #E2EFF7',
+                  fontSize: '11px',
+                  color: '#94A3B8',
+                  fontWeight: 600,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span>
+                  {provenanceSource === 'chantiers'
+                    ? 'Non renseigné (Chantiers)'
+                    : `Renseigné (Relance) : ${relanceProvenanceBreakdown.knownTotal} / ${scopedRelances.length}`}
+                </span>
+                <strong style={{ color: '#64748B' }}>
+                  {provenanceSource === 'chantiers'
+                    ? `${provenanceData.missingCount} fiches`
+                    : `${relanceProvenanceBreakdown.missingCount} vide${relanceProvenanceBreakdown.missingCount > 1 ? 's' : ''}`}
+                </strong>
+              </div>
+            </div>
+
             {renderAnalyticalCard(
               'Motifs d’Arrêt (Chantiers Perdus)',
-              `Causes de résiliation${selectedYear !== 'all' ? ` en ${selectedYear}` : ''}`,
+              `Causes de résiliation${selectedYear !== 'all' ? ` en ${selectedYear}` : ''} (cliquez pour le détail)`,
               raisonArretData,
               '#D66927',
-              'Aucun motif d’arrêt enregistré sur cette période.'
+              'Aucun motif d’arrêt enregistré sur cette période.',
+              (label) => {
+                setDrillSearch('');
+                const matched = perdusChantiers.filter((c) => c.raisonArret.trim() === label);
+                setCustomChantiersModal({
+                  title: `Motif d’arrêt : ${label} (${matched.length})`,
+                  subtitle: 'Chantiers perdus enregistrés sous ce motif sur « Tableau complet chantier ».',
+                  rows: matched,
+                });
+              }
             )}
           </div>
 
@@ -1099,6 +1601,414 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
           </div>
         </>
       )}
+
+      {/* MODALE DÉTAIL DES 5 KPI COMMERCIAUX (VÉRIFICATION DES LIGNES PRISES EN COMPTE) */}
+      {kpiModal && (() => {
+        const q = kpiModalSearch.trim().toLowerCase();
+        const modalConfig = {
+          actifs: {
+            title: `Portefeuille Actif (${activeChantiers.length})`,
+            subtitle: 'Chantiers du groupe « Liste des chantiers en cours » correspondant aux filtres actifs.',
+            rows: activeChantiers,
+          },
+          heures: {
+            title: `Volume Horaire / Mois (${formatNumber(kpis.totalHoursActive)} h)`,
+            subtitle: `${activeChantiers.filter((c) => c.heuresMois > 0).length} chantier(s) avec heures saisies sur ${activeChantiers.length} actifs (${activeChantiers.filter((c) => c.heuresMois <= 0).length} sans heures renseignées sur Monday).`,
+            rows: [...activeChantiers].filter((c) => c.heuresMois > 0).sort((a, b) => b.heuresMois - a.heuresMois),
+          },
+          nouveaux: {
+            title: `Nouveaux Chantiers (+${nouveauxChantiers.length})`,
+            subtitle: 'Chantiers gagnés sur la période et les filtres sélectionnés.',
+            rows: nouveauxChantiers,
+          },
+          perdus: {
+            title: `Chantiers Perdus (${perdusChantiers.length})`,
+            subtitle: 'Chantiers arrêtés avec date de fin et motif d’arrêt.',
+            rows: perdusChantiers,
+          },
+          hygiene: {
+            title: `Contrats Hygiène (${kpis.hygieneCount})`,
+            subtitle: 'Chantiers actifs ayant au moins 1 quantité produit consommable 🧻 > 0 (100 % aligné avec Inventaires Consommables).',
+            rows: activeChantiers.filter((c) => c.hasHygiene),
+          },
+        }[kpiModal];
+
+        const filteredModalRows = q
+          ? modalConfig.rows.filter((c) =>
+              `${c.name} ${c.animateur} ${c.ville} ${c.activite} ${(c.hygieneProducts || []).join(' ')}`
+                .toLowerCase()
+                .includes(q)
+            )
+          : modalConfig.rows;
+
+        return (
+          <div
+            onClick={() => setKpiModal(null)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(15, 23, 42, 0.5)',
+              backdropFilter: 'blur(3px)',
+              zIndex: 340,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '16px',
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                maxWidth: '760px',
+                maxHeight: '84vh',
+                backgroundColor: '#FFFFFF',
+                borderRadius: '18px',
+                boxShadow: '0 24px 60px rgba(15, 23, 42, 0.3)',
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+              }}
+            >
+              <div style={{ padding: '16px 20px', backgroundColor: '#1B4565', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                <div>
+                  <div style={{ fontSize: '15.5px', fontWeight: 900 }}>{modalConfig.title}</div>
+                  <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.82)', marginTop: '2px' }}>{modalConfig.subtitle}</div>
+                </div>
+                <button type="button" onClick={() => setKpiModal(null)} style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}>
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div style={{ padding: '12px 18px', borderBottom: '1px solid #E2EEF6', backgroundColor: '#F8FBFE', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                <div style={{ position: 'relative', flex: '1 1 220px' }}>
+                  <Search size={13} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <input
+                    type="text"
+                    value={kpiModalSearch}
+                    onChange={(e) => setKpiModalSearch(e.target.value)}
+                    placeholder="Filtrer par chantier, animatrice, ville, produit…"
+                    style={{ width: '100%', height: '34px', paddingLeft: '30px', paddingRight: '10px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '12px', boxSizing: 'border-box' }}
+                  />
+                </div>
+                <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7' }}>
+                  {filteredModalRows.length} fiche{filteredModalRows.length > 1 ? 's' : ''}
+                </span>
+              </div>
+
+              <div style={{ flex: 1, overflowY: 'auto', padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {filteredModalRows.length === 0 ? (
+                  <div style={{ padding: '32px', textAlign: 'center', color: '#64748B', fontSize: '13px' }}>
+                    Aucune fiche trouvée.
+                  </div>
+                ) : (
+                  filteredModalRows.map((c) => (
+                    <div
+                      key={c.id}
+                      style={{
+                        padding: '11px 14px',
+                        borderRadius: '11px',
+                        border: '1px solid #E2EEF6',
+                        backgroundColor: '#FFFFFF',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '10px',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ minWidth: '200px', flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{c.name}</span>
+                          {c.sensible && (
+                            <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#FFF4EB', color: '#D66927' }}>
+                              Sensible
+                            </span>
+                          )}
+                          {c.heuresMois > 0 && (
+                            <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '1px 7px', borderRadius: '999px', backgroundColor: '#EBF6FC', color: '#1B4565' }}>
+                              {formatNumber(c.heuresMois)} h/mois
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '3px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <span>{c.animateur || 'Non assigné'}</span>
+                          {c.ville && <span>• {c.ville}</span>}
+                          {c.caAnnuel && <span>• {c.caAnnuel}</span>}
+                          {kpiModal === 'nouveaux' && c.dateDebut && <span>• Début : {c.dateDebut}</span>}
+                          {kpiModal === 'perdus' && c.dateFin && <span>• Fin : {c.dateFin}</span>}
+                          {kpiModal === 'perdus' && c.raisonArret && <span style={{ color: '#D66927', fontWeight: 700 }}>• {c.raisonArret}</span>}
+                        </div>
+                        {kpiModal === 'hygiene' && c.hygieneProducts && c.hygieneProducts.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
+                            {c.hygieneProducts.map((p) => (
+                              <span key={p} style={{ fontSize: '10.5px', fontWeight: 700, padding: '2px 7px', borderRadius: '6px', backgroundColor: '#FEF6E7', color: '#B87414' }}>
+                                🧻 {p}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openMondayItem(c.id)}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '5px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', color: '#1B4565', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer', flexShrink: 0 }}
+                      >
+                        <span>Fiche</span>
+                        <ExternalLink size={11} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODALE DÉTAIL GAINS VS PERTES (PAR MOIS OU ANNÉE) */}
+      {gainsPeriodModal && (() => {
+        const list = gainsPeriodTab === 'gains' ? gainsPeriodModal.gains : gainsPeriodModal.losses;
+        const q = drillSearch.trim().toLowerCase();
+        const filtered = q
+          ? list.filter((c) => `${c.name} ${c.animateur} ${c.ville} ${c.raisonArret}`.toLowerCase().includes(q))
+          : list;
+        return (
+          <div
+            onClick={() => setGainsPeriodModal(null)}
+            style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.5)', backdropFilter: 'blur(3px)', zIndex: 340, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: '100%', maxWidth: '760px', maxHeight: '84vh', backgroundColor: '#FFFFFF', borderRadius: '18px', boxShadow: '0 24px 60px rgba(15, 23, 42, 0.3)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+            >
+              <div style={{ padding: '16px 20px', backgroundColor: '#1B4565', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                <div>
+                  <div style={{ fontSize: '15.5px', fontWeight: 900 }}>
+                    Gains vs Pertes — {gainsPeriodModal.label}
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.82)', marginTop: '2px' }}>
+                    Gains = date « ➕ chantiers » • Pertes = groupes Perdus avec date « ➖ chantiers » (Tableau complet chantier)
+                  </div>
+                </div>
+                <button type="button" onClick={() => setGainsPeriodModal(null)} style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}>
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div style={{ padding: '12px 18px', borderBottom: '1px solid #E2EEF6', backgroundColor: '#F8FBFE', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'inline-flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setGainsPeriodTab('gains')}
+                    style={{ padding: '6px 12px', borderRadius: '9px', border: 'none', backgroundColor: gainsPeriodTab === 'gains' ? '#0E7042' : '#E6F9F1', color: gainsPeriodTab === 'gains' ? '#FFFFFF' : '#0E7042', fontSize: '12px', fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    Gains (+{gainsPeriodModal.gains.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGainsPeriodTab('losses')}
+                    style={{ padding: '6px 12px', borderRadius: '9px', border: 'none', backgroundColor: gainsPeriodTab === 'losses' ? '#D66927' : '#FFF4EB', color: gainsPeriodTab === 'losses' ? '#FFFFFF' : '#D66927', fontSize: '12px', fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    Pertes (-{gainsPeriodModal.losses.length})
+                  </button>
+                </div>
+                <div style={{ position: 'relative', flex: '1 1 200px', maxWidth: '280px' }}>
+                  <Search size={13} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <input
+                    type="text"
+                    value={drillSearch}
+                    onChange={(e) => setDrillSearch(e.target.value)}
+                    placeholder="Filtrer..."
+                    style={{ width: '100%', height: '34px', paddingLeft: '30px', paddingRight: '10px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '12px', boxSizing: 'border-box' }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ flex: 1, overflowY: 'auto', padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {filtered.length === 0 ? (
+                  <div style={{ padding: '32px', textAlign: 'center', color: '#64748B', fontSize: '13px' }}>Aucune fiche sur cette période.</div>
+                ) : (
+                  filtered.map((c) => (
+                    <div key={`${gainsPeriodTab}-${c.id}`} style={{ padding: '10px 14px', borderRadius: '11px', border: '1px solid #E2EEF6', backgroundColor: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                      <div style={{ minWidth: '200px', flex: 1 }}>
+                        <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{c.name}</div>
+                        <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <span>{c.animateur || 'Non assigné'}</span>
+                          <span>• Groupe : {c.groupTitle}</span>
+                          {gainsPeriodTab === 'gains' && c.dateDebut && <span style={{ color: '#0E7042', fontWeight: 700 }}>• ➕ {c.dateDebut}</span>}
+                          {gainsPeriodTab === 'losses' && c.dateFin && <span style={{ color: '#D66927', fontWeight: 700 }}>• ➖ {c.dateFin}</span>}
+                          {gainsPeriodTab === 'losses' && c.raisonArret && <span>• {c.raisonArret}</span>}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openMondayItem(c.id, BOARD_CHANTIERS_ID)}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '5px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', color: '#1B4565', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        <span>Fiche</span>
+                        <ExternalLink size={11} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODALE DÉTAIL DEVIS / PROVENANCE (TABLEAU RELANCE 5093424499) */}
+      {relanceDetailModal && (() => {
+        const q = drillSearch.trim().toLowerCase();
+        const filtered = q
+          ? relanceDetailModal.rows.filter((r) => `${r.name} ${r.vrp} ${r.type} ${r.etat} ${r.ville}`.toLowerCase().includes(q))
+          : relanceDetailModal.rows;
+        return (
+          <div
+            onClick={() => setRelanceDetailModal(null)}
+            style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.5)', backdropFilter: 'blur(3px)', zIndex: 340, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: '100%', maxWidth: '760px', maxHeight: '84vh', backgroundColor: '#FFFFFF', borderRadius: '18px', boxShadow: '0 24px 60px rgba(15, 23, 42, 0.3)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+            >
+              <div style={{ padding: '16px 20px', backgroundColor: '#1B4565', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                <div>
+                  <div style={{ fontSize: '15.5px', fontWeight: 900 }}>{relanceDetailModal.title}</div>
+                  <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.82)', marginTop: '2px' }}>{relanceDetailModal.subtitle}</div>
+                </div>
+                <button type="button" onClick={() => setRelanceDetailModal(null)} style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}>
+                  <X size={18} />
+                </button>
+              </div>
+              <div style={{ padding: '12px 18px', borderBottom: '1px solid #E2EEF6', backgroundColor: '#F8FBFE', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                <div style={{ position: 'relative', flex: '1 1 220px' }}>
+                  <Search size={13} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <input
+                    type="text"
+                    value={drillSearch}
+                    onChange={(e) => setDrillSearch(e.target.value)}
+                    placeholder="Filtrer par client, VRP, état, type…"
+                    style={{ width: '100%', height: '34px', paddingLeft: '30px', paddingRight: '10px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '12px', boxSizing: 'border-box' }}
+                  />
+                </div>
+                <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7' }}>{filtered.length} devis</span>
+              </div>
+              <div style={{ flex: 1, overflowY: 'auto', padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {filtered.map((r) => (
+                  <div key={r.id} style={{ padding: '10px 14px', borderRadius: '11px', border: '1px solid #E2EEF6', backgroundColor: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: '200px', flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{r.name}</span>
+                        {r.type && (
+                          <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '6px', backgroundColor: '#EBF6FC', color: '#1B4565' }}>
+                            {r.type}
+                          </span>
+                        )}
+                        {r.etat && (
+                          <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px', backgroundColor: r.isSigned ? '#E6F9F1' : '#FFF4EB', color: r.isSigned ? '#0E7042' : '#D66927' }}>
+                            {r.etat}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '3px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        {r.vrp && <span>VRP : {r.vrp}</span>}
+                        {r.date && <span>• {r.date}</span>}
+                        {r.caAnnuel > 0 && <span style={{ fontWeight: 700, color: '#1B4565' }}>• {formatNumber(r.caAnnuel)} €</span>}
+                        {r.ville && <span>• {r.ville}</span>}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openMondayItem(r.id, BOARD_RELANCE_ID)}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '5px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', color: '#1B4565', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      <span>Devis</span>
+                      <ExternalLink size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODALE DÉTAIL SECTEUR / ACTIVITÉ / MOTIF D'ARRÊT */}
+      {customChantiersModal && (() => {
+        const q = drillSearch.trim().toLowerCase();
+        const filtered = q
+          ? customChantiersModal.rows.filter((c) => `${c.name} ${c.animateur} ${c.ville} ${c.activite}`.toLowerCase().includes(q))
+          : customChantiersModal.rows;
+        return (
+          <div
+            onClick={() => setCustomChantiersModal(null)}
+            style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.5)', backdropFilter: 'blur(3px)', zIndex: 340, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: '100%', maxWidth: '760px', maxHeight: '84vh', backgroundColor: '#FFFFFF', borderRadius: '18px', boxShadow: '0 24px 60px rgba(15, 23, 42, 0.3)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+            >
+              <div style={{ padding: '16px 20px', backgroundColor: '#1B4565', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                <div>
+                  <div style={{ fontSize: '15.5px', fontWeight: 900 }}>{customChantiersModal.title}</div>
+                  <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.82)', marginTop: '2px' }}>{customChantiersModal.subtitle}</div>
+                </div>
+                <button type="button" onClick={() => setCustomChantiersModal(null)} style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}>
+                  <X size={18} />
+                </button>
+              </div>
+              <div style={{ padding: '12px 18px', borderBottom: '1px solid #E2EEF6', backgroundColor: '#F8FBFE', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                <div style={{ position: 'relative', flex: '1 1 220px' }}>
+                  <Search size={13} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <input
+                    type="text"
+                    value={drillSearch}
+                    onChange={(e) => setDrillSearch(e.target.value)}
+                    placeholder="Filtrer par chantier, ville, animatrice…"
+                    style={{ width: '100%', height: '34px', paddingLeft: '30px', paddingRight: '10px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '12px', boxSizing: 'border-box' }}
+                  />
+                </div>
+                <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7' }}>{filtered.length} fiche(s)</span>
+              </div>
+              <div style={{ flex: 1, overflowY: 'auto', padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {filtered.map((c) => (
+                  <div key={c.id} style={{ padding: '10px 14px', borderRadius: '11px', border: '1px solid #E2EEF6', backgroundColor: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: '200px', flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{c.name}</span>
+                        {c.heuresMois > 0 ? (
+                          <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '1px 7px', borderRadius: '999px', backgroundColor: '#EBF6FC', color: '#1B4565' }}>
+                            {formatNumber(c.heuresMois)} h/mois
+                          </span>
+                        ) : (
+                          <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 7px', borderRadius: '999px', backgroundColor: '#F1F5F9', color: '#94A3B8' }}>
+                            Heures non saisies
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '3px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <span>{c.animateur || 'Non assigné'}</span>
+                        {c.ville && <span>• {c.ville}</span>}
+                        {c.caAnnuel && <span>• {c.caAnnuel}</span>}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openMondayItem(c.id, BOARD_CHANTIERS_ID)}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '5px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', color: '#1B4565', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      <span>Fiche</span>
+                      <ExternalLink size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -64,11 +64,11 @@ function isWithin30DaysOrPast(iso: string | null): boolean {
   return diffDays <= 30;
 }
 
-export function buildTrousseQrTargetUrl(numero: string, itemId?: string): string {
-  if (itemId) {
-    return `https://groupefacility.monday.com/boards/${BOARD_TROUSSES_ID}/pulses/${itemId}?trousse=${encodeURIComponent(numero)}`;
-  }
-  return `https://groupefacility.monday.com/boards/${BOARD_TROUSSES_ID}?trousse=${encodeURIComponent(numero)}`;
+export const TROUSSE_PUBLIC_BASE_URL =
+  'https://d9981-service-29717078-ec134457.eu.monday.app/trousse';
+
+export function buildTrousseQrTargetUrl(numero: string, _itemId?: string): string {
+  return `${TROUSSE_PUBLIC_BASE_URL}?n=${encodeURIComponent(numero.trim().toUpperCase())}`;
 }
 
 export async function fetchTrousses(forceRefresh = false): Promise<TrousseItem[]> {
@@ -116,8 +116,7 @@ export async function fetchTrousses(forceRefresh = false): Promise<TrousseItem[]
     const statut = (cv[TROUSSES_COLS.statut]?.label || cv[TROUSSES_COLS.statut]?.text || '').trim();
     const complete = (cv[TROUSSES_COLS.complete]?.label || cv[TROUSSES_COLS.complete]?.text || '').trim();
     const prochainControle = (cv[TROUSSES_COLS.prochainControle]?.text || '').trim() || null;
-    const qrUrl =
-      (cv[TROUSSES_COLS.qrCode]?.url || '').trim() || buildTrousseQrTargetUrl(numero, String(it.id));
+    const qrUrl = buildTrousseQrTargetUrl(numero, String(it.id));
 
     return {
       id: String(it.id),
@@ -227,6 +226,38 @@ async function updateTrousseCols(itemId: string, cols: Record<string, any>) {
   clearBoardCache(BOARD_TROUSSES_ID);
 }
 
+const FIONA_USER_ID = 96732481;
+
+async function createTrousseSubitem(params: {
+  parentItemId: string;
+  name: string;
+  date: string;
+  statusLabel: 'En cours' | 'Fait' | 'Bloqué';
+  assignFiona: boolean;
+}) {
+  const cols: Record<string, any> = {
+    status: { label: params.statusLabel },
+    date0: { date: params.date },
+    ...(params.assignFiona ? { person: { personsAndTeams: [{ id: FIONA_USER_ID, kind: 'person' }] } } : {}),
+  };
+  const mut = `
+    mutation ($parentId: ID!, $name: String!, $cv: JSON!) {
+      create_subitem(parent_item_id: $parentId, item_name: $name, column_values: $cv) { id }
+    }
+  `;
+  try {
+    await callMondayApi(mut, {
+      variables: {
+        parentId: params.parentItemId,
+        name: params.name.length > 140 ? params.name.slice(0, 139) + '…' : params.name,
+        cv: JSON.stringify(cols),
+      },
+    });
+  } catch {
+    // Non bloquant
+  }
+}
+
 export async function attribuerTrousse(item: TrousseItem, affecte: string, date: string, commentaire: string) {
   await updateTrousseCols(item.id, {
     [TROUSSES_COLS.statut]: { label: 'Attribuée' },
@@ -235,13 +266,22 @@ export async function attribuerTrousse(item: TrousseItem, affecte: string, date:
     [TROUSSES_COLS.prochainControle]: { date: addOneYear(date) },
     ...(commentaire ? { [TROUSSES_COLS.commentaire]: { text: commentaire } } : {}),
   });
-  await logTrousseAction({
-    numero: item.numero,
-    typeAction: 'Attribution',
-    affecte,
-    date,
-    commentaire,
-  });
+  await Promise.all([
+    createTrousseSubitem({
+      parentItemId: item.id,
+      name: `Attribution — ${affecte}${commentaire ? ` (${commentaire})` : ''}`,
+      date,
+      statusLabel: 'Fait',
+      assignFiona: false,
+    }),
+    logTrousseAction({
+      numero: item.numero,
+      typeAction: 'Attribution',
+      affecte,
+      date,
+      commentaire,
+    }),
+  ]);
 }
 
 export async function declarerUtilisationTrousse(item: TrousseItem, date: string, consommables: string) {
@@ -251,13 +291,22 @@ export async function declarerUtilisationTrousse(item: TrousseItem, date: string
     [TROUSSES_COLS.statut]: { label: 'À réapprovisionner' },
     [TROUSSES_COLS.commentaire]: { text: `Consommables utilisés (${date}) : ${consommables}` },
   });
-  await logTrousseAction({
-    numero: item.numero,
-    typeAction: "Déclaration d'utilisation",
-    affecte: item.affecte,
-    date,
-    commentaire: consommables,
-  });
+  await Promise.all([
+    createTrousseSubitem({
+      parentItemId: item.id,
+      name: `Utilisation — ${consommables}`,
+      date,
+      statusLabel: 'En cours',
+      assignFiona: true,
+    }),
+    logTrousseAction({
+      numero: item.numero,
+      typeAction: "Déclaration d'utilisation",
+      affecte: item.affecte,
+      date,
+      commentaire: consommables,
+    }),
+  ]);
 }
 
 export async function controlerTrousse(
@@ -274,14 +323,36 @@ export async function controlerTrousse(
     [TROUSSES_COLS.statut]: { label: allOk ? (item.affecte ? 'Attribuée' : 'Stock') : 'À réapprovisionner' },
     ...(commentaire ? { [TROUSSES_COLS.commentaire]: { text: commentaire } } : {}),
   });
-  await logTrousseAction({
-    numero: item.numero,
-    typeAction: 'Contrôle annuel',
-    affecte: item.affecte,
-    date,
-    checklist,
-    commentaire,
-  });
+  await Promise.all([
+    createTrousseSubitem({
+      parentItemId: item.id,
+      name: allOk
+        ? `Contrôle annuel conforme${commentaire ? ` — ${commentaire}` : ''}`
+        : `Contrôle non conforme${commentaire ? ` — ${commentaire}` : ''}`,
+      date,
+      statusLabel: allOk ? 'Fait' : 'En cours',
+      assignFiona: !allOk,
+    }),
+    logTrousseAction({
+      numero: item.numero,
+      typeAction: 'Contrôle annuel',
+      affecte: item.affecte,
+      date,
+      checklist,
+      commentaire,
+    }),
+  ]);
+}
+
+export async function archiveTrousse(itemId: string): Promise<void> {
+  const m = `
+    mutation ArchiveTrousse($itemId: ID!) {
+      archive_item(item_id: $itemId) { id }
+    }
+  `;
+  const res: any = await callMondayApi(m, { variables: { itemId } });
+  if (res?.errors?.length) throw new Error(res.errors[0]?.message || "Erreur d'archivage.");
+  clearBoardCache(BOARD_TROUSSES_ID);
 }
 
 export async function restituerTrousse(
@@ -296,12 +367,21 @@ export async function restituerTrousse(
     ...(etat === 'Restituée' ? { [TROUSSES_COLS.affecte]: '' } : {}),
     ...(commentaire ? { [TROUSSES_COLS.commentaire]: { text: commentaire } } : {}),
   });
-  await logTrousseAction({
-    numero: item.numero,
-    typeAction: 'Restitution',
-    affecte: item.affecte,
-    date,
-    etatRestitution: etat,
-    commentaire,
-  });
+  await Promise.all([
+    createTrousseSubitem({
+      parentItemId: item.id,
+      name: `Restitution (${etat})${item.affecte ? ` — ${item.affecte}` : ''}${commentaire ? ` : ${commentaire}` : ''}`,
+      date,
+      statusLabel: etat === 'Restituée' ? 'Fait' : 'Bloqué',
+      assignFiona: etat !== 'Restituée',
+    }),
+    logTrousseAction({
+      numero: item.numero,
+      typeAction: 'Restitution',
+      affecte: item.affecte,
+      date,
+      etatRestitution: etat,
+      commentaire,
+    }),
+  ]);
 }

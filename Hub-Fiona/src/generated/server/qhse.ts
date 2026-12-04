@@ -463,18 +463,47 @@ export async function updatePaQseSubitem(
   clearBoardCache(BOARD_PA_QSE_ID);
 }
 
-export const BOARD_SALARIES_ID = '5108574616'; // 👥 Liste des Salariés
+export const BOARD_ANNIVERSAIRES_ID = '5108873404'; // 🎂 Anniversaires Salariés (121 salariés propres)
+export const BOARD_SALARIES_ID = '5108574616'; // 👥 Liste des Salariés (fallback)
 export const BOARD_CHANTIERS_REF_ID = '1976599627'; // Tableau complet chantier
 
 export interface QhseFormOptions {
   salaries: string[];
   chantiers: Array<{ id: string; name: string }>;
+  emploiLabels: string[];
+  siegeLabels: string[];
+  facteurLabels: string[];
+  categorieLabels: string[];
+  domaineLabels: string[];
+  origineLabels: string[];
+  piloteLabels: string[];
+}
+
+function parseDropdownLabelsFromSettings(settingsStr?: string): string[] {
+  if (!settingsStr) return [];
+  try {
+    const parsed = JSON.parse(settingsStr);
+    const deactivated = new Set<number>(Array.isArray(parsed?.deactivated_labels) ? parsed.deactivated_labels : []);
+    if (Array.isArray(parsed?.labels)) {
+      return parsed.labels
+        .filter((l: any) => l && typeof l.name === 'string' && l.name.trim() && !deactivated.has(l.id))
+        .map((l: any) => l.name.trim());
+    }
+    if (parsed?.labels && typeof parsed.labels === 'object') {
+      return Object.entries(parsed.labels)
+        .filter(([k, v]) => typeof v === 'string' && v.trim() && !deactivated.has(Number(k)))
+        .map(([, v]) => String(v).trim());
+    }
+  } catch {
+    // ignore
+  }
+  return [];
 }
 
 export async function fetchQhseFormOptions(): Promise<QhseFormOptions> {
   const q = `
     query GetQhseFormOptions {
-      sal: boards(ids: [${BOARD_SALARIES_ID}]) {
+      anniv: boards(ids: [${BOARD_ANNIVERSAIRES_ID}]) {
         items_page(limit: 400) {
           items { id name }
         }
@@ -484,15 +513,32 @@ export async function fetchQhseFormOptions(): Promise<QhseFormOptions> {
           items { id name group { id } }
         }
       }
+      atCols: boards(ids: [${BOARD_AT_ID}]) {
+        columns(ids: ["dropdown_mkz5f34a", "dropdown_mkz5jx2e", "dropdown_mkyn7cpv", "dropdown_mkzb68z7"]) {
+          id
+          settings_str
+        }
+      }
+      paCols: boards(ids: [${BOARD_PA_QSE_ID}]) {
+        columns(ids: ["dropdown_mkzs37vj", "dropdown_mkyn5t4h", "color_mkzt8mng"]) {
+          id
+          settings_str
+        }
+      }
     }
   `;
   const res: any = await callMondayApi(q);
   const payload = res?.data ?? res;
-  const rawSal: any[] = payload?.sal?.[0]?.items_page?.items || [];
+  const rawAnniv: any[] = payload?.anniv?.[0]?.items_page?.items || [];
   const rawCh: any[] = payload?.ch?.[0]?.items_page?.items || [];
+  const atCols: Array<{ id: string; settings_str?: string }> = payload?.atCols?.[0]?.columns || [];
+  const paCols: Array<{ id: string; settings_str?: string }> = payload?.paCols?.[0]?.columns || [];
+
+  const getLabels = (list: Array<{ id: string; settings_str?: string }>, colId: string) =>
+    parseDropdownLabelsFromSettings(list.find((c) => c.id === colId)?.settings_str);
 
   const salaries = Array.from(
-    new Set(rawSal.map((s) => (s.name || '').trim()).filter(Boolean))
+    new Set(rawAnniv.map((s) => (s.name || '').trim()).filter(Boolean))
   ).sort((a, b) => a.localeCompare(b, 'fr'));
 
   const chantiers = rawCh
@@ -500,7 +546,17 @@ export async function fetchQhseFormOptions(): Promise<QhseFormOptions> {
     .map((c) => ({ id: String(c.id), name: (c.name || '').trim() }))
     .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
 
-  return { salaries, chantiers };
+  return {
+    salaries,
+    chantiers,
+    emploiLabels: getLabels(atCols, 'dropdown_mkz5f34a'),
+    siegeLabels: getLabels(atCols, 'dropdown_mkz5jx2e'),
+    facteurLabels: getLabels(atCols, 'dropdown_mkyn7cpv'),
+    categorieLabels: getLabels(atCols, 'dropdown_mkzb68z7'),
+    domaineLabels: getLabels(paCols, 'dropdown_mkzs37vj'),
+    origineLabels: getLabels(paCols, 'dropdown_mkyn5t4h'),
+    piloteLabels: getLabels(paCols, 'color_mkzt8mng'),
+  };
 }
 
 export async function createAccidentItem(params: {

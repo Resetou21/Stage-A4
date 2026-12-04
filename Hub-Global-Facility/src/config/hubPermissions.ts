@@ -27,6 +27,7 @@ export type ViewId =
   | 'direction_vincent'
   | 'finance_direction'
   | 'commercial_contrats'
+  | 'prospection_brevo'
   | 'salaries_rh'
   | 'qhse_fiona';
 
@@ -194,6 +195,7 @@ export const VIEW_TO_HUB_KEY: Record<ViewId, HubKey | null> = {
   direction_vincent: 'direction',
   finance_direction: 'finance',
   commercial_contrats: 'commercial',
+  prospection_brevo: 'commercial',
   salaries_rh: 'salaries',
   qhse_fiona: 'qhse',
 };

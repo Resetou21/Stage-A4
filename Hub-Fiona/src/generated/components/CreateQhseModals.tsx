@@ -9,7 +9,7 @@ import {
   type QhseFormOptions,
 } from '@generated/server/qhse';
 
-const EMPLOI_OPTIONS = [
+const FALLBACK_EMPLOI = [
   'Agent de service',
   'Assistante animatrice de secteur',
   'Animatrice de secteur',
@@ -27,20 +27,21 @@ const TYPE_AT_OPTIONS = [
   { value: 'ATJ', label: 'ATJ (trajet)', dotColor: '#f97316' },
 ];
 
-const SIEGE_OPTIONS = [
-  'Membres supérieurs',
+const FALLBACK_SIEGE = [
   'Membres inférieur',
+  'Membres supérieurs',
+  'Tronc',
   'Mains',
   'Pieds',
-  'Tronc',
   'Tête',
   'Yeux',
   'Sièges internes',
   'Localisation multiples',
   'Aucun',
+  'oeil',
 ];
 
-const FACTEUR_OPTIONS = [
+const FALLBACK_FACTEUR = [
   'Humain',
   'Organisationnel',
   'Technique',
@@ -50,26 +51,107 @@ const FACTEUR_OPTIONS = [
   'REFUS',
 ];
 
-const CATEGORIE_OPTIONS = [
+const FALLBACK_CATEGORIE = [
   'Maladresse',
-  'Inattention',
   'Négligence',
+  'Inattention',
   'Imprudence',
+  'Autre',
+  'RPS',
+  'Manquement à une obligation',
   'Mauvaise manipulation',
   'Précipitation',
-  'Manutention',
-  'Posture contraignante',
-  'Gestes répétitifs',
   'Non port des EPI',
+  "Mauvais choix d'EPI",
+  'EPI endommagé',
+  'Manque de formation',
+  'Co-activité',
+  'Manque de communication',
+  'Aléas',
+  'Mode dégradé',
+  'Equipement non adapté',
+  "Manque d'équipement",
+  'Equipement dégradé',
+  'EPI à disposition non adaptés',
+  'Stockage',
+  'Problème véhicule',
+  'Produits chimiques',
+  'Posture contraignante',
+  'Manutention',
+  'Gestes répétitifs',
+  'Poste non rangé',
+  'Ambiances physiques',
   'Zone de travail endommagée',
   'Circulation escalier',
   'Circulation endommagées',
-  'Produits chimiques',
-  'Equipement non adapté',
-  'Problème véhicule',
   'ATJ',
-  'Autre',
+  'REFUS',
+  'MP',
 ];
+
+const FALLBACK_DOMAINE = ['Sécurité', 'Qualité', 'Environnement'];
+const FALLBACK_ORIGINE = ['Remontée terrain', 'visite animatrice', 'Suivi AT', 'Audit', 'Demande client', 'CSSCT', 'Demande GIST'];
+const FALLBACK_PILOTE = ['Fiona', 'Natacha', 'Ketty', 'Emilie', 'Animatrices', 'Laurent', 'Léa'];
+
+const EMPTY_OPTS: QhseFormOptions = {
+  salaries: [],
+  chantiers: [],
+  emploiLabels: [],
+  siegeLabels: [],
+  facteurLabels: [],
+  categorieLabels: [],
+  domaineLabels: [],
+  origineLabels: [],
+  piloteLabels: [],
+};
+
+function useEditableTags(storageKey: string, baseList: string[]) {
+  const [added, setAdded] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`qhse_tags_add_${storageKey}`);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [hidden, setHidden] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`qhse_tags_del_${storageKey}`);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const hiddenSet = new Set(hidden.map((x) => x.toLowerCase()));
+  const merged = Array.from(new Set([...baseList, ...added])).filter((x) => !hiddenSet.has(x.toLowerCase()));
+
+  const addTag = (label: string) => {
+    const clean = label.trim();
+    if (!clean) return;
+    const nextHidden = hidden.filter((h) => h.toLowerCase() !== clean.toLowerCase());
+    setHidden(nextHidden);
+    try { localStorage.setItem(`qhse_tags_del_${storageKey}`, JSON.stringify(nextHidden)); } catch {}
+    if (!added.some((a) => a.toLowerCase() === clean.toLowerCase())) {
+      const nextAdded = [...added, clean];
+      setAdded(nextAdded);
+      try { localStorage.setItem(`qhse_tags_add_${storageKey}`, JSON.stringify(nextAdded)); } catch {}
+    }
+  };
+
+  const deleteTag = (label: string) => {
+    const nextAdded = added.filter((a) => a.toLowerCase() !== label.toLowerCase());
+    setAdded(nextAdded);
+    try { localStorage.setItem(`qhse_tags_add_${storageKey}`, JSON.stringify(nextAdded)); } catch {}
+    if (!hidden.some((h) => h.toLowerCase() === label.toLowerCase())) {
+      const nextHidden = [...hidden, label];
+      setHidden(nextHidden);
+      try { localStorage.setItem(`qhse_tags_del_${storageKey}`, JSON.stringify(nextHidden)); } catch {}
+    }
+  };
+
+  return { items: merged, addTag, deleteTag };
+}
 
 export function CreateAtModal({
   open,
@@ -82,17 +164,17 @@ export function CreateAtModal({
   onClose: () => void;
   onCreated: () => void;
 }) {
-  const [opts, setOpts] = useState<QhseFormOptions>({ salaries: [], chantiers: [] });
+  const [opts, setOpts] = useState<QhseFormOptions>(EMPTY_OPTS);
   const [loadingOpts, setLoadingOpts] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const now = new Date();
   const todayIso = now.toISOString().slice(0, 10);
-  const nowHm = `${String(now.getHours()).padStart(2, '0')}h${String(now.getMinutes()).padStart(2, '0')}`;
+  const nowTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
   const [numero, setNumero] = useState(nextNumero);
   const [date, setDate] = useState(todayIso);
-  const [heure, setHeure] = useState(nowHm);
+  const [heure, setHeure] = useState(nowTime);
   const [salarie, setSalarie] = useState('');
   const [emploi, setEmploi] = useState('Agent de service');
   const [lieu, setLieu] = useState('');
@@ -104,6 +186,12 @@ export function CreateAtModal({
   const [categorie, setCategorie] = useState('');
   const [joursArret, setJoursArret] = useState(0);
   const [enqueteStatut, setEnqueteStatut] = useState('A faire');
+
+  const salarieTags = useEditableTags('at_salaries', opts.salaries);
+  const emploiTags = useEditableTags('at_emploi', opts.emploiLabels.length > 0 ? opts.emploiLabels : FALLBACK_EMPLOI);
+  const siegeTags = useEditableTags('at_siege', opts.siegeLabels.length > 0 ? opts.siegeLabels : FALLBACK_SIEGE);
+  const facteurTags = useEditableTags('at_facteur', opts.facteurLabels.length > 0 ? opts.facteurLabels : FALLBACK_FACTEUR);
+  const categorieTags = useEditableTags('at_categorie', opts.categorieLabels.length > 0 ? opts.categorieLabels : FALLBACK_CATEGORIE);
 
   useEffect(() => {
     if (!open) return;
@@ -138,13 +226,14 @@ export function CreateAtModal({
       toast.error('Sélectionnez ou saisissez le nom du salarié.');
       return;
     }
+    const formattedHeure = /^\d{2}:\d{2}$/.test(heure) ? heure.replace(':', 'h') : heure;
     setSubmitting(true);
     try {
       await createAccidentItem({
         circonstances,
         numero,
         date,
-        heure,
+        heure: formattedHeure,
         salarie,
         emploi,
         lieu,
@@ -212,10 +301,9 @@ export function CreateAtModal({
           <div>
             <label className="block font-bold text-slate-700 mb-1">Heure</label>
             <input
-              type="text"
+              type="time"
               value={heure}
               onChange={(e) => setHeure(e.target.value)}
-              placeholder="Ex : 09h30"
               className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold"
             />
           </div>
@@ -229,9 +317,11 @@ export function CreateAtModal({
               onChange={setSalarie}
               allowCreate
               searchable
+              onCreateOption={salarieTags.addTag}
+              onDeleteOption={salarieTags.deleteTag}
               className="w-full"
-              placeholder="Rechercher dans Liste des Salariés ou saisir..."
-              options={opts.salaries.map((s) => ({ value: s, label: s }))}
+              placeholder="Rechercher un salarié ou en ajouter un..."
+              options={salarieTags.items.map((s) => ({ value: s, label: s }))}
             />
           </div>
 
@@ -266,8 +356,12 @@ export function CreateAtModal({
             <CustomSelect
               value={emploi}
               onChange={setEmploi}
+              allowCreate
+              searchable
+              onCreateOption={emploiTags.addTag}
+              onDeleteOption={emploiTags.deleteTag}
               className="w-full"
-              options={EMPLOI_OPTIONS.map((e) => ({ value: e, label: e }))}
+              options={emploiTags.items.map((e) => ({ value: e, label: e }))}
             />
           </div>
 
@@ -298,9 +392,13 @@ export function CreateAtModal({
             <CustomSelect
               value={siege}
               onChange={setSiege}
+              allowCreate
+              searchable
+              onCreateOption={siegeTags.addTag}
+              onDeleteOption={siegeTags.deleteTag}
               className="w-full"
-              placeholder="Choisir..."
-              options={SIEGE_OPTIONS.map((s) => ({ value: s, label: s }))}
+              placeholder="Choisir ou ajouter..."
+              options={siegeTags.items.map((s) => ({ value: s, label: s }))}
             />
           </div>
 
@@ -309,8 +407,12 @@ export function CreateAtModal({
             <CustomSelect
               value={facteur}
               onChange={setFacteur}
+              allowCreate
+              searchable
+              onCreateOption={facteurTags.addTag}
+              onDeleteOption={facteurTags.deleteTag}
               className="w-full"
-              options={FACTEUR_OPTIONS.map((f) => ({ value: f, label: f }))}
+              options={facteurTags.items.map((f) => ({ value: f, label: f }))}
             />
           </div>
 
@@ -319,10 +421,13 @@ export function CreateAtModal({
             <CustomSelect
               value={categorie}
               onChange={setCategorie}
+              allowCreate
               searchable
+              onCreateOption={categorieTags.addTag}
+              onDeleteOption={categorieTags.deleteTag}
               className="w-full"
-              placeholder="Choisir..."
-              options={CATEGORIE_OPTIONS.map((c) => ({ value: c, label: c }))}
+              placeholder="Choisir ou ajouter..."
+              options={categorieTags.items.map((c) => ({ value: c, label: c }))}
             />
           </div>
 
@@ -386,7 +491,7 @@ export function CreatePaQseModal({
   onClose: () => void;
   onCreated: () => void;
 }) {
-  const [opts, setOpts] = useState<QhseFormOptions>({ salaries: [], chantiers: [] });
+  const [opts, setOpts] = useState<QhseFormOptions>(EMPTY_OPTS);
   const [submitting, setSubmitting] = useState(false);
 
   const [description, setDescription] = useState('');
@@ -397,6 +502,10 @@ export function CreatePaQseModal({
   const [chantierId, setChantierId] = useState('');
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [commentaires, setCommentaires] = useState('');
+
+  const domaineTags = useEditableTags('pa_domaine', opts.domaineLabels.length > 0 ? opts.domaineLabels : FALLBACK_DOMAINE);
+  const origineTags = useEditableTags('pa_origine', opts.origineLabels.length > 0 ? opts.origineLabels : FALLBACK_ORIGINE);
+  const piloteTags = useEditableTags('pa_pilote', opts.piloteLabels.length > 0 ? opts.piloteLabels : FALLBACK_PILOTE);
 
   useEffect(() => {
     if (!open) return;
@@ -478,12 +587,12 @@ export function CreatePaQseModal({
               <CustomSelect
                 value={domaine}
                 onChange={setDomaine}
+                allowCreate
+                searchable
+                onCreateOption={domaineTags.addTag}
+                onDeleteOption={domaineTags.deleteTag}
                 className="w-full"
-                options={[
-                  { value: 'Sécurité', label: 'Sécurité', dotColor: '#9333ea' },
-                  { value: 'Qualité', label: 'Qualité', dotColor: '#f59e0b' },
-                  { value: 'Environnement', label: 'Environnement', dotColor: '#3b82f6' },
-                ]}
+                options={domaineTags.items.map((d) => ({ value: d, label: d }))}
               />
             </div>
             <div>
@@ -491,16 +600,12 @@ export function CreatePaQseModal({
               <CustomSelect
                 value={origine}
                 onChange={setOrigine}
+                allowCreate
+                searchable
+                onCreateOption={origineTags.addTag}
+                onDeleteOption={origineTags.deleteTag}
                 className="w-full"
-                options={[
-                  { value: 'Remontée terrain', label: 'Remontée terrain' },
-                  { value: 'visite animatrice', label: 'visite animatrice', dotColor: '#9333ea' },
-                  { value: 'Suivi AT', label: 'Suivi AT', dotColor: '#ef4444' },
-                  { value: 'Audit', label: 'Audit' },
-                  { value: 'Demande client', label: 'Demande client' },
-                  { value: 'CSSCT', label: 'CSSCT' },
-                  { value: 'Demande GIST', label: 'Demande GIST' },
-                ]}
+                options={origineTags.items.map((o) => ({ value: o, label: o }))}
               />
             </div>
           </div>
@@ -525,16 +630,12 @@ export function CreatePaQseModal({
               <CustomSelect
                 value={pilote}
                 onChange={setPilote}
+                allowCreate
+                searchable
+                onCreateOption={piloteTags.addTag}
+                onDeleteOption={piloteTags.deleteTag}
                 className="w-full"
-                options={[
-                  { value: 'Fiona', label: 'Fiona', dotColor: '#ec4899' },
-                  { value: 'Natacha', label: 'Natacha', dotColor: '#f59e0b' },
-                  { value: 'Ketty', label: 'Ketty', dotColor: '#10b981' },
-                  { value: 'Emilie', label: 'Emilie', dotColor: '#3b82f6' },
-                  { value: 'Animatrices', label: 'Animatrices', dotColor: '#9333ea' },
-                  { value: 'Laurent', label: 'Laurent', dotColor: '#047857' },
-                  { value: 'Léa', label: 'Léa', dotColor: '#ef4444' },
-                ]}
+                options={piloteTags.items.map((p) => ({ value: p, label: p }))}
               />
             </div>
           </div>

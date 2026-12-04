@@ -88,6 +88,7 @@ import PermissionsModal from './components/PermissionsModal';
 import DataRulesAuditModal from './components/DataRulesAuditModal';
 import RoadmapModal from './components/RoadmapModal';
 import CommercialHubView from './components/CommercialHubView';
+import ProspectionBrevoHubView from './components/ProspectionBrevoHubView';
 import SalariesHubView from './components/SalariesHubView';
 import FavoriteHeartButton from './components/FavoriteHeartButton';
 import FavoriteInfosSection from './components/FavoriteInfosSection';
@@ -189,6 +190,7 @@ const VALID_VIEWS: ViewId[] = [
   'direction_vincent',
   'finance_direction',
   'commercial_contrats',
+  ...(IS_TEST_ENV ? (['prospection_brevo'] as ViewId[]) : []),
   'salaries_rh',
   'qhse_fiona',
 ];
@@ -248,13 +250,37 @@ export default function App() {
   // Recherche Hero, Dossier survol raccourcis & Modales
   const [heroSearch, setHeroSearch] = useState<string>('');
   const [searchFocused, setSearchFocused] = useState<boolean>(false);
-  const [hoveredShortcutKey, setHoveredShortcutKey] = useState<HubKey | null>(null);
+  const [hoveredShortcutKey, setHoveredShortcutKey] = useState<string | null>(null);
   const [hoveredShortcutSubId, setHoveredShortcutSubId] = useState<ViewId | null>(null);
   const shortcutCloseTimerRef = useRef<number | null>(null);
   const [activeSections, setActiveSections] = useState<Partial<Record<ViewId, { section: string; nonce: number }>>>({});
   const [statsExpanded, setStatsExpanded] = useState<boolean>(false);
 
   const [showRoadmapModal, setShowRoadmapModal] = useState<boolean>(false);
+  const [supervisionDetails, setSupervisionDetails] = useState<{
+    chantiers: Array<{
+      id: string;
+      name: string;
+      animatrice: 'Natacha' | 'Ketty' | 'Emilie' | 'Autre';
+      c1: string;
+      c2: string;
+      c3: string;
+      lastDate: string;
+      starKey: 's3' | 's2' | 's1' | 'bad' | '';
+    }>;
+    visites: Array<{
+      id: string;
+      name: string;
+      animatrice: 'Natacha' | 'Ketty' | 'Emilie' | 'Autre';
+      qualite: string;
+      date: string;
+      isGood: boolean;
+    }>;
+  }>({ chantiers: [], visites: [] });
+  const [supervisionKpiModal, setSupervisionKpiModal] = useState<'chantiers' | 'visites' | 's3' | 'bad' | null>(null);
+  const [supervisionModalAnim, setSupervisionModalAnim] = useState<'all' | 'Natacha' | 'Ketty' | 'Emilie'>('all');
+  const [supervisionModalSearch, setSupervisionModalSearch] = useState<string>('');
+  const [supervisionVisiteFilter, setSupervisionVisiteFilter] = useState<'all' | 'good' | 'bad'>('all');
   const [newsOpenComposer, setNewsOpenComposer] = useState<boolean>(false);
   const [roadmapInitialTab, setRoadmapInitialTab] = useState<'form' | 'list' | 'my_ideas' | 'company_ideas'>('company_ideas');
   const [showCustomizeModal, setShowCustomizeModal] = useState<boolean>(false);
@@ -745,6 +771,34 @@ export default function App() {
       });
     }
 
+    if (IS_TEST_ENV && (permissions.commercial || isAdmin)) {
+      cards.push({
+        key: 'prospection',
+        title: 'Campagnes & Prospection',
+        description: 'Envois Brevo personnalisés, détection des prospects chauds (clics) et séquences de relance sur mesure',
+        image: './images/hub-communication.jpg',
+        accentColor: '#EA580C',
+        bgLight: '#FFF7ED',
+        badge: 'TEST · BREVO',
+        menuLabel: 'Onglets Campagnes',
+        defaultView: 'prospection_brevo',
+        icon: Mail,
+        items: [
+          {
+            id: 'prospection_brevo',
+            title: 'Hub Campagnes & Prospection (Brevo)',
+            description: 'KPI clics, prospects chauds à rappeler, envois par template & séquences personnalisables',
+            icon: Mail,
+            sections: [
+              { label: 'KPI & Prospects chauds', section: 'kpi' },
+              { label: 'Contacts & Envois', section: 'contacts' },
+              { label: 'Séquences & Relances', section: 'sequences' },
+            ],
+          },
+        ],
+      });
+    }
+
     if (permissions.direction) {
       const b = branding.direction;
       cards.push({
@@ -895,7 +949,7 @@ export default function App() {
     }
 
     return cards;
-  }, [stats, curYear, permissions, canSeeSalariesRh, branding, isCommManager]);
+  }, [stats, curYear, permissions, canSeeSalariesRh, branding, isCommManager, isAdmin]);
 
   // Appliquer les renommages personnalisés des sous-onglets (Studio Communication)
   const allHubCards: HubCardData[] = useMemo(() => {
@@ -1011,19 +1065,20 @@ export default function App() {
 
   // Hubs visibles et ordonnés selon les préférences de l'utilisateur (et visibilité Studio Communication)
   const visibleOrderedHubCards = useMemo(() => {
-    const isHiddenGlobally = (k: HubKey) => Boolean(branding[k as BrandingSlotKey]?.hidden);
-    const byKey = new Map(authorizedHubCards.map((c) => [c.key, c]));
+    const isHiddenGlobally = (k: string) => Boolean(branding[k as BrandingSlotKey]?.hidden);
+    const isHiddenByUser = (k: string) => prefs.hiddenHubs.includes(k as HubKey);
+    const byKey = new Map<string, HubCardData>(authorizedHubCards.map((c) => [c.key, c]));
     const ordered: HubCardData[] = [];
 
     prefs.hubOrder.forEach((k) => {
       const card = byKey.get(k);
-      if (card && !prefs.hiddenHubs.includes(k) && !isHiddenGlobally(k)) {
+      if (card && !isHiddenByUser(k) && !isHiddenGlobally(k)) {
         ordered.push(card);
       }
     });
 
     authorizedHubCards.forEach((c) => {
-      if (!ordered.some((o) => o.key === c.key) && !prefs.hiddenHubs.includes(c.key) && !isHiddenGlobally(c.key)) {
+      if (!ordered.some((o) => o.key === c.key) && !isHiddenByUser(c.key) && !isHiddenGlobally(c.key)) {
         ordered.push(c);
       }
     });
@@ -1268,6 +1323,7 @@ export default function App() {
                 cursor
                 items {
                   id
+                  name
                   date: column_values(ids: ["date_mkrcgy18"]) { text }
                   qual: column_values(ids: ["status"]) { text }
                   anim: column_values(ids: ["lookup_mkvgpaca"]) {
@@ -1287,6 +1343,7 @@ export default function App() {
                   cursor
                   items {
                     id
+                    name
                     date: column_values(ids: ["date_mkrcgy18"]) { text }
                     qual: column_values(ids: ["status"]) { text }
                     anim: column_values(ids: ["lookup_mkvgpaca"]) {
@@ -1331,6 +1388,17 @@ export default function App() {
       const twoMonthsAgo = new Date();
       twoMonthsAgo.setMonth(now.getMonth() - 2);
 
+      const detailedChantiers: Array<{
+        id: string;
+        name: string;
+        animatrice: 'Natacha' | 'Ketty' | 'Emilie' | 'Autre';
+        c1: string;
+        c2: string;
+        c3: string;
+        lastDate: string;
+        starKey: 's3' | 's2' | 's1' | 'bad' | '';
+      }> = [];
+
       chantierItems.forEach((it: any) => {
         const anim = it.c_anim?.[0]?.text || '';
         let aKey: 'Natacha' | 'Ketty' | 'Emilie' | 'Autre' = 'Autre';
@@ -1355,6 +1423,17 @@ export default function App() {
           if (aKey !== 'Autre') starsMap[aKey][sKey]++;
         }
 
+        detailedChantiers.push({
+          id: String(it.id),
+          name: String(it.name || '').trim(),
+          animatrice: aKey,
+          c1,
+          c2,
+          c3,
+          lastDate: String(it.c_last?.[0]?.text || '').trim(),
+          starKey: sKey,
+        });
+
         const lastDate = it.c_last?.[0]?.text ? new Date(it.c_last[0].text) : null;
         if (lastDate && lastDate <= elevenMonthsAgo) nonVus11Mois++;
         if (isBad(c1) && lastDate && lastDate <= twoMonthsAgo) qualitePlus2Mois++;
@@ -1372,6 +1451,15 @@ export default function App() {
         Ketty: { total: 0, bon: 0, pct: 0 },
         Emilie: { total: 0, bon: 0, pct: 0 },
       };
+
+      const detailedVisites: Array<{
+        id: string;
+        name: string;
+        animatrice: 'Natacha' | 'Ketty' | 'Emilie' | 'Autre';
+        qualite: string;
+        date: string;
+        isGood: boolean;
+      }> = [];
 
       allVisites.forEach((v: any) => {
         const dt = v.date?.[0]?.text || '';
@@ -1393,8 +1481,20 @@ export default function App() {
             vByAnim[target].total++;
             if (isBon) vByAnim[target].bon++;
           }
+
+          detailedVisites.push({
+            id: String(v.id),
+            name: String(v.name || 'Visite client').trim(),
+            animatrice: target || 'Autre',
+            qualite: q,
+            date: dt,
+            isGood: isBon,
+          });
         }
       });
+
+      detailedVisites.sort((a, b) => b.date.localeCompare(a.date));
+      setSupervisionDetails({ chantiers: detailedChantiers, visites: detailedVisites });
 
       for (const k of ['Natacha', 'Ketty', 'Emilie'] as const) {
         vByAnim[k].pct =
@@ -1595,9 +1695,14 @@ export default function App() {
   // Garde-fou autorisations : empêche d'ouvrir ou rester sur un Hub non autorisé
   useEffect(() => {
     if (!permissionsLoaded || currentView === 'home') return;
+    if (!IS_TEST_ENV && currentView === 'prospection_brevo') {
+      setCurrentView('home');
+      return;
+    }
     const reqHub = VIEW_TO_HUB_KEY[currentView];
     const isQhseAllowed = reqHub === 'qhse' && (isAdmin || (userEmail || '').toLowerCase().includes('flucas'));
-    if (reqHub && !isQhseAllowed && !permissions[reqHub]) {
+    const isProspectionAllowed = IS_TEST_ENV && currentView === 'prospection_brevo' && (permissions.commercial || isAdmin);
+    if (reqHub && !isQhseAllowed && !isProspectionAllowed && !permissions[reqHub]) {
       setCurrentView('home');
       try {
         localStorage.removeItem('hub_global_active_view');
@@ -2689,18 +2794,19 @@ export default function App() {
                 <div className="hero-shortcuts-row" style={{ marginTop: '18px' }}>
                   {visibleOrderedHubCards.map((card) => {
                     const Icon = card.icon;
-                    const HERO_SHORT_LABELS: Partial<Record<HubKey, string>> = {
+                    const HERO_SHORT_LABELS: Record<string, string> = {
                       secteurs: 'R. Secteur',
                       atelier: 'Matériels',
                       facturation: 'Facturation',
                       commercial: 'Clients',
+                      prospection: 'Campagnes',
                       communication: 'Comm.',
                       direction: 'Véhicules',
                       finance: 'Finance',
                       salaries: 'Salariés',
                     };
                     const shortName =
-                      branding[card.key]?.title ||
+                      branding[card.key as BrandingSlotKey]?.title ||
                       HERO_SHORT_LABELS[card.key] ||
                       HUB_DEFINITIONS.find((d) => d.key === card.key)?.shortLabel ||
                       card.title;
@@ -3382,12 +3488,21 @@ export default function App() {
               </button>
             </div>
 
-            {/* 4 KPIs Supervision */}
+            {/* 4 KPIs Supervision (tous cliquables pour voir le détail exact des lignes comptées) */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '16px', marginBottom: '28px' }}>
-              <div style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '16px', border: '1.5px solid #D7EAF5', borderLeft: '4px solid #39A9DC' }}>
+              <div
+                className="kpi-interactive-card"
+                onClick={() => {
+                  setSupervisionModalAnim('all');
+                  setSupervisionModalSearch('');
+                  setSupervisionKpiModal('chantiers');
+                  if (supervisionDetails.chantiers.length === 0) void loadLiveStats(true);
+                }}
+                style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '16px', border: '1.5px solid #D7EAF5', borderLeft: '4px solid #39A9DC', cursor: 'pointer' }}
+              >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
                   <span style={{ fontSize: '12px', fontWeight: 700, color: '#3989B7', textTransform: 'uppercase' }}>Chantiers en cours</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} onClick={(e) => e.stopPropagation()}>
                     <span style={{ fontSize: '11px', fontWeight: 700, color: '#3989B7', backgroundColor: '#EBF6FC', padding: '2px 8px', borderRadius: '12px' }}>100% assignés</span>
                     <FavoriteHeartButton isFavorite={prefs.favoriteWidgets.includes('kpi_chantiers_actifs')} onToggle={() => handleToggleFavoriteWidget('kpi_chantiers_actifs')} label="Chantiers en cours" compact />
                   </div>
@@ -3395,15 +3510,26 @@ export default function App() {
                 <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '34px', fontWeight: 900, color: '#1B4565', marginTop: '6px' }}>
                   {stats.chantiersActifs}
                 </div>
-                <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600, marginTop: '4px' }}>
-                  ● Natacha: <strong>{stats.chantiersParAnim.Natacha}</strong> • Ketty: <strong>{stats.chantiersParAnim.Ketty}</strong> • Émilie: <strong>{stats.chantiersParAnim.Emilie}</strong>
+                <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600, marginTop: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                  <span>● Natacha: <strong>{stats.chantiersParAnim.Natacha}</strong> • Ketty: <strong>{stats.chantiersParAnim.Ketty}</strong> • Émilie: <strong>{stats.chantiersParAnim.Emilie}</strong></span>
+                  <span style={{ color: '#3989B7', fontWeight: 800, flexShrink: 0 }}>Détail →</span>
                 </div>
               </div>
 
-              <div style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '16px', border: '1.5px solid #D7EAF5', borderLeft: '4px solid #00C875' }}>
+              <div
+                className="kpi-interactive-card"
+                onClick={() => {
+                  setSupervisionModalAnim('all');
+                  setSupervisionModalSearch('');
+                  setSupervisionVisiteFilter('all');
+                  setSupervisionKpiModal('visites');
+                  if (supervisionDetails.visites.length === 0) void loadLiveStats(true);
+                }}
+                style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '16px', border: '1.5px solid #D7EAF5', borderLeft: '4px solid #00C875', cursor: 'pointer' }}
+              >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
                   <span style={{ fontSize: '12px', fontWeight: 700, color: '#0E7042', textTransform: 'uppercase' }}>Satisfaction Visites</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} onClick={(e) => e.stopPropagation()}>
                     <span style={{ fontSize: '11px', fontWeight: 700, color: '#0E7042', backgroundColor: '#E6F9F1', padding: '2px 8px', borderRadius: '12px' }}>Année {curYear}</span>
                     <FavoriteHeartButton isFavorite={prefs.favoriteWidgets.includes('kpi_satisfaction_globale')} onToggle={() => handleToggleFavoriteWidget('kpi_satisfaction_globale')} label="Satisfaction Visites" compact />
                   </div>
@@ -3411,15 +3537,25 @@ export default function App() {
                 <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '34px', fontWeight: 900, color: '#0E7042', marginTop: '6px' }}>
                   {stats.tauxSatisfactionGlobal}%
                 </div>
-                <div style={{ fontSize: '11px', color: '#64748B', marginTop: '4px' }}>
-                  <strong>{stats.visitesBonnes}</strong> satisfaisantes / <strong>{stats.visitesTotal}</strong> notées en {curYear}
+                <div style={{ fontSize: '11px', color: '#64748B', marginTop: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                  <span><strong>{stats.visitesBonnes}</strong> satisfaisantes / <strong>{stats.visitesTotal}</strong> notées</span>
+                  <span style={{ color: '#0E7042', fontWeight: 800, flexShrink: 0 }}>Détail →</span>
                 </div>
               </div>
 
-              <div style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '16px', border: '1.5px solid #D7EAF5', borderLeft: '4px solid #F7AC37' }}>
+              <div
+                className="kpi-interactive-card"
+                onClick={() => {
+                  setSupervisionModalAnim('all');
+                  setSupervisionModalSearch('');
+                  setSupervisionKpiModal('s3');
+                  if (supervisionDetails.chantiers.length === 0) void loadLiveStats(true);
+                }}
+                style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '16px', border: '1.5px solid #D7EAF5', borderLeft: '4px solid #F7AC37', cursor: 'pointer' }}
+              >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
                   <span style={{ fontSize: '12px', fontWeight: 700, color: '#B87414', textTransform: 'uppercase' }}>Clients 3 Étoiles 🌟</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} onClick={(e) => e.stopPropagation()}>
                     <span style={{ fontSize: '11px', fontWeight: 700, color: '#B87414', backgroundColor: '#FEF6E7', padding: '2px 8px', borderRadius: '12px' }}>Niveau Max</span>
                     <FavoriteHeartButton isFavorite={prefs.favoriteWidgets.includes('kpi_clients_3_etoiles')} onToggle={() => handleToggleFavoriteWidget('kpi_clients_3_etoiles')} label="Clients 3 Étoiles" compact />
                   </div>
@@ -3427,15 +3563,25 @@ export default function App() {
                 <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '34px', fontWeight: 900, color: '#B87414', marginTop: '6px' }}>
                   {stats.etoiles.Global.s3}
                 </div>
-                <div style={{ fontSize: '11px', color: '#B87414', fontWeight: 600, marginTop: '4px' }}>
-                  {stats.chantiersActifs > 0 ? Math.round((stats.etoiles.Global.s3 / stats.chantiersActifs) * 100) : 45}% du parc au niveau maximal
+                <div style={{ fontSize: '11px', color: '#B87414', fontWeight: 600, marginTop: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                  <span>{stats.chantiersActifs > 0 ? Math.round((stats.etoiles.Global.s3 / stats.chantiersActifs) * 100) : 45}% du parc au niveau maximal</span>
+                  <span style={{ fontWeight: 800, flexShrink: 0 }}>Détail →</span>
                 </div>
               </div>
 
-              <div style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '16px', border: '1.5px solid #D7EAF5', borderLeft: '4px solid #D66927' }}>
+              <div
+                className="kpi-interactive-card"
+                onClick={() => {
+                  setSupervisionModalAnim('all');
+                  setSupervisionModalSearch('');
+                  setSupervisionKpiModal('bad');
+                  if (supervisionDetails.chantiers.length === 0) void loadLiveStats(true);
+                }}
+                style={{ backgroundColor: '#FFFFFF', padding: '20px', borderRadius: '16px', border: '1.5px solid #D7EAF5', borderLeft: '4px solid #D66927', cursor: 'pointer' }}
+              >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
                   <span style={{ fontSize: '12px', fontWeight: 700, color: '#D66927', textTransform: 'uppercase' }}>Clients Insatisfaits 🙁</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} onClick={(e) => e.stopPropagation()}>
                     <span style={{ fontSize: '11px', fontWeight: 700, color: '#D66927', backgroundColor: '#FFF4EB', padding: '2px 8px', borderRadius: '12px' }}>Priorité Qualité</span>
                     <FavoriteHeartButton isFavorite={prefs.favoriteWidgets.includes('kpi_clients_insatisfaits')} onToggle={() => handleToggleFavoriteWidget('kpi_clients_insatisfaits')} label="Clients Insatisfaits" compact />
                   </div>
@@ -3443,8 +3589,9 @@ export default function App() {
                 <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '34px', fontWeight: 900, color: '#D66927', marginTop: '6px' }}>
                   {stats.etoiles.Global.bad}
                 </div>
-                <div style={{ fontSize: '11px', color: '#D66927', fontWeight: 600, marginTop: '4px' }}>
-                  Plans d’action en cours d’exécution
+                <div style={{ fontSize: '11px', color: '#D66927', fontWeight: 600, marginTop: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                  <span>Plans d’action en cours</span>
+                  <span style={{ fontWeight: 800, flexShrink: 0 }}>Détail →</span>
                 </div>
               </div>
             </div>
@@ -3808,6 +3955,14 @@ export default function App() {
           />
         )}
 
+        {IS_TEST_ENV && currentView === 'prospection_brevo' && (
+          <ProspectionBrevoHubView
+            monday={monday}
+            initialSection={activeSections.prospection_brevo?.section}
+            sectionNonce={activeSections.prospection_brevo?.nonce}
+          />
+        )}
+
         {currentView === 'finance_direction' && (
           <FinanceHubView
             monday={monday}
@@ -3827,6 +3982,221 @@ export default function App() {
             sectionNonce={activeSections.salaries_rh?.nonce}
           />
         )}
+
+        {/* Modale Détail KPI Supervision Globale */}
+        {supervisionKpiModal && (() => {
+          const q = supervisionModalSearch.trim().toLowerCase();
+          const isVisites = supervisionKpiModal === 'visites';
+          const titleMap = {
+            chantiers: `Chantiers en cours (${stats.chantiersActifs})`,
+            visites: `Satisfaction Visites ${curYear} (${stats.tauxSatisfactionGlobal}% — ${stats.visitesBonnes}/${stats.visitesTotal})`,
+            s3: `Clients 3 Étoiles 🌟 (${stats.etoiles.Global.s3})`,
+            bad: `Clients Insatisfaits 🙁 (${stats.etoiles.Global.bad})`,
+          };
+          const subtitleMap = {
+            chantiers: 'Liste complète des chantiers actifs du groupe « Liste des chantiers en cours ».',
+            visites: `Toutes les visites clients notées en ${curYear} (satisfaisantes = « Globalement bon »).`,
+            s3: 'Chantiers dont les 3 derniers contrôles (C1, C2 et C3) sont « Globalement bon ».',
+            bad: 'Chantiers dont le dernier contrôle (C1) est « Bases non respectées » ou « Plan d’action urgent ».',
+          };
+
+          const baseChantiers =
+            supervisionKpiModal === 's3'
+              ? supervisionDetails.chantiers.filter((c) => c.starKey === 's3')
+              : supervisionKpiModal === 'bad'
+                ? supervisionDetails.chantiers.filter((c) => c.starKey === 'bad')
+                : supervisionDetails.chantiers;
+
+          const filteredChantiers = baseChantiers.filter((c) => {
+            if (supervisionModalAnim !== 'all' && c.animatrice !== supervisionModalAnim) return false;
+            if (q && !`${c.name} ${c.animatrice} ${c.c1} ${c.c2} ${c.c3}`.toLowerCase().includes(q)) return false;
+            return true;
+          });
+
+          const filteredVisites = supervisionDetails.visites.filter((v) => {
+            if (supervisionModalAnim !== 'all' && v.animatrice !== supervisionModalAnim) return false;
+            if (supervisionVisiteFilter === 'good' && !v.isGood) return false;
+            if (supervisionVisiteFilter === 'bad' && v.isGood) return false;
+            if (q && !`${v.name} ${v.animatrice} ${v.qualite} ${v.date}`.toLowerCase().includes(q)) return false;
+            return true;
+          });
+
+          const openSupItem = (boardId: number, itemId: string) => {
+            try {
+              monday.execute('openItemCard', { itemId: Number(itemId) });
+            } catch {
+              window.open(`https://groupefacility.monday.com/boards/${boardId}/pulses/${itemId}`, '_blank', 'noopener,noreferrer');
+            }
+          };
+
+          return (
+            <div
+              onClick={() => setSupervisionKpiModal(null)}
+              style={{
+                position: 'fixed',
+                inset: 0,
+                backgroundColor: 'rgba(15, 23, 42, 0.5)',
+                backdropFilter: 'blur(3px)',
+                zIndex: 340,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '16px',
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  width: '100%',
+                  maxWidth: '760px',
+                  maxHeight: '84vh',
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '18px',
+                  boxShadow: '0 24px 60px rgba(15, 23, 42, 0.3)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                }}
+              >
+                <div style={{ padding: '16px 20px', backgroundColor: '#1B4565', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                  <div>
+                    <div style={{ fontSize: '15.5px', fontWeight: 900 }}>{titleMap[supervisionKpiModal]}</div>
+                    <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.82)', marginTop: '2px' }}>{subtitleMap[supervisionKpiModal]}</div>
+                  </div>
+                  <button type="button" onClick={() => setSupervisionKpiModal(null)} style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}>
+                    <X size={18} />
+                  </button>
+                </div>
+
+                <div style={{ padding: '12px 18px', borderBottom: '1px solid #E2EEF6', backgroundColor: '#F8FBFE', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                      {(['all', 'Natacha', 'Ketty', 'Emilie'] as const).map((a) => (
+                        <button
+                          key={a}
+                          type="button"
+                          onClick={() => setSupervisionModalAnim(a)}
+                          style={{
+                            padding: '5px 10px',
+                            borderRadius: '999px',
+                            border: 'none',
+                            backgroundColor: supervisionModalAnim === a ? '#1B4565' : '#EBF6FC',
+                            color: supervisionModalAnim === a ? '#FFFFFF' : '#1B4565',
+                            fontSize: '11.5px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {a === 'all' ? 'Toutes' : a}
+                        </button>
+                      ))}
+                      {isVisites && (
+                        <>
+                          <span style={{ color: '#CBD5E1' }}>|</span>
+                          {(
+                            [
+                              { k: 'all', label: 'Toutes' },
+                              { k: 'good', label: 'Satisfaisantes' },
+                              { k: 'bad', label: 'Non satisfaisantes' },
+                            ] as const
+                          ).map((vf) => (
+                            <button
+                              key={vf.k}
+                              type="button"
+                              onClick={() => setSupervisionVisiteFilter(vf.k)}
+                              style={{
+                                padding: '5px 10px',
+                                borderRadius: '999px',
+                                border: 'none',
+                                backgroundColor: supervisionVisiteFilter === vf.k ? '#0E7042' : '#FFFFFF',
+                                color: supervisionVisiteFilter === vf.k ? '#FFFFFF' : '#475569',
+                                fontSize: '11.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {vf.label}
+                            </button>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                    <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7' }}>
+                      {isVisites ? filteredVisites.length : filteredChantiers.length} résultat(s)
+                    </span>
+                  </div>
+
+                  <div style={{ position: 'relative' }}>
+                    <Search size={13} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                    <input
+                      type="text"
+                      value={supervisionModalSearch}
+                      onChange={(e) => setSupervisionModalSearch(e.target.value)}
+                      placeholder="Rechercher un chantier, une animatrice, une date…"
+                      style={{ width: '100%', height: '34px', paddingLeft: '30px', paddingRight: '10px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '12px', boxSizing: 'border-box' }}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ flex: 1, overflowY: 'auto', padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {loadingStats && supervisionDetails.chantiers.length === 0 ? (
+                    <div style={{ padding: '36px', textAlign: 'center', color: '#64748B', fontSize: '13px', fontWeight: 700 }}>
+                      Chargement du détail en direct depuis Monday…
+                    </div>
+                  ) : isVisites ? (
+                    filteredVisites.slice(0, 200).map((v) => (
+                      <div
+                        key={v.id}
+                        style={{ padding: '10px 14px', borderRadius: '11px', border: '1px solid #E2EEF6', backgroundColor: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}
+                      >
+                        <div style={{ minWidth: '200px', flex: 1 }}>
+                          <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{v.name}</div>
+                          <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            <span>{v.animatrice}</span>
+                            {v.date && <span>• {v.date}</span>}
+                            <span style={{ fontWeight: 800, color: v.isGood ? '#0E7042' : '#D66927' }}>• {v.qualite}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openSupItem(1977798116, v.id)}
+                          style={{ padding: '5px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', color: '#1B4565', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          Fiche ↗
+                        </button>
+                      </div>
+                    ))
+                  ) : (
+                    filteredChantiers.map((c) => (
+                      <div
+                        key={c.id}
+                        style={{ padding: '10px 14px', borderRadius: '11px', border: '1px solid #E2EEF6', backgroundColor: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}
+                      >
+                        <div style={{ minWidth: '200px', flex: 1 }}>
+                          <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{c.name}</div>
+                          <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '3px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ fontWeight: 700, color: '#3989B7' }}>{c.animatrice}</span>
+                            {c.lastDate && <span>• Dernier contrôle : {c.lastDate}</span>}
+                            {c.c1 && <span>• C1 : <strong>{c.c1}</strong></span>}
+                            {c.c2 && <span>• C2 : {c.c2}</span>}
+                            {c.c3 && <span>• C3 : {c.c3}</span>}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openSupItem(1976599627, c.id)}
+                          style={{ padding: '5px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', color: '#1B4565', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          Fiche ↗
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Modales */}
         {activeCustomHub && (
