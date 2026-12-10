@@ -1,20 +1,26 @@
+import { HubKey } from '../config/hubPermissions';
 import { UserHubPermissions } from './permissionsService';
-import { CustomNewsItem, fetchCustomNews, isNewsExpired, readCachedCustomNews } from './newsService';
+import { BOARD_INTERNAL_COMM_ID, fetchInternalCommPosts } from './internalCommService';
+import { fetchProspectionState } from './prospectionCampaignService';
 
-export type InboxTab = 'todo' | 'mentions' | 'alerts' | 'news';
+export type InboxTab = 'todo' | 'mentions' | 'alerts';
 export type InboxSeverity = 'critical' | 'warning' | 'info' | 'success';
 export type InboxCategoryKey =
   | 'secteurs'
   | 'qhse'
   | 'atelier'
   | 'direction'
+  | 'facturation'
+  | 'commercial'
+  | 'salaries'
   | 'roadmap'
-  | 'news'
-  | 'mentions';
+  | 'mentions'
+  | 'other';
 
 export interface InboxAlertDetail {
   id: string;
   title: string;
+  person?: string;
   meta?: string;
   badge?: string;
   mondayItemId?: string;
@@ -27,6 +33,8 @@ export interface InboxItem {
   category: InboxCategoryKey;
   severity: InboxSeverity;
   hubLabel: string;
+  sourceBoardName?: string;
+  sourceBoardId?: string;
   title: string;
   subtitle?: string;
   body?: string;
@@ -38,6 +46,9 @@ export interface InboxItem {
   targetView?: string;
   targetSection?: string;
   isDirectMention?: boolean;
+  isDirectAssignment?: boolean;
+  isInternalDiscussion?: boolean;
+  mentionedNames?: string[];
   count?: number;
   details?: InboxAlertDetail[];
 }
@@ -46,15 +57,14 @@ export interface MondayDirectoryUser {
   id: string;
   name: string;
   email: string;
+  isViewOnly?: boolean;
+  isAdmin?: boolean;
+  isPending?: boolean;
 }
 
 export interface InboxUserSettings {
-  enableTodo: boolean;
-  enableMentions: boolean;
-  enableAlerts: boolean;
-  enableNews: boolean;
-  hubFilters: Record<InboxCategoryKey, boolean>;
   readIds: string[];
+  hiddenIds: string[];
 }
 
 export interface InboxFeedResult {
@@ -62,10 +72,76 @@ export interface InboxFeedResult {
   fetchedAt: number;
 }
 
+const CATEGORY_TO_HUB_KEY: Partial<Record<InboxCategoryKey, HubKey>> = {
+  secteurs: 'secteurs',
+  qhse: 'qhse',
+  atelier: 'atelier',
+  direction: 'direction',
+  facturation: 'facturation',
+  commercial: 'commercial',
+  salaries: 'salaries',
+};
+
+/**
+ * Filtre les notifications selon les Hubs affichés par l'utilisateur (Personnaliser -> hiddenHubs).
+ * Exemple : si un utilisateur masque « R. Secteur », aucune alerte / notif R. Secteur ne s'affiche.
+ */
+export function isInboxItemVisibleForHubs(
+  item: Pick<InboxItem, 'category'>,
+  hiddenHubs: HubKey[] = []
+): boolean {
+  const hubKey = CATEGORY_TO_HUB_KEY[item.category];
+  if (!hubKey) return true;
+  return !hiddenHubs.includes(hubKey);
+}
+
 const SETTINGS_LOCAL_PREFIX = 'facility_inbox_settings_v1_';
+const FEED_CACHE_PREFIX = 'facility_inbox_feed_v2_';
 const MAX_READ_IDS = 450;
+const MAX_HIDDEN_IDS = 250;
 
 let cachedMondayUsers: MondayDirectoryUser[] | null = null;
+let peopleBoardSchemaCache: {
+  ts: number;
+  key: string;
+  boards: Array<{
+    id: string;
+    name: string;
+    peopleCols: Array<{ id: string; title: string }>;
+    statusColId?: string;
+    cfg: {
+      boardId: number;
+      category: InboxCategoryKey;
+      hubLabel: string;
+      targetView?: string;
+      targetSection?: string;
+    };
+  }>;
+} | null = null;
+
+export function readCachedInboxFeed(userKey: string): InboxFeedResult | null {
+  if (!userKey) return null;
+  try {
+    const raw = localStorage.getItem(`${FEED_CACHE_PREFIX}${userKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.items) && typeof parsed?.fetchedAt === 'number') {
+      return { items: parsed.items as InboxItem[], fetchedAt: parsed.fetchedAt };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function writeCachedInboxFeed(userKey: string, feed: InboxFeedResult): void {
+  if (!userKey) return;
+  try {
+    localStorage.setItem(`${FEED_CACHE_PREFIX}${userKey}`, JSON.stringify(feed));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 export async function fetchMondayUsers(monday: any): Promise<MondayDirectoryUser[]> {
   if (cachedMondayUsers && cachedMondayUsers.length > 0) return cachedMondayUsers;
@@ -76,37 +152,64 @@ export async function fetchMondayUsers(monday: any): Promise<MondayDirectoryUser
     const id = String(u.id);
     const name = String(u.name).trim();
     const email = String(u.email || '').trim();
-    if (!name || email.toLowerCase().startsWith('contact@')) return;
+    const emLow = email.toLowerCase();
+    const nameLow = name.toLowerCase();
+    if (
+      !name ||
+      emLow.startsWith('contact@') ||
+      emLow.includes('ai-agent+') ||
+      nameLow.startsWith('vibe app')
+    ) {
+      return;
+    }
     if (!mapById.has(id)) {
-      mapById.set(id, { id, name, email });
+      const k = typeof u.kind === 'string' ? u.kind.toLowerCase().trim() : '';
+      const st = String(u.status || '').toUpperCase().trim();
+      mapById.set(id, {
+        id,
+        name,
+        email,
+        isViewOnly: typeof u.is_view_only === 'boolean' ? u.is_view_only : k === 'view_only' || k === 'viewer',
+        isAdmin: typeof u.is_admin === 'boolean' ? u.is_admin : k === 'admin',
+        isPending: typeof u.is_pending === 'boolean' ? u.is_pending : st === 'PENDING',
+      });
     }
   };
 
-  // 1. Requête officielle users(kind: non_guests) — sans le champ obsolète "enabled"
-  try {
-    const res: any = await monday.api(`query { users(kind: non_guests) { id name email } }`);
-    const list: any[] = res?.data?.users || [];
-    list.forEach(addUser);
-  } catch {
-    // Fallback sur les propriétaires/abonnés des tableaux ci-dessous
+  // 1. Requête officielle users(kind: non_guests) — schéma classique puis schéma kind/status
+  for (const q of [
+    `query { users(kind: non_guests) { id name email is_view_only is_admin is_pending } }`,
+    `query { users(kind: non_guests) { id name email kind status } }`,
+  ]) {
+    if (mapById.size > 0) break;
+    try {
+      const res: any = await monday.api(q);
+      const list: any[] = res?.data?.users || [];
+      list.forEach(addUser);
+    } catch {
+      // essayer variante suivante
+    }
   }
 
   // 2. Fallback garanti (n'exige que boards:read) si users:read n'est pas accordé
   if (mapById.size === 0) {
-    try {
-      const res: any = await monday.api(`query {
-        boards(ids: [5105479748, 1976599627, 5088996108, 5106585240, 5092005027, 5093424499]) {
-          owners { id name email }
-          subscribers { id name email }
-        }
-      }`);
-      const boards: any[] = res?.data?.boards || [];
-      boards.forEach((b) => {
-        (b?.owners || []).forEach(addUser);
-        (b?.subscribers || []).forEach(addUser);
-      });
-    } catch {
-      // ignore
+    const boardIds = '5108553085, 5105479748, 1976599627, 5088996108, 5106585240, 5092005027, 5093424499';
+    for (const q of [
+      `query { boards(ids: [${boardIds}]) { owners { id name email is_view_only is_admin is_pending } subscribers { id name email is_view_only is_admin is_pending } } }`,
+      `query { boards(ids: [${boardIds}]) { owners { id name email kind status } subscribers { id name email kind status } } }`,
+      `query { boards(ids: [${boardIds}]) { owners { id name email } subscribers { id name email } } }`,
+    ]) {
+      if (mapById.size > 0) break;
+      try {
+        const res: any = await monday.api(q);
+        const boards: any[] = res?.data?.boards || [];
+        boards.forEach((b) => {
+          (b?.owners || []).forEach(addUser);
+          (b?.subscribers || []).forEach(addUser);
+        });
+      } catch {
+        // essayer variante suivante
+      }
     }
   }
 
@@ -216,37 +319,19 @@ export function buildMentionHtmlBody(
 
 export function getDefaultInboxSettings(): InboxUserSettings {
   return {
-    enableTodo: true,
-    enableMentions: true,
-    enableAlerts: true,
-    enableNews: true,
-    hubFilters: {
-      secteurs: true,
-      qhse: true,
-      atelier: true,
-      direction: true,
-      roadmap: true,
-      news: true,
-      mentions: true,
-    },
     readIds: [],
+    hiddenIds: [],
   };
 }
 
 function sanitizeSettings(raw: any): InboxUserSettings {
-  const def = getDefaultInboxSettings();
-  if (!raw || typeof raw !== 'object') return def;
+  if (!raw || typeof raw !== 'object') return getDefaultInboxSettings();
   return {
-    enableTodo: typeof raw.enableTodo === 'boolean' ? raw.enableTodo : true,
-    enableMentions: typeof raw.enableMentions === 'boolean' ? raw.enableMentions : true,
-    enableAlerts: typeof raw.enableAlerts === 'boolean' ? raw.enableAlerts : true,
-    enableNews: typeof raw.enableNews === 'boolean' ? raw.enableNews : true,
-    hubFilters: {
-      ...def.hubFilters,
-      ...(raw.hubFilters && typeof raw.hubFilters === 'object' ? raw.hubFilters : {}),
-    },
     readIds: Array.isArray(raw.readIds)
       ? raw.readIds.filter((x: any): x is string => typeof x === 'string').slice(-MAX_READ_IDS)
+      : [],
+    hiddenIds: Array.isArray(raw.hiddenIds)
+      ? raw.hiddenIds.filter((x: any): x is string => typeof x === 'string').slice(-MAX_HIDDEN_IDS)
       : [],
   };
 }
@@ -422,19 +507,6 @@ function detectMentionForUser(
   };
 }
 
-function mapRoadmapPoleToHubKey(workspaceText: string): keyof UserHubPermissions | 'global' {
-  const w = norm(workspaceText);
-  if (w.includes('animatrice') || w.includes('secteur')) return 'secteurs';
-  if (w.includes('gros matos') || w.includes('materiel') || w.includes('atelier')) return 'atelier';
-  if (w.includes('vehicule') || w.includes('flotte')) return 'direction';
-  if (w.includes('factur')) return 'facturation';
-  if (w.includes('enchantement') || w.includes('commercial') || w.includes('client')) return 'commercial';
-  if (w.includes('qhse') || w.includes('securit')) return 'qhse';
-  if (w.includes('salarie') || w.includes('rh')) return 'salaries';
-  if (w.includes('finance')) return 'finance';
-  return 'global';
-}
-
 const MONTH_PREVENTIVE_COL_IDS = [
   'boolean_mm8tw6vh', // Jan
   'boolean_mm8t9qw9', // Fev
@@ -463,7 +535,6 @@ export async function fetchInboxFeed(
     userEmail: string;
     isAdmin: boolean;
     permissions: UserHubPermissions;
-    customNews?: CustomNewsItem[];
   }
 ): Promise<InboxFeedResult> {
   const { userName, userEmail, isAdmin, permissions } = params;
@@ -489,18 +560,12 @@ export async function fetchInboxFeed(
 
   const tasks: Array<Promise<void>> = [];
 
-  // 1. @ MENTIONS (200 dernières updates & replies Monday sur 2 pages, dédupliquées, hors SuperMail)
+  // 1. @ MENTIONS (80 dernières updates & replies Monday — rapide et léger, hors SuperMail)
   tasks.push(
     (async () => {
       try {
         const q = `query {
-          u1: updates(limit: 100, page: 1) {
-            id item_id created_at text_body body
-            creator { id name }
-            item { id name board { id name } }
-            replies { id created_at text_body body creator { id name } }
-          }
-          u2: updates(limit: 100, page: 2) {
+          u1: updates(limit: 80, page: 1) {
             id item_id created_at text_body body
             creator { id name }
             item { id name board { id name } }
@@ -508,7 +573,7 @@ export async function fetchInboxFeed(
           }
         }`;
         const res: any = await monday.api(q);
-        const rawUpdates: any[] = [...(res?.data?.u1 || []), ...(res?.data?.u2 || [])];
+        const rawUpdates: any[] = [...(res?.data?.u1 || [])];
         const seenUpdateIds = new Set<string>();
         const seenReplyIds = new Set<string>();
 
@@ -520,10 +585,13 @@ export async function fetchInboxFeed(
           const itemId = String(u.item?.id || u.item_id || '');
           const itemName = (u.item?.name || '').trim() || 'Élément Monday';
           const boardId = String(u.item?.board?.id || '');
+          // Les fils de Communication Interne sont chargés proprement dans la tâche 1b ci-dessous
+          if (boardId === String(BOARD_INTERNAL_COMM_ID)) continue;
           const boardName = (u.item?.board?.name || '').trim() || 'Tableau Monday';
 
+          // Uniquement les @mentions directes (plus de « Mentions d'équipe »)
           const det = detectMentionForUser(u.body || '', u.text_body || '', myUserId, userName);
-          if (det.isDirect || det.isAnyHumanMention) {
+          if (det.isDirect) {
             const creatorName = u.creator?.name || 'Collaborateur';
             const cleanText = (u.text_body || '').replace(/\s+/g, ' ').trim();
             if (cleanText) {
@@ -531,9 +599,9 @@ export async function fetchInboxFeed(
                 id: `mention_u_${uid}`,
                 tab: 'mentions',
                 category: 'mentions',
-                severity: det.isDirect ? 'warning' : 'info',
+                severity: 'warning',
                 hubLabel: boardName,
-                title: `${creatorName} ${det.isDirect ? 'vous a mentionné' : 'a mentionné un membre'}`,
+                title: `${creatorName} vous a mentionné`,
                 subtitle: itemName,
                 body: cleanText.slice(0, 260),
                 author: creatorName,
@@ -541,7 +609,7 @@ export async function fetchInboxFeed(
                 mondayItemId: itemId || undefined,
                 mondayBoardId: boardId || undefined,
                 mondayUpdateId: uid,
-                isDirectMention: det.isDirect,
+                isDirectMention: true,
               });
             }
           }
@@ -552,7 +620,7 @@ export async function fetchInboxFeed(
             seenReplyIds.add(rid);
 
             const rDet = detectMentionForUser(r.body || '', r.text_body || '', myUserId, userName);
-            if (rDet.isDirect || rDet.isAnyHumanMention) {
+            if (rDet.isDirect) {
               const creatorName = r.creator?.name || 'Collaborateur';
               const cleanText = (r.text_body || '').replace(/\s+/g, ' ').trim();
               if (cleanText) {
@@ -560,9 +628,9 @@ export async function fetchInboxFeed(
                   id: `mention_r_${rid}`,
                   tab: 'mentions',
                   category: 'mentions',
-                  severity: rDet.isDirect ? 'warning' : 'info',
+                  severity: 'warning',
                   hubLabel: boardName,
-                  title: `${creatorName} ${rDet.isDirect ? 'vous a mentionné en réponse' : 'a répondu avec une mention'}`,
+                  title: `${creatorName} vous a mentionné en réponse`,
                   subtitle: itemName,
                   body: cleanText.slice(0, 260),
                   author: creatorName,
@@ -570,7 +638,7 @@ export async function fetchInboxFeed(
                   mondayItemId: itemId || undefined,
                   mondayBoardId: boardId || undefined,
                   mondayUpdateId: uid,
-                  isDirectMention: rDet.isDirect,
+                  isDirectMention: true,
                 });
               }
             }
@@ -578,6 +646,60 @@ export async function fetchInboxFeed(
         }
       } catch (err) {
         console.warn('[Inbox] Mentions non disponibles:', err);
+      }
+    })()
+  );
+
+  // 1b. COMMUNICATION INTERNE (Discussions internes + @mentions directes)
+  tasks.push(
+    (async () => {
+      try {
+        const posts = await fetchInternalCommPosts(monday);
+        for (const post of posts) {
+          const allText = [
+            post.title,
+            post.message,
+            ...post.mentionedNames.map((n) => `@${n}`),
+            ...post.replies.map((r) => r.body),
+          ].join(' ');
+          const det = detectMentionForUser('', allText, myUserId, userName);
+          const isMentionedByList = post.mentionedNames.some((mn) => {
+            const mNorm = norm(mn);
+            return (
+              (userNameNorm.length >= 3 && mNorm === userNameNorm) ||
+              (userFirstName.length >= 3 && mNorm.includes(userFirstName))
+            );
+          });
+          const isMentionedById = Boolean(
+            myUserId && (post.mentionedUserIds || []).includes(String(myUserId))
+          );
+          const isDirect = det.isDirect || isMentionedByList || isMentionedById;
+          const latestReply = post.replies.length > 0 ? post.replies[post.replies.length - 1] : null;
+          const lastActivity = latestReply?.createdAt || post.createdAt || post.date;
+
+          items.push({
+            id: `icomm_${post.id}`,
+            tab: 'mentions',
+            category: 'mentions',
+            severity: isDirect ? 'warning' : 'info',
+            hubLabel: `Communication Interne · ${post.category}`,
+            sourceBoardName: 'Communication Interne — Discussions',
+            sourceBoardId: String(BOARD_INTERNAL_COMM_ID),
+            title: post.title,
+            subtitle: `Par ${post.author}${post.replies.length > 0 ? ` · ${post.replies.length} réponse${post.replies.length > 1 ? 's' : ''}` : ''}`,
+            body: (latestReply ? `${latestReply.author} : ${latestReply.body}` : post.message).slice(0, 260),
+            author: post.author,
+            createdAt: lastActivity,
+            mondayItemId: post.id,
+            mondayBoardId: String(BOARD_INTERNAL_COMM_ID),
+            targetView: 'comm_interne',
+            isDirectMention: isDirect,
+            isInternalDiscussion: true,
+            mentionedNames: post.mentionedNames,
+          });
+        }
+      } catch (err) {
+        console.warn('[Inbox] Communication interne non disponible:', err);
       }
     })()
   );
@@ -720,7 +842,8 @@ export async function fetchInboxFeed(
                 pdpOpenList.push({
                   id: String(ch.id),
                   title: ch.name,
-                  meta: anim || undefined,
+                  person: anim || 'Fiona LUCAS',
+                  meta: anim ? `Secteur : ${anim}` : 'Responsable QHSE',
                   badge: pdpStatus || 'À faire',
                   mondayItemId: String(ch.id),
                   mondayBoardId: '1976599627',
@@ -745,6 +868,7 @@ export async function fetchInboxFeed(
                   finContratList.push({
                     id: String(ch.id),
                     title: ch.name,
+                    person: anim || 'Non assigné',
                     meta: `${daysRem >= 0 ? `Dans ${daysRem} j.` : `Dépassé de ${Math.abs(daysRem)} j.`}${cle ? ` · Clé ${cle}` : ''}${hyg ? ` · Hygiène : ${hyg}` : ''}`,
                     badge: fmtShortDateFr(dateFinRaw),
                     mondayItemId: String(ch.id),
@@ -765,6 +889,7 @@ export async function fetchInboxFeed(
               bad3List.push({
                 id: String(ch.id),
                 title: ch.name,
+                person: anim || 'Non assigné',
                 meta: anim || undefined,
                 badge: fmtShortDateFr(lastCtrl) || '3 contrôles',
                 mondayItemId: String(ch.id),
@@ -774,6 +899,7 @@ export async function fetchInboxFeed(
               badOver2MList.push({
                 id: String(ch.id),
                 title: ch.name,
+                person: anim || 'Non assigné',
                 meta: anim || undefined,
                 badge: fmtShortDateFr(lastCtrl),
                 mondayItemId: String(ch.id),
@@ -785,6 +911,7 @@ export async function fetchInboxFeed(
               notSeen11MList.push({
                 id: String(ch.id),
                 title: ch.name,
+                person: anim || 'Non assigné',
                 meta: anim || undefined,
                 badge: fmtShortDateFr(lastCtrl),
                 mondayItemId: String(ch.id),
@@ -799,6 +926,7 @@ export async function fetchInboxFeed(
               visit2MList.push({
                 id: String(ch.id),
                 title: ch.name,
+                person: anim || 'Non assigné',
                 meta: txt2m,
                 mondayItemId: String(ch.id),
                 mondayBoardId: '1976599627',
@@ -813,10 +941,12 @@ export async function fetchInboxFeed(
               category: 'secteurs',
               severity: 'warning',
               hubLabel: 'R. Secteur',
+              sourceBoardName: 'Tableau complet chantier',
+              sourceBoardId: '1976599627',
               title: `${visit2MList.length} visite${visit2MList.length > 1 ? 's' : ''} des 2 mois à planifier`,
               subtitle: visit2MList.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: viewId,
-              targetSection: 'visites',
+              targetSection: 'chantiers',
               count: visit2MList.length,
               details: visit2MList,
             });
@@ -829,10 +959,12 @@ export async function fetchInboxFeed(
               category: 'secteurs',
               severity: 'critical',
               hubLabel: 'R. Secteur',
+              sourceBoardName: 'Tableau complet chantier',
+              sourceBoardId: '1976599627',
               title: 'Fin de contrat (J-15) — Matériel & produits à récupérer',
               subtitle: finContratList.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: viewId,
-              targetSection: 'visites',
+              targetSection: 'chantiers',
               count: finContratList.length,
               details: finContratList,
             });
@@ -844,10 +976,12 @@ export async function fetchInboxFeed(
               category: 'secteurs',
               severity: 'critical',
               hubLabel: 'R. Secteur',
+              sourceBoardName: 'Tableau complet chantier',
+              sourceBoardId: '1976599627',
               title: 'Clients insatisfaits (3 contrôles consécutifs)',
               subtitle: bad3List.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: viewId,
-              targetSection: 'visites',
+              targetSection: 'chantiers',
               count: bad3List.length,
               details: bad3List,
             });
@@ -859,10 +993,12 @@ export async function fetchInboxFeed(
               category: 'secteurs',
               severity: 'warning',
               hubLabel: 'R. Secteur',
+              sourceBoardName: 'Tableau complet chantier',
+              sourceBoardId: '1976599627',
               title: 'Contrôles insatisfaisants (> 2 mois sans revérification)',
               subtitle: badOver2MList.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: viewId,
-              targetSection: 'visites',
+              targetSection: 'chantiers',
               count: badOver2MList.length,
               details: badOver2MList,
             });
@@ -874,6 +1010,8 @@ export async function fetchInboxFeed(
               category: 'secteurs',
               severity: 'warning',
               hubLabel: 'R. Secteur',
+              sourceBoardName: 'Tableau complet chantier',
+              sourceBoardId: '1976599627',
               title: 'Chantiers non vus depuis 11 mois',
               subtitle: notSeen11MList.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: viewId,
@@ -900,6 +1038,7 @@ export async function fetchInboxFeed(
               invDueList.push({
                 id: String(it.id),
                 title: chName,
+                person: anim || 'Non assigné',
                 meta: anim || undefined,
                 badge: dt ? fmtShortDateFr(dt) : 'À planifier',
                 mondayItemId: String(it.id),
@@ -913,8 +1052,10 @@ export async function fetchInboxFeed(
                 category: 'secteurs',
                 severity: 'info',
                 hubLabel: 'R. Secteur · Conso',
+                sourceBoardName: 'Inventaires Consommables',
+                sourceBoardId: '5105902205',
                 title: 'Inventaires consommables à faire',
-                subtitle: `${invDueList.length} site${invDueList.length > 1 ? 's' : ''} (> 182 jours ou jamais faits)`,
+                subtitle: 'Inventaires > 182 jours ou à planifier',
                 targetView: viewId,
                 targetSection: 'inventaire',
                 count: invDueList.length,
@@ -954,6 +1095,7 @@ export async function fetchInboxFeed(
                 stocksList.push({
                   id: String(it.id),
                   title: chName,
+                  person: anim || 'Non assigné',
                   meta: anim || fmtShortDateFr(dt),
                   badge: ecoDir > 0 ? `${Math.round(ecoDir)} €` : 'À récupérer',
                   mondayItemId: String(it.id),
@@ -964,6 +1106,7 @@ export async function fetchInboxFeed(
                 avenantsList.push({
                   id: String(it.id),
                   title: chName,
+                  person: anim || 'Non assigné',
                   meta: anim || fmtShortDateFr(dt),
                   badge: eco12 > 0 ? `${Math.round(eco12)} €/an` : 'Avenant',
                   mondayItemId: String(it.id),
@@ -979,6 +1122,8 @@ export async function fetchInboxFeed(
                 category: 'secteurs',
                 severity: 'info',
                 hubLabel: 'R. Secteur · Conso',
+                sourceBoardName: 'Inventaires Consommables',
+                sourceBoardId: '5105902205',
                 title: 'Stocks à récupérer (suite inventaire)',
                 subtitle: stocksList.slice(0, 2).map((d) => d.title).join(' · '),
                 targetView: viewId,
@@ -994,6 +1139,8 @@ export async function fetchInboxFeed(
                 category: 'secteurs',
                 severity: 'info',
                 hubLabel: 'R. Secteur · Conso',
+                sourceBoardName: 'Inventaires Consommables',
+                sourceBoardId: '5105902205',
                 title: 'Avenants consommables à faire',
                 subtitle: avenantsList.slice(0, 2).map((d) => d.title).join(' · '),
                 targetView: viewId,
@@ -1011,9 +1158,12 @@ export async function fetchInboxFeed(
               category: 'qhse',
               severity: 'info',
               hubLabel: 'QHSE · Plans de Prévention',
+              sourceBoardName: 'Tableau complet chantier (PDP)',
+              sourceBoardId: '1976599627',
               title: 'Plans de Prévention (> 400 H) à finaliser',
               subtitle: pdpOpenList.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: 'qhse_fiona',
+              targetSection: 'pdp',
               count: pdpOpenList.length,
               details: pdpOpenList,
             });
@@ -1088,18 +1238,22 @@ export async function fetchInboxFeed(
                 category: 'qhse',
                 severity: 'warning',
                 hubLabel: 'QHSE · Enquête AT',
+                sourceBoardName: 'Accidents de Travail',
+                sourceBoardId: '5088992112',
                 title: `Enquête AT à réaliser : ${salarie || a.name}`,
                 subtitle: a.name,
                 createdAt: dt || undefined,
                 mondayItemId: String(a.id),
                 mondayBoardId: '5088992112',
                 targetView: 'qhse_fiona',
+                targetSection: 'accidents',
               });
             }
             if (jours > 30) {
               over30List.push({
                 id: String(a.id),
                 title: `${salarie || 'Salarié'} — ${Math.round(jours)} jours d'arrêt`,
+                person: 'Fiona LUCAS',
                 meta: a.name,
                 badge: fmtShortDateFr(dt),
                 mondayItemId: String(a.id),
@@ -1115,9 +1269,12 @@ export async function fetchInboxFeed(
               category: 'qhse',
               severity: 'critical',
               hubLabel: 'QHSE',
+              sourceBoardName: 'Accidents de Travail',
+              sourceBoardId: '5088992112',
               title: 'Arrêts de travail > 30 jours',
               subtitle: over30List.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: 'qhse_fiona',
+              targetSection: 'accidents',
               count: over30List.length,
               details: over30List,
             });
@@ -1142,6 +1299,7 @@ export async function fetchInboxFeed(
               animRemonteesList.push({
                 id: String(p.id),
                 title: p.name,
+                person: pilote || 'Fiona LUCAS',
                 meta: pilote ? `Pilote : ${pilote}` : undefined,
                 badge: priorite || 'En cours',
                 mondayItemId: String(p.id),
@@ -1156,11 +1314,14 @@ export async function fetchInboxFeed(
                 category: 'qhse',
                 severity: norm(priorite).includes('urgent') ? 'critical' : 'info',
                 hubLabel: 'QHSE · PA QSE',
+                sourceBoardName: 'Plan d’Actions QSE',
+                sourceBoardId: '5088996108',
                 title: p.name,
                 subtitle: `Assigné à vous (${pilote})${priorite ? ` · ${priorite}` : ''}`,
                 mondayItemId: String(p.id),
                 mondayBoardId: '5088996108',
                 targetView: 'qhse_fiona',
+                targetSection: 'pa_qse',
               });
             }
 
@@ -1178,11 +1339,14 @@ export async function fetchInboxFeed(
                   category: 'qhse',
                   severity: 'info',
                   hubLabel: 'QHSE · Sous-tâche PA',
+                  sourceBoardName: 'Plan d’Actions QSE',
+                  sourceBoardId: '5088996108',
                   title: sub.name,
                   subtitle: `Action : ${p.name}`,
                   mondayItemId: String(p.id),
                   mondayBoardId: '5088996108',
                   targetView: 'qhse_fiona',
+                  targetSection: 'pa_qse',
                 });
               }
             }
@@ -1195,9 +1359,12 @@ export async function fetchInboxFeed(
               category: 'qhse',
               severity: 'warning',
               hubLabel: 'QHSE',
+              sourceBoardName: 'Plan d’Actions QSE',
+              sourceBoardId: '5088996108',
               title: 'Remontées Animatrices en cours',
               subtitle: animRemonteesList.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: 'qhse_fiona',
+              targetSection: 'animatrices',
               count: animRemonteesList.length,
               details: animRemonteesList,
             });
@@ -1215,6 +1382,7 @@ export async function fetchInboxFeed(
               badTroussesList.push({
                 id: String(t.id),
                 title: `Trousse ${t.name}`,
+                person: aff || 'Fiona LUCAS',
                 meta: aff ? `Affectée à : ${aff}` : 'À vérifier / réapprovisionner',
                 badge: st,
                 mondayItemId: String(t.id),
@@ -1229,9 +1397,12 @@ export async function fetchInboxFeed(
               category: 'qhse',
               severity: 'critical',
               hubLabel: 'QHSE · Trousses',
+              sourceBoardName: 'Gestion des trousses de secours',
+              sourceBoardId: '5109024255',
               title: 'Trousses de secours Incomplètes / Perdues',
               subtitle: badTroussesList.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: 'qhse_fiona',
+              targetSection: 'trousses',
               count: badTroussesList.length,
               details: badTroussesList,
             });
@@ -1284,6 +1455,7 @@ export async function fetchInboxFeed(
               openRepsList.push({
                 id: String(r.id),
                 title: r.name,
+                person: 'Atelier / Christophe',
                 meta: (cv['text_mm8vhwst']?.text || '').trim() || undefined,
                 badge: st,
                 mondayItemId: String(r.id),
@@ -1298,9 +1470,12 @@ export async function fetchInboxFeed(
               category: 'atelier',
               severity: 'critical',
               hubLabel: 'Matériels & Atelier',
+              sourceBoardName: 'Réparation machines',
+              sourceBoardId: '5106693291',
               title: 'Machines en panne / réparation à traiter',
               subtitle: openRepsList.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: 'atelier_erp',
+              targetSection: 'indicators',
               count: openRepsList.length,
               details: openRepsList,
             });
@@ -1316,6 +1491,7 @@ export async function fetchInboxFeed(
               prevList.push({
                 id: String(m.id),
                 title: m.name,
+                person: 'Atelier / Christophe',
                 meta: site || undefined,
                 badge: curMonthName,
                 mondayItemId: String(m.id),
@@ -1330,9 +1506,12 @@ export async function fetchInboxFeed(
               category: 'atelier',
               severity: 'warning',
               hubLabel: 'Matériels & Atelier',
+              sourceBoardName: 'Liste des machines',
+              sourceBoardId: '5106585240',
               title: `Maintenances préventives — ${curMonthName}`,
               subtitle: prevList.slice(0, 2).map((d) => d.title).join(' · '),
               targetView: 'atelier_erp',
+              targetSection: 'agenda',
               count: prevList.length,
               details: prevList,
             });
@@ -1379,6 +1558,7 @@ export async function fetchInboxFeed(
                 geoAlerts.push({
                   id: String(it.id),
                   title: immat,
+                  person: cond || 'Vincent / Direction',
                   meta: cond || undefined,
                   badge: al,
                   mondayItemId: String(it.id),
@@ -1393,9 +1573,12 @@ export async function fetchInboxFeed(
                 category: 'direction',
                 severity: 'warning',
                 hubLabel: 'Véhicules · Géoloc',
+                sourceBoardName: 'Synthèse Géolocalisation',
+                sourceBoardId: '5108497111',
                 title: `Alertes géolocalisation (${latestGroup.title})`,
                 subtitle: geoAlerts.slice(0, 2).map((d) => `${d.title} (${d.badge})`).join(' · '),
                 targetView: 'direction_vincent',
+                targetSection: 'section-geoloc',
                 count: geoAlerts.length,
                 details: geoAlerts,
               });
@@ -1427,7 +1610,6 @@ export async function fetchInboxFeed(
         }`;
         const res: any = await monday.api(q);
         const rmItems: any[] = res?.data?.boards?.[0]?.items_page?.items || [];
-        const deliveredRecent: InboxItem[] = [];
 
         for (const it of rmItems) {
           const cv: Record<string, any> = {};
@@ -1518,6 +1700,7 @@ export async function fetchInboxFeed(
               mondayItemId: String(it.id),
               mondayBoardId: '5105479748',
               targetView: 'roadmap',
+              isDirectAssignment: true,
             });
           } else if (!isDone && isGuillaume && !hasAnyAssignee) {
             // Pour Guillaume : toutes les tâches Roadmap ouvertes (de Laurent, de lui-même ou historiques sans assigné externe)
@@ -1573,95 +1756,603 @@ export async function fetchInboxFeed(
               targetView: 'roadmap',
             });
           }
-
-          if (isDone) {
-            const hubKey = mapRoadmapPoleToHubKey(pole);
-            const allowed = isAdmin || hubKey === 'global' || Boolean(permissions[hubKey]);
-            if (allowed) {
-              let doneIso = it.created_at || '';
-              if (cv['status']?.value) {
-                try {
-                  const p = JSON.parse(cv['status'].value);
-                  if (typeof p?.changed_at === 'string' && p.changed_at) doneIso = p.changed_at;
-                } catch {
-                  // ignore
-                }
-              }
-              const d = daysAgo(doneIso);
-              if (d === null || d <= 21) {
-                deliveredRecent.push({
-                  id: `rm_done_${it.id}`,
-                  tab: 'news',
-                  category: 'roadmap',
-                  severity: 'success',
-                  hubLabel: pole ? `Livré · ${pole}` : 'Nouveauté livrée',
-                  title: it.name.replace(/^\[[^\]]+\]\s*/, ''),
-                  subtitle: 'Nouvelle évolution disponible sur votre Hub',
-                  createdAt: doneIso || undefined,
-                  mondayItemId: String(it.id),
-                  mondayBoardId: '5105479748',
-                  targetView: 'roadmap',
-                });
-              }
-            }
-          }
         }
-
-        deliveredRecent.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        items.push(...deliveredRecent.slice(0, 10));
       } catch (err) {
         console.warn('[Inbox] Roadmap non disponible:', err);
       }
     })()
   );
 
-  // 7. ACTUALITÉS ENTREPRISE
-  tasks.push(
-    (async () => {
-      try {
-        let newsList = params.customNews && params.customNews.length > 0 ? params.customNews : readCachedCustomNews();
-        if (!newsList || newsList.length === 0) {
-          newsList = await fetchCustomNews(monday);
-        }
-        newsList
-          .filter((n) => n.active && !isNewsExpired(n))
-          .slice(0, 8)
-          .forEach((n) => {
+  // 6b. COMMERCIAL / PROSPECTION BREVO (Alerte Contacts Chauds >= 2 e-mails ouverts non encore appelés)
+  if (permissions.commercial) {
+    tasks.push(
+      (async () => {
+        try {
+          const prospection = await fetchProspectionState(false);
+          const insightsByEmail = prospection.insights?.byEmail || {};
+          const hotDetails: InboxAlertDetail[] = [];
+          const seenEmails = new Set<string>();
+
+          for (const c of Object.values(prospection.contacts || {})) {
+            if (c.contactedCommercial) continue;
+            const em = String(c.email || '').trim().toLowerCase();
+            const ins = em ? insightsByEmail[em] : undefined;
+            const stepOpens = Object.values(c.stepStates || {}).filter(
+              (s) => s.status === 'opened' || s.status === 'clicked'
+            ).length;
+            const distinctOpens = Math.max(stepOpens, ins?.distinctOpenedCount || 0);
+            const clicks = Math.max(
+              Object.values(c.stepStates || {}).reduce((acc, s) => acc + (s.clickCount || 0), 0),
+              ins?.clickCount || 0
+            );
+            if (distinctOpens >= 2 || clicks >= 2) {
+              if (em) seenEmails.add(em);
+              hotDetails.push({
+                id: String(c.itemId),
+                title: c.company || c.contactName || c.email || 'Prospect',
+                person: 'Commercial',
+                meta: [c.contactName, c.email].filter(Boolean).join(' · ') || undefined,
+                badge: `${Math.max(distinctOpens, clicks)} ouv.`,
+                mondayItemId: String(c.itemId),
+                mondayBoardId: c.boardId || '5107444289',
+              });
+            }
+          }
+
+          if (hotDetails.length > 0) {
             items.push({
-              id: `news_${n.id}`,
-              tab: 'news',
-              category: 'news',
-              severity: 'info',
-              hubLabel: n.category || 'Actualité',
-              title: n.title,
-              subtitle: n.author ? `Publié par ${n.author}` : 'Journal Groupe Facility',
-              body: n.content.slice(0, 220),
-              author: n.author,
-              createdAt: n.date || undefined,
-              targetView: 'news',
+              id: `comm_hot_leads_${hotDetails.map((d) => d.id).sort().join('_')}`,
+              tab: 'alerts',
+              category: 'commercial',
+              severity: 'warning',
+              hubLabel: 'Commercial · Prospection',
+              sourceBoardName: 'Prospection Brevo',
+              sourceBoardId: '5107444289',
+              title: `${hotDetails.length} contact${hotDetails.length > 1 ? 's' : ''} chaud${hotDetails.length > 1 ? 's' : ''} à rappeler (≥ 2 e-mails ouverts)`,
+              subtitle: hotDetails.slice(0, 2).map((d) => d.title).join(' · '),
+              targetView: 'commercial_contrats',
+              targetSection: 'prospection',
+              count: hotDetails.length,
+              details: hotDetails,
             });
+          }
+        } catch {
+          // non bloquant
+        }
+      })()
+    );
+  }
+
+  // 7. SCANNER DYNAMIQUE UNIVERSEL DES COLONNES "PERSONNES" (type = people) SUR TOUS LES TABLEAUX HUBS
+  // Dès qu'une colonne Personnes existe (ou vient d'être créée) sur n'importe quel tableau d'un Hub autorisé,
+  // les éléments assignés remontent automatiquement dans À faire, Alertes (Format Fiche) & Tableau Alertes Global !
+  const peopleByItemId = new Map<string, string>();
+  const { viewId: secteurViewId } = getAnimatriceViewForUser(userName, userEmail);
+
+  interface MonitoredPeopleBoard {
+    boardId: number;
+    category: InboxCategoryKey;
+    hubLabel: string;
+    targetView?: string;
+    targetSection?: string;
+  }
+
+  const EXCLUDED_NON_HUB_BOARDS = new Set<string>([
+    '5105479748', // Roadmap (déjà géré dans la tâche 6)
+    String(BOARD_INTERNAL_COMM_ID), // Communication Interne (tâche 1b)
+    '5108242953', // Config / permissions Hub Global
+  ]);
+
+  const monitoredPeopleBoards: MonitoredPeopleBoard[] = [];
+  if (canSeeQhse) {
+    monitoredPeopleBoards.push(
+      { boardId: 5109024255, category: 'qhse', hubLabel: 'QHSE · Trousses', targetView: 'qhse_fiona', targetSection: 'trousses' },
+      { boardId: 5109024266, category: 'qhse', hubLabel: 'QHSE · Contrôles Trousses', targetView: 'qhse_fiona', targetSection: 'trousses' },
+      { boardId: 5088996108, category: 'qhse', hubLabel: 'QHSE · PA QSE', targetView: 'qhse_fiona', targetSection: 'pa_qse' },
+      { boardId: 5088992112, category: 'qhse', hubLabel: 'QHSE · Accidents AT/MP', targetView: 'qhse_fiona', targetSection: 'accidents' },
+      { boardId: 5088695387, category: 'qhse', hubLabel: 'QHSE · Décisions', targetView: 'qhse_fiona', targetSection: 'overview' }
+    );
+  }
+  if (permissions.secteurs) {
+    monitoredPeopleBoards.push(
+      { boardId: 1976599627, category: 'secteurs', hubLabel: 'R. Secteur · Chantiers', targetView: secteurViewId, targetSection: 'chantiers' },
+      { boardId: 5105902205, category: 'secteurs', hubLabel: 'R. Secteur · Conso', targetView: secteurViewId, targetSection: 'inventaire' },
+      { boardId: 5044808167, category: 'secteurs', hubLabel: 'R. Secteur · Messages', targetView: secteurViewId, targetSection: 'chantiers' },
+      { boardId: 1977798116, category: 'secteurs', hubLabel: 'R. Secteur · Visites', targetView: secteurViewId, targetSection: 'visites' }
+    );
+  }
+  if (permissions.atelier) {
+    monitoredPeopleBoards.push(
+      { boardId: 5106693291, category: 'atelier', hubLabel: 'Matériels · Réparations', targetView: 'atelier_erp', targetSection: 'indicators' },
+      { boardId: 5106585240, category: 'atelier', hubLabel: 'Matériels · Parc', targetView: 'atelier_erp', targetSection: 'agenda' },
+      { boardId: 5107262948, category: 'atelier', hubLabel: 'Matériels · Contrôles', targetView: 'atelier_erp', targetSection: 'inspection' }
+    );
+  }
+  if (permissions.direction) {
+    monitoredPeopleBoards.push(
+      { boardId: 5108497111, category: 'direction', hubLabel: 'Véhicules · Géoloc', targetView: 'direction_vincent', targetSection: 'section-geoloc' },
+      { boardId: 5092005027, category: 'direction', hubLabel: 'Véhicules · Flotte', targetView: 'direction_vincent', targetSection: 'suivi-vehicules' }
+    );
+  }
+  if (permissions.facturation) {
+    monitoredPeopleBoards.push(
+      { boardId: 5092124669, category: 'facturation', hubLabel: 'Facturation · Véhicules', targetView: 'atelier_vehicules', targetSection: 'saisie-vehicule' }
+    );
+  }
+  if (permissions.commercial) {
+    monitoredPeopleBoards.push(
+      { boardId: 5107444289, category: 'commercial', hubLabel: 'Commercial · Prospection', targetView: 'commercial_contrats', targetSection: 'prospection' }
+    );
+  }
+  if (permissions.salaries) {
+    monitoredPeopleBoards.push(
+      { boardId: 5108574616, category: 'salaries', hubLabel: 'Enchantement Salarié', targetView: 'salaries_rh', targetSection: 'annuaire' },
+      { boardId: 5108574626, category: 'salaries', hubLabel: 'Enchantement Salarié · Suivi', targetView: 'salaries_rh', targetSection: 'dossier' }
+    );
+  }
+
+  if (monitoredPeopleBoards.length > 0) {
+    tasks.push(
+      (async () => {
+        try {
+          const idList = monitoredPeopleBoards.map((b) => b.boardId).join(', ');
+          const schemaCacheKey = `${myUserId || 'anon'}:${idList}`;
+          let boardsWithPeople: Array<{
+            id: string;
+            name: string;
+            peopleCols: Array<{ id: string; title: string }>;
+            statusColId?: string;
+            cfg: MonitoredPeopleBoard;
+          }> = [];
+
+          // Cache schéma 15 min : évite de relire boards(limit: 25) + colonnes à chaque rafraîchissement !
+          if (
+            peopleBoardSchemaCache &&
+            peopleBoardSchemaCache.key === schemaCacheKey &&
+            Date.now() - peopleBoardSchemaCache.ts < 15 * 60 * 1000
+          ) {
+            boardsWithPeople = peopleBoardSchemaCache.boards;
+          } else {
+            const metaRes: any = await monday.api(`query {
+              known: boards(ids: [${idList}]) {
+                id
+                name
+                columns { id title type }
+              }
+              recent: boards(limit: 25, state: active, order_by: used_at) {
+                id
+                name
+                type
+                columns { id title type }
+                owners { id }
+                subscribers { id }
+              }
+            }`);
+            const knownMeta: any[] = metaRes?.data?.known || [];
+            const recentMeta: any[] = metaRes?.data?.recent || [];
+            const boardCfgById = new Map(monitoredPeopleBoards.map((b) => [String(b.boardId), b]));
+            const seenBoardIds = new Set<string>();
+
+            const registerBoard = (b: any, cfg: MonitoredPeopleBoard) => {
+              const bid = String(b.id);
+              if (seenBoardIds.has(bid)) return;
+              const cols: any[] = b.columns || [];
+              const peopleCols = cols
+                .filter((c) => c.type === 'people')
+                .map((c) => ({ id: String(c.id), title: String(c.title || 'Personnes') }));
+              if (peopleCols.length === 0) return;
+              seenBoardIds.add(bid);
+              const statusCol =
+                cols.find((c) => c.type === 'status' && /statut|status|etat|état/i.test(String(c.title || ''))) ||
+                cols.find((c) => c.type === 'status');
+              boardsWithPeople.push({
+                id: bid,
+                name: String(b.name || cfg.hubLabel).trim(),
+                peopleCols,
+                statusColId: statusCol ? String(statusCol.id) : undefined,
+                cfg,
+              });
+            };
+
+            for (const b of knownMeta) {
+              const cfg = boardCfgById.get(String(b.id));
+              if (cfg) registerBoard(b, cfg);
+            }
+
+            let extraAdded = 0;
+            for (const b of recentMeta) {
+              if (extraAdded >= 8) break;
+              const bid = String(b.id);
+              if (b.type !== 'board' || seenBoardIds.has(bid) || boardCfgById.has(bid) || EXCLUDED_NON_HUB_BOARDS.has(bid)) {
+                continue;
+              }
+              const isMember =
+                !myUserId ||
+                (b.owners || []).some((u: any) => String(u.id) === String(myUserId)) ||
+                (b.subscribers || []).some((u: any) => String(u.id) === String(myUserId));
+              if (!isMember) continue;
+              const before = boardsWithPeople.length;
+              registerBoard(b, {
+                boardId: Number(bid),
+                category: 'other',
+                hubLabel: 'Tableau Monday',
+                targetView: undefined,
+                targetSection: undefined,
+              });
+              if (boardsWithPeople.length > before) extraAdded++;
+            }
+
+            peopleBoardSchemaCache = {
+              ts: Date.now(),
+              key: schemaCacheKey,
+              boards: boardsWithPeople,
+            };
+          }
+
+          if (boardsWithPeople.length === 0) return;
+
+          // Une seule requête GraphQL aliasée sur les tableaux possédant effectivement une colonne Personnes
+          const aliasBlocks = boardsWithPeople.map((bw, idx) => {
+            const colIds = [...bw.peopleCols.map((c) => c.id), ...(bw.statusColId ? [bw.statusColId] : [])]
+              .map((cid) => `"${cid}"`)
+              .join(', ');
+            return `b${idx}: boards(ids: [${bw.id}]) {
+              items_page(limit: 120) {
+                items {
+                  id
+                  name
+                  created_at
+                  updated_at
+                  group { id title }
+                  column_values(ids: [${colIds}]) { id text value }
+                }
+              }
+            }`;
           });
-      } catch {
-        // ignore
-      }
-    })()
-  );
+
+          const dataRes: any = await monday.api(`query { ${aliasBlocks.join('\n')} }`);
+
+          for (let idx = 0; idx < boardsWithPeople.length; idx++) {
+            const bw = boardsWithPeople[idx];
+            const bItems: any[] = dataRes?.data?.[`b${idx}`]?.[0]?.items_page?.items || [];
+            const myAssignedDetails: Array<InboxAlertDetail & { assignedAt?: string }> = [];
+
+            for (const it of bItems) {
+              const gTitle = norm(it.group?.title || '');
+              if (gTitle.includes('clotur') || gTitle.includes('archiv') || gTitle.includes('perdu')) continue;
+
+              const cvMap: Record<string, any> = {};
+              (it.column_values || []).forEach((c: any) => (cvMap[c.id] = c));
+
+              const statusText = bw.statusColId ? String(cvMap[bw.statusColId]?.text || '').trim() : '';
+              const statusNorm = norm(statusText);
+              if (
+                statusNorm === 'fait' ||
+                statusNorm === 'termine' ||
+                statusNorm === 'cloture' ||
+                statusNorm === 'reparee' ||
+                statusNorm === 'annule'
+              ) {
+                continue;
+              }
+
+              const assignedNames = new Set<string>();
+              const assignedIds = new Set<string>();
+              const colTitlesMatched = new Set<string>();
+              let latestChangedAt = '';
+
+              for (const pc of bw.peopleCols) {
+                const cv = cvMap[pc.id];
+                if (!cv) continue;
+                const txt = String(cv.text || '').trim();
+                let foundOnCol = false;
+                if (txt) {
+                  txt
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .forEach((n) => assignedNames.add(n));
+                  foundOnCol = true;
+                }
+                if (cv.value) {
+                  try {
+                    const parsed = JSON.parse(cv.value);
+                    if (typeof parsed?.changed_at === 'string' && parsed.changed_at > latestChangedAt) {
+                      latestChangedAt = parsed.changed_at;
+                    }
+                    if (Array.isArray(parsed?.personsAndTeams)) {
+                      parsed.personsAndTeams.forEach((p: any) => {
+                        if ((!p.kind || p.kind === 'person') && p.id) {
+                          assignedIds.add(String(p.id));
+                          foundOnCol = true;
+                        }
+                      });
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }
+                if (foundOnCol) colTitlesMatched.add(pc.title);
+              }
+
+              if (assignedNames.size === 0 && assignedIds.size === 0) continue;
+
+              const namesStr = Array.from(assignedNames).join(', ');
+              if (namesStr) {
+                peopleByItemId.set(String(it.id), namesStr);
+              }
+
+              const isMeAssigned =
+                Boolean(myUserId && assignedIds.has(String(myUserId))) ||
+                Array.from(assignedNames).some((n) => {
+                  const nn = norm(n);
+                  return (
+                    (userNameNorm.length >= 3 && nn === userNameNorm) ||
+                    (userFirstName.length >= 3 && nn.includes(userFirstName))
+                  );
+                });
+
+              if (!isMeAssigned) continue;
+
+              const colHint = Array.from(colTitlesMatched).join(', ') || 'Personnes';
+              const assignedAt = latestChangedAt || String(it.updated_at || it.created_at || '');
+              myAssignedDetails.push({
+                id: `pa_${bw.id}_${it.id}`,
+                title: String(it.name || '').trim() || `Élément #${it.id}`,
+                person: namesStr || userName,
+                meta: `Colonne ${colHint}`,
+                badge: statusText || 'Assigné',
+                mondayItemId: String(it.id),
+                mondayBoardId: bw.id,
+                assignedAt: assignedAt || undefined,
+              });
+            }
+
+            // 1. Remonte tout en haut de À FAIRE chaque élément directement assigné à l'utilisateur connecté
+            myAssignedDetails.slice(0, 15).forEach((det) => {
+              items.push({
+                id: `people_todo_${bw.id}_${det.mondayItemId}`,
+                tab: 'todo',
+                category: bw.cfg.category,
+                severity: 'warning',
+                hubLabel: bw.cfg.hubLabel,
+                sourceBoardName: bw.name,
+                sourceBoardId: bw.id,
+                title: det.title,
+                subtitle: `Assigné à vous · ${bw.name}${det.badge && det.badge !== 'Assigné' ? ` · ${det.badge}` : ''}`,
+                createdAt: det.assignedAt,
+                mondayItemId: det.mondayItemId,
+                mondayBoardId: bw.id,
+                targetView: bw.cfg.targetView,
+                targetSection: bw.cfg.targetSection,
+                isDirectAssignment: true,
+              });
+            });
+
+            // 2. Remonte uniquement TES assignations personnelles dans ALERTES (zéro bruit des autres collaborateurs)
+            if (myAssignedDetails.length > 0) {
+              const latestAt = myAssignedDetails
+                .map((d) => d.assignedAt || '')
+                .sort()
+                .pop();
+              const alertTitle =
+                myAssignedDetails.length === 1
+                  ? `Assigné à vous : ${myAssignedDetails[0].title}`
+                  : `Éléments qui vous sont assignés — ${bw.name}`;
+              items.push({
+                id: `people_alert_${bw.id}_${myAssignedDetails.map((d) => d.mondayItemId).sort().join('_')}`,
+                tab: 'alerts',
+                category: bw.cfg.category,
+                severity: 'warning',
+                hubLabel: bw.cfg.hubLabel,
+                sourceBoardName: bw.name,
+                sourceBoardId: bw.id,
+                title: alertTitle,
+                createdAt: latestAt || undefined,
+                mondayItemId: myAssignedDetails.length === 1 ? myAssignedDetails[0].mondayItemId : undefined,
+                mondayBoardId: bw.id,
+                targetView: bw.cfg.targetView,
+                targetSection: bw.cfg.targetSection,
+                count: myAssignedDetails.length,
+                details: myAssignedDetails,
+                isDirectAssignment: true,
+              });
+            }
+          }
+        } catch (err) {
+          console.warn('[Inbox] Scanner dynamique colonnes Personnes non disponible:', err);
+        }
+      })()
+    );
+  }
 
   await Promise.all(tasks);
 
+  // Enrichit automatiquement la colonne "Personne" de toutes les autres alertes si une colonne native Personnes est remplie sur la fiche
+  if (peopleByItemId.size > 0) {
+    for (const item of items) {
+      if (!item.details) continue;
+      for (const d of item.details) {
+        if (d.mondayItemId && peopleByItemId.has(d.mondayItemId)) {
+          d.person = peopleByItemId.get(d.mondayItemId);
+        }
+      }
+    }
+  }
+
+  const tabRank: Record<InboxTab, number> = { todo: 0, mentions: 1, alerts: 2 };
   const sevRank: Record<InboxSeverity, number> = { critical: 0, warning: 1, info: 2, success: 3 };
   items.sort((a, b) => {
-    if (a.tab === 'mentions' && b.tab === 'mentions') {
+    if (tabRank[a.tab] !== tabRank[b.tab]) return tabRank[a.tab] - tabRank[b.tab];
+    if (a.tab === 'mentions') {
       return (b.createdAt || '').localeCompare(a.createdAt || '');
     }
-    if (a.tab === 'news' && b.tab === 'news') {
+    // Dans À faire : tes assignations directes (colonne Personnes sur un Hub ou Boîte à Idées) remontent TOUJOURS en tête !
+    if (a.tab === 'todo') {
+      const aDirect = a.isDirectAssignment ? 0 : 1;
+      const bDirect = b.isDirectAssignment ? 0 : 1;
+      if (aDirect !== bDirect) return aDirect - bDirect;
+      if (sevRank[a.severity] !== sevRank[b.severity]) return sevRank[a.severity] - sevRank[b.severity];
       return (b.createdAt || '').localeCompare(a.createdAt || '');
     }
+    // Dans Alertes : gravité d'abord, puis tes assignations personnelles en tête des avertissements
     if (sevRank[a.severity] !== sevRank[b.severity]) return sevRank[a.severity] - sevRank[b.severity];
+    const aDirect = a.isDirectAssignment ? 0 : 1;
+    const bDirect = b.isDirectAssignment ? 0 : 1;
+    if (aDirect !== bDirect) return aDirect - bDirect;
     return (b.createdAt || '').localeCompare(a.createdAt || '');
   });
 
   return { items, fetchedAt: Date.now() };
+}
+
+/**
+ * Rafraîchissement ultra-léger (uniquement @Mentions + Communication Interne) pour le polling 2 min,
+ * sans relancer le gros scan multi-tableaux qui sature la complexité GraphQL de Monday.
+ */
+export async function fetchInboxMentionsOnly(
+  monday: any,
+  params: { userId?: string; userName: string }
+): Promise<InboxItem[]> {
+  const { userName } = params;
+  const myUserId = params.userId || '';
+  const userNameNorm = norm(userName);
+  const userFirstName = userNameNorm.split(/\s+/).filter(Boolean)[0] || '';
+  const items: InboxItem[] = [];
+
+  await Promise.all([
+    (async () => {
+      try {
+        const res: any = await monday.api(`query {
+          u1: updates(limit: 50, page: 1) {
+            id item_id created_at text_body body
+            creator { id name }
+            item { id name board { id name } }
+            replies { id created_at text_body body creator { id name } }
+          }
+        }`);
+        const rawUpdates: any[] = res?.data?.u1 || [];
+        const seenU = new Set<string>();
+        const seenR = new Set<string>();
+        for (const u of rawUpdates) {
+          const uid = String(u.id || '');
+          if (!uid || seenU.has(uid)) continue;
+          seenU.add(uid);
+          const boardId = String(u.item?.board?.id || '');
+          if (boardId === String(BOARD_INTERNAL_COMM_ID)) continue;
+          const itemId = String(u.item?.id || u.item_id || '');
+          const itemName = (u.item?.name || '').trim() || 'Élément Monday';
+          const boardName = (u.item?.board?.name || '').trim() || 'Tableau Monday';
+
+          const det = detectMentionForUser(u.body || '', u.text_body || '', myUserId, userName);
+          if (det.isDirect) {
+            const creatorName = u.creator?.name || 'Collaborateur';
+            const cleanText = (u.text_body || '').replace(/\s+/g, ' ').trim();
+            if (cleanText) {
+              items.push({
+                id: `mention_u_${uid}`,
+                tab: 'mentions',
+                category: 'mentions',
+                severity: 'warning',
+                hubLabel: boardName,
+                title: `${creatorName} vous a mentionné`,
+                subtitle: itemName,
+                body: cleanText.slice(0, 260),
+                author: creatorName,
+                createdAt: u.created_at,
+                mondayItemId: itemId || undefined,
+                mondayBoardId: boardId || undefined,
+                mondayUpdateId: uid,
+                isDirectMention: true,
+              });
+            }
+          }
+          for (const r of u.replies || []) {
+            const rid = String(r.id || '');
+            if (!rid || seenR.has(rid)) continue;
+            seenR.add(rid);
+            const rDet = detectMentionForUser(r.body || '', r.text_body || '', myUserId, userName);
+            if (rDet.isDirect) {
+              const creatorName = r.creator?.name || 'Collaborateur';
+              const cleanText = (r.text_body || '').replace(/\s+/g, ' ').trim();
+              if (cleanText) {
+                items.push({
+                  id: `mention_r_${rid}`,
+                  tab: 'mentions',
+                  category: 'mentions',
+                  severity: 'warning',
+                  hubLabel: boardName,
+                  title: `${creatorName} vous a mentionné en réponse`,
+                  subtitle: itemName,
+                  body: cleanText.slice(0, 260),
+                  author: creatorName,
+                  createdAt: r.created_at,
+                  mondayItemId: itemId || undefined,
+                  mondayBoardId: boardId || undefined,
+                  mondayUpdateId: uid,
+                  isDirectMention: true,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    })(),
+    (async () => {
+      try {
+        const posts = await fetchInternalCommPosts(monday);
+        for (const post of posts) {
+          const allText = [
+            post.title,
+            post.message,
+            ...post.mentionedNames.map((n) => `@${n}`),
+            ...post.replies.map((r) => r.body),
+          ].join(' ');
+          const det = detectMentionForUser('', allText, myUserId, userName);
+          const isMentionedByList = post.mentionedNames.some((mn) => {
+            const mNorm = norm(mn);
+            return (
+              (userNameNorm.length >= 3 && mNorm === userNameNorm) ||
+              (userFirstName.length >= 3 && mNorm.includes(userFirstName))
+            );
+          });
+          const isMentionedById = Boolean(
+            myUserId && (post.mentionedUserIds || []).includes(String(myUserId))
+          );
+          const isDirect = det.isDirect || isMentionedByList || isMentionedById;
+          const latestReply = post.replies.length > 0 ? post.replies[post.replies.length - 1] : null;
+          const lastActivity = latestReply?.createdAt || post.createdAt || post.date;
+
+          items.push({
+            id: `icomm_${post.id}`,
+            tab: 'mentions',
+            category: 'mentions',
+            severity: isDirect ? 'warning' : 'info',
+            hubLabel: `Communication Interne · ${post.category}`,
+            sourceBoardName: 'Communication Interne — Discussions',
+            sourceBoardId: String(BOARD_INTERNAL_COMM_ID),
+            title: post.title,
+            subtitle: `Par ${post.author}${post.replies.length > 0 ? ` · ${post.replies.length} réponse${post.replies.length > 1 ? 's' : ''}` : ''}`,
+            body: (latestReply ? `${latestReply.author} : ${latestReply.body}` : post.message).slice(0, 260),
+            author: post.author,
+            createdAt: lastActivity,
+            mondayItemId: post.id,
+            mondayBoardId: String(BOARD_INTERNAL_COMM_ID),
+            targetView: 'comm_interne',
+            isDirectMention: isDirect,
+            isInternalDiscussion: true,
+            mentionedNames: post.mentionedNames,
+          });
+        }
+      } catch {
+        // ignore
+      }
+    })(),
+  ]);
+
+  return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 }
 
 export async function replyToMentionUpdate(

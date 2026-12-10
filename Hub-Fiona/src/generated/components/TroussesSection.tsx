@@ -66,7 +66,6 @@ export default function TroussesSection() {
   const todayIso = new Date().toISOString().slice(0, 10);
   const [newCount, setNewCount] = useState(1);
   const [newType, setNewType] = useState('Trousse Binôme (Véhicule)');
-  const [newResp, setNewResp] = useState('Fiona');
   const [affecteInput, setAffecteInput] = useState('');
   const [dateInput, setDateInput] = useState(todayIso);
   const [commentInput, setCommentInput] = useState('');
@@ -142,7 +141,7 @@ export default function TroussesSection() {
       .map(
         (t) => `
         <div class="card">
-          <div class="brand">GROUPE FACILITY · QHSE</div>
+          <div class="brand">GROUPE FACILITY</div>
           <img src="${qrImgUrl(t.qrUrl)}" alt="${t.numero}" />
           <div class="num">${t.numero}</div>
           <div class="sub">${t.type || 'Trousse de secours'}</div>
@@ -152,14 +151,15 @@ export default function TroussesSection() {
       )
       .join('');
     win.document.write(`<!doctype html><html><head><title>QR Codes Trousses de secours</title><style>
-      body{font-family:system-ui,sans-serif;padding:16px;margin:0;color:#0B2D48}
+      *{box-sizing:border-box;color:#000 !important;background:#fff !important}
+      body{font-family:system-ui,sans-serif;padding:16px;margin:0;color:#000;background:#fff}
       .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-      .card{border:1.5px dashed #94a3b8;border-radius:12px;padding:12px;text-align:center;page-break-inside:avoid}
-      .brand{font-size:10px;font-weight:800;letter-spacing:.08em;color:#0097D7;margin-bottom:6px}
-      img{width:130px;height:130px;display:block;margin:0 auto}
-      .num{font-size:18px;font-weight:900;margin-top:6px}
-      .sub{font-size:10px;color:#475569;margin-top:2px}
-      .hint{font-size:9px;color:#64748b;margin-top:4px}
+      .card{border:1px dashed #000;border-radius:10px;padding:12px;text-align:center;page-break-inside:avoid;background:#fff}
+      .brand{font-size:10px;font-weight:800;letter-spacing:.08em;color:#000;margin-bottom:6px}
+      img{width:130px;height:130px;display:block;margin:0 auto;filter:grayscale(100%) contrast(120%)}
+      .num{font-size:18px;font-weight:900;margin-top:6px;color:#000}
+      .sub{font-size:10px;color:#000;margin-top:2px}
+      .hint{font-size:9px;color:#000;margin-top:4px}
       @media print{body{padding:0}}
     </style></head><body><div class="grid">${cards}</div><script>window.onload=()=>setTimeout(()=>window.print(),400);</script></body></html>`);
     win.document.close();
@@ -174,7 +174,7 @@ export default function TroussesSection() {
         const count = Math.max(1, Math.min(20, newCount));
         for (let i = 0; i < count; i++) {
           const num = `TS-${String(start + i).padStart(4, '0')}`;
-          await createTrousse({ numero: num, type: newType, responsable: newResp });
+          await createTrousse({ numero: num, type: newType });
         }
         toast.success(`${count} trousse${count > 1 ? 's' : ''} créée${count > 1 ? 's' : ''} !`);
       } else if (modal.kind === 'attribuer') {
@@ -192,7 +192,7 @@ export default function TroussesSection() {
           return;
         }
         await declarerUtilisationTrousse(modal.item, dateInput, commentInput.trim());
-        toast.success(`Utilisation enregistrée — ${modal.item.numero} passée en rouge (Fiona notifiée)`);
+        toast.success(`Utilisation enregistrée — ${modal.item.numero} passée en rouge`);
       } else if (modal.kind === 'controle') {
         await controlerTrousse(
           modal.item,
@@ -448,7 +448,7 @@ export default function TroussesSection() {
                             setModal({ kind: 'utilisation', item: t });
                           }}
                           className="rounded-lg border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-bold text-red-700 hover:bg-red-100"
-                          title="Déclarer une utilisation (passe en rouge + notif Fiona)"
+                          title="Déclarer une utilisation (passe en rouge)"
                         >
                           <AlertTriangle className="h-3.5 w-3.5 inline mr-0.5" />
                           Utilisée
@@ -593,21 +593,6 @@ export default function TroussesSection() {
                         ]}
                       />
                     </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">Responsable</label>
-                      <CustomSelect
-                        value={newResp}
-                        onChange={setNewResp}
-                        className="w-full"
-                        options={[
-                          { value: 'Fiona', label: 'Fiona', dotColor: '#ec4899' },
-                          { value: 'Natacha', label: 'Natacha', dotColor: '#f59e0b' },
-                          { value: 'Ketty', label: 'Ketty', dotColor: '#10b981' },
-                          { value: 'Emilie', label: 'Emilie', dotColor: '#3b82f6' },
-                          { value: 'Laurent', label: 'Laurent', dotColor: '#0B2D48' },
-                        ]}
-                      />
-                    </div>
                   </>
                 )}
 
@@ -666,7 +651,7 @@ export default function TroussesSection() {
                       />
                     </div>
                     <p className="rounded-lg bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700">
-                      La trousse passera automatiquement en rouge (À réapprovisionner) et Fiona sera notifiée.
+                      La trousse passera automatiquement en rouge (À réapprovisionner).
                     </p>
                   </>
                 )}
@@ -736,7 +721,7 @@ export default function TroussesSection() {
                         className="w-full"
                         options={[
                           { value: 'Restituée', label: 'Restituée (retour en Stock)', dotColor: '#10b981' },
-                          { value: 'Perdue', label: 'Perdue (alerte Fiona)', dotColor: '#ef4444' },
+                          { value: 'Perdue', label: 'Perdue (alerte)', dotColor: '#ef4444' },
                           { value: 'Détériorée', label: 'Détériorée', dotColor: '#f59e0b' },
                         ]}
                       />

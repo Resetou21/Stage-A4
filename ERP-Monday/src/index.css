@@ -204,7 +204,7 @@ h1, h2, h3, h4, h5, h6, .font-title {
 .facility-tabs-nav {
   display: flex;
   gap: 12px;
-  margin-bottom: 26px;
+  margin-bottom: 14px;
   border-bottom: 1.5px solid #E2EEF5;
   padding-bottom: 14px;
   flex-wrap: wrap;
@@ -220,6 +220,61 @@ h1, h2, h3, h4, h5, h6, .font-title {
   font-size: 14px;
   cursor: pointer;
   transition: all 0.15s ease;
+}
+
+/* Barre d'actions Parc Machines (Ajouter / Modifier / Sortie) — Toujours visible sur PC & Mobile */
+.erp-machine-actions-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin: -10px 0 18px 0;
+  flex-wrap: wrap;
+}
+.erp-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 15px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  font-weight: 800;
+  font-family: 'Ruda', sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+  touch-action: manipulation;
+}
+.erp-action-btn-add {
+  border: none;
+  background-color: #00C875;
+  color: #FFFFFF;
+  box-shadow: 0 3px 12px rgba(0, 200, 117, 0.32);
+}
+.erp-action-btn-add:hover {
+  background-color: #00B469;
+  transform: translateY(-1px);
+}
+.erp-action-btn-edit {
+  border: 1.5px solid #BAE6FD;
+  background-color: #F0F9FF;
+  color: #0369A1;
+}
+.erp-action-btn-edit:hover {
+  background-color: #E0F2FE;
+  border-color: #39A9DC;
+  transform: translateY(-1px);
+}
+.erp-action-btn-delete {
+  border: 1.5px solid #FECACA;
+  background-color: #FEF2F2;
+  color: #DC2626;
+}
+.erp-action-btn-delete:hover {
+  background-color: #FEE2E2;
+  border-color: #F87171;
+  transform: translateY(-1px);
 }
 
 /* Cartes d'étapes de la fiche de contrôle */
@@ -416,6 +471,41 @@ h1, h2, h3, h4, h5, h6, .font-title {
     gap: 6px !important;
   }
 
+  .facility-tabs-wrapper {
+    margin-bottom: 10px !important;
+  }
+
+  /* Barre d'actions Parc Machines : Grille tactile 3 colonnes pleine largeur, jamais cachée ! */
+  .erp-machine-actions-bar {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 7px !important;
+    margin: 0 0 14px 0 !important;
+  }
+  .erp-action-btn {
+    width: 100% !important;
+    min-height: 42px !important;
+    padding: 8px 6px !important;
+    font-size: 12px !important;
+    gap: 5px !important;
+    border-radius: 10px !important;
+  }
+
+  /* Évite le zoom automatique iOS Safari à la saisie dans les champs modales */
+  .erp-mobile-input {
+    font-size: 16px !important;
+  }
+
+  /* Toast notification centré au-dessus de la barre flottante Monday sur smartphone */
+  .facility-toast-popup {
+    left: 12px !important;
+    right: 12px !important;
+    bottom: 88px !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    padding: 12px 14px !important;
+  }
+
   /* Sélecteur de machine : Modal Sheet pleine vue sur Mobile (avec dégagement barre Monday) */
   .machine-select-overlay {
     position: fixed !important;
@@ -443,14 +533,26 @@ h1, h2, h3, h4, h5, h6, .font-title {
     overflow: hidden !important;
   }
   .erp-modal-overlay {
-    padding: 10px 10px 104px !important;
-    align-items: flex-start !important;
+    padding: 8px 8px 94px !important;
+    align-items: flex-end !important;
     overflow-y: auto !important;
   }
   .erp-modal-sheet {
-    max-height: calc(100dvh - 114px) !important;
+    max-height: calc(100dvh - 102px) !important;
+    border-radius: 16px !important;
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch !important;
+  }
+  .erp-modal-sheet.erp-modal-sheet-flex {
+    overflow: hidden !important;
+  }
+  .erp-modal-footer {
+    padding: 10px 14px !important;
+  }
+  .erp-modal-footer button {
+    flex: 1 1 0 !important;
+    min-height: 44px !important;
+    justify-content: center !important;
   }
   .machine-select-mobile-header {
     display: flex !important;

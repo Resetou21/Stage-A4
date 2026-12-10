@@ -1,7 +1,9 @@
 import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import { getSecret } from '../config/secrets';
+import { invalidateBrevoInsightsCache } from '../services/brevo';
 import { applyBrevoTrackingEvent, BrevoTrackingUpdate } from '../services/monday';
+import { recordWebhookStepEvent } from '../services/prospectionStore';
 import { logger } from '../utils/logger';
 
 export const brevoWebhookRouter = Router();
@@ -13,14 +15,42 @@ interface BrevoWebhookPayload {
   link?: string;
   ts_event?: number;
   ts?: number;
+  'message-id'?: string;
+  messageId?: string;
 }
 
-const SUPPORTED_EVENTS = new Set<BrevoTrackingUpdate['event']>([
-  'unique_opened',
-  'click',
-  'hard_bounce',
-  'unsubscribed',
-]);
+function normalizeWebhookEvent(rawEvent: string): BrevoTrackingUpdate['event'] | null {
+  if (
+    rawEvent === 'opened' ||
+    rawEvent === 'unique_opened' ||
+    rawEvent === 'first_opening' ||
+    rawEvent === 'proxy_open' ||
+    rawEvent === 'unique_proxy_open' ||
+    rawEvent === 'unique_proxy_opened' ||
+    rawEvent === 'loaded_by_proxy'
+  ) {
+    return 'unique_opened';
+  }
+  if (rawEvent === 'click' || rawEvent === 'clicks') return 'click';
+  if (
+    rawEvent === 'hard_bounce' ||
+    rawEvent === 'hard_bounces' ||
+    rawEvent === 'invalid_email' ||
+    rawEvent === 'invalid' ||
+    rawEvent === 'blocked'
+  ) {
+    return 'hard_bounce';
+  }
+  if (
+    rawEvent === 'unsubscribed' ||
+    rawEvent === 'unsubscribe' ||
+    rawEvent === 'spam' ||
+    rawEvent === 'complaint'
+  ) {
+    return 'unsubscribed';
+  }
+  return null;
+}
 
 function safeCompareSecret(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, 'utf8');
@@ -56,7 +86,13 @@ function isAuthorizedRequest(req: Request): boolean {
   return false;
 }
 
-function extractBoardAndItemFromTags(payload: BrevoWebhookPayload): { boardId?: string; itemId?: string } {
+function extractRoutingFromTags(payload: BrevoWebhookPayload): {
+  boardId?: string;
+  itemId?: string;
+  subboardId?: string;
+  subitemId?: string;
+  stepId?: string;
+} {
   const tags: string[] = [];
   if (Array.isArray(payload.tags)) {
     tags.push(...payload.tags.map((t) => String(t).trim()));
@@ -67,6 +103,9 @@ function extractBoardAndItemFromTags(payload: BrevoWebhookPayload): { boardId?: 
 
   let boardId: string | undefined;
   let itemId: string | undefined;
+  let subboardId: string | undefined;
+  let subitemId: string | undefined;
+  let stepId: string | undefined;
 
   for (const tag of tags) {
     if (tag.startsWith('board:')) {
@@ -75,10 +114,19 @@ function extractBoardAndItemFromTags(payload: BrevoWebhookPayload): { boardId?: 
     } else if (tag.startsWith('item:')) {
       const val = tag.slice('item:'.length).trim();
       if (/^\d+$/.test(val)) itemId = val;
+    } else if (tag.startsWith('subboard:')) {
+      const val = tag.slice('subboard:'.length).trim();
+      if (/^\d+$/.test(val)) subboardId = val;
+    } else if (tag.startsWith('subitem:')) {
+      const val = tag.slice('subitem:'.length).trim();
+      if (/^\d+$/.test(val)) subitemId = val;
+    } else if (tag.startsWith('step:')) {
+      const val = tag.slice('step:'.length).trim();
+      if (val) stepId = val;
     }
   }
 
-  return { boardId, itemId };
+  return { boardId, itemId, subboardId, subitemId, stepId };
 }
 
 /**
@@ -94,30 +142,77 @@ brevoWebhookRouter.post('/brevo-webhook', async (req: Request, res: Response) =>
 
   const payload = (req.body || {}) as BrevoWebhookPayload;
   const rawEvent = String(payload.event || '').trim().toLowerCase();
+  const normalizedEvent = normalizeWebhookEvent(rawEvent);
 
-  if (!SUPPORTED_EVENTS.has(rawEvent as BrevoTrackingUpdate['event'])) {
+  if (!normalizedEvent) {
     logger.info('Événement Brevo ignoré (non suivi)', { event: rawEvent || 'unknown' });
     return res.status(200).json({ ok: true, ignored: true, event: rawEvent });
   }
 
-  const { boardId, itemId } = extractBoardAndItemFromTags(payload);
+  const { boardId, itemId, subboardId, subitemId, stepId } = extractRoutingFromTags(payload);
   if (!boardId || !itemId) {
     logger.info('Webhook Brevo sans tags board:/item: — ignoré', { event: rawEvent });
     return res.status(200).json({ ok: true, ignored: true, reason: 'missing_routing_tags' });
   }
 
   try {
-    const result = await applyBrevoTrackingEvent(boardId, itemId, {
-      event: rawEvent as BrevoTrackingUpdate['event'],
+    const tsNum = typeof payload.ts_event === 'number' ? payload.ts_event : payload.ts;
+    const tsIso =
+      typeof tsNum === 'number' && Number.isFinite(tsNum)
+        ? new Date(tsNum > 1e12 ? tsNum : tsNum * 1000).toISOString()
+        : new Date().toISOString();
+    const messageId = String(payload['message-id'] || payload.messageId || '').trim() || undefined;
+    const trackingPayload: BrevoTrackingUpdate = {
+      event: normalizedEvent,
       link: typeof payload.link === 'string' ? payload.link : undefined,
-      tsEvent: typeof payload.ts_event === 'number' ? payload.ts_event : payload.ts,
-    });
+      tsEvent: tsNum,
+    };
 
-    logger.info('Webhook Brevo appliqué dans Monday', {
+    // 1. Mise à jour de la fiche prospect parente (statut global)
+    const result = await applyBrevoTrackingEvent(boardId, itemId, trackingPayload);
+
+    // 2. Mise à jour du sous-élément dédié à CET e-mail précis (suivi multi-templates indépendant !)
+    let subitemUpdatedFields: string[] = [];
+    if (subboardId && subitemId) {
+      try {
+        const subRes = await applyBrevoTrackingEvent(subboardId, subitemId, trackingPayload);
+        subitemUpdatedFields = subRes.updatedFields;
+      } catch (e) {
+        logger.warn('Échec mise à jour tracking sous-élément', {
+          subboardId,
+          subitemId,
+          error: e instanceof Error ? e.message : 'unknown',
+        });
+      }
+    }
+
+    // 3. Mise à jour en temps réel de l'enveloppe étape dans le Hub Commercial
+    invalidateBrevoInsightsCache();
+    await recordWebhookStepEvent({
       boardId,
       itemId,
+      stepId,
+      event: normalizedEvent === 'unique_opened' ? 'opened' : normalizedEvent,
+      link: typeof payload.link === 'string' ? payload.link : undefined,
+      messageId,
+      tsIso,
+    }).catch((e) => {
+      logger.warn('Échec mise à jour stepState sur webhook', {
+        itemId,
+        stepId,
+        error: e instanceof Error ? e.message : 'unknown',
+      });
+    });
+
+    logger.info('Webhook Brevo appliqué dans Monday (parent + sous-élément) + Prospection', {
+      boardId,
+      itemId,
+      subitemId: subitemId || null,
+      stepId,
       event: rawEvent,
+      normalizedEvent,
       updatedFields: result.updatedFields,
+      subitemUpdatedFields,
       skippedDowngrade: result.skippedDowngrade,
     });
 
@@ -125,8 +220,12 @@ brevoWebhookRouter.post('/brevo-webhook', async (req: Request, res: Response) =>
       ok: true,
       boardId,
       itemId,
+      subitemId: subitemId || null,
+      stepId: stepId || null,
       event: rawEvent,
+      normalizedEvent,
       updatedFields: result.updatedFields,
+      subitemUpdatedFields,
       skippedDowngrade: result.skippedDowngrade,
     });
   } catch (err) {

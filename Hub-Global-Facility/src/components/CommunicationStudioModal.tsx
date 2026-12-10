@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { compressImageForWeb } from '../utils/imageOptimize';
 import {
   Check,
   Eye,
@@ -296,7 +297,8 @@ export default function CommunicationStudioModal({
         let finalImgUrl = customImage.trim() || undefined;
         let workingMap = branding;
         if (customImageFile) {
-          const uploaded = await uploadCustomHubCoverImage(monday, branding, customImageFile);
+          const optFile = await compressImageForWeb(customImageFile, 960, 0.82);
+          const uploaded = await uploadCustomHubCoverImage(monday, branding, optFile);
           if (uploaded.imageUrl) {
             finalImgUrl = uploaded.imageUrl;
             setCustomImage(uploaded.imageUrl);
@@ -332,13 +334,18 @@ export default function CommunicationStudioModal({
         return;
       }
 
+      let optimizedImageFile = imageFile;
+      if (imageFile) {
+        optimizedImageFile = await compressImageForWeb(imageFile, isHero ? 1600 : 960, 0.82);
+      }
+
       const saved = await saveBrandingSlot(monday, branding, {
         key: activeSlot.key,
         label: activeSlot.label,
         title,
         description,
         imageUrlText,
-        imageFile,
+        imageFile: optimizedImageFile,
         clearUploadedImage: clearUploaded,
         hidden: isHero ? false : hidden,
         subItems: isHero ? undefined : subItemsDraft,

@@ -1,5 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { ChantierCommercial } from '../services/commercialService';
+import {
+  ChantierCommercial,
+  getUniqueLostChantiers,
+  getUniqueNewChantiers,
+} from '../services/commercialService';
 
 const MONTHS_FR = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc'];
 
@@ -15,8 +19,6 @@ const getCaSortWeight = (label: string): number => {
   if (l.includes('non renseign')) return 99;
   return 50;
 };
-
-const fmt = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 }).format(n);
 
 /* ============================================================================
  * 1. GRAPHIQUE SVG INTERACTIF : GAINS VS PERTES (MENSUEL OU ANNUEL)
@@ -47,31 +49,21 @@ export function GainsLossesBarChart({
     return availableYears[0] || curYr;
   }, [selectedYear, availableYears]);
 
-  const [mode, setMode] = useState<'monthly' | 'yearly'>('monthly');
+  const [mode, setMode] = useState<'monthly' | 'yearly'>('yearly');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const effectiveMode = selectedYear !== 'all' ? 'monthly' : mode;
   const targetYear = selectedYear !== 'all' ? selectedYear : defaultChartYear;
 
+  const uniqueNewItems = useMemo(() => getUniqueNewChantiers(allItems), [allItems]);
+  const uniqueLostItems = useMemo(() => getUniqueLostChantiers(allItems), [allItems]);
+
   const series = useMemo(() => {
     if (effectiveMode === 'yearly') {
       const yrs = [...availableYears].sort((a, b) => a.localeCompare(b)).slice(-6);
       return yrs.map((yr) => {
-        const gainItems: ChantierCommercial[] = [];
-        const lossItems: ChantierCommercial[] = [];
-        let hGain = 0;
-        let hLoss = 0;
-        allItems.forEach((c) => {
-          if (c.dateDebut.startsWith(yr)) {
-            gainItems.push(c);
-            hGain += c.heuresMois;
-          }
-          const isLost = c.groupId === 'group_mkx4z7nh' || c.groupId === 'group_mkzbvaee';
-          if (isLost && c.dateFin.startsWith(yr)) {
-            lossItems.push(c);
-            hLoss += c.heuresMois;
-          }
-        });
+        const gainItems = uniqueNewItems.filter((c) => c.dateDebut.startsWith(yr));
+        const lossItems = uniqueLostItems.filter((c) => c.dateFin.startsWith(yr));
         return {
           label: yr,
           fullLabel: `Année ${yr}`,
@@ -80,29 +72,14 @@ export function GainsLossesBarChart({
           gainItems,
           lossItems,
           net: gainItems.length - lossItems.length,
-          hGain,
-          hLoss,
         };
       });
     }
 
     return MONTHS_FR.map((label, idx) => {
       const prefix = `${targetYear}-${String(idx + 1).padStart(2, '0')}`;
-      const gainItems: ChantierCommercial[] = [];
-      const lossItems: ChantierCommercial[] = [];
-      let hGain = 0;
-      let hLoss = 0;
-      allItems.forEach((c) => {
-        if (c.dateDebut.startsWith(prefix)) {
-          gainItems.push(c);
-          hGain += c.heuresMois;
-        }
-        const isLost = c.groupId === 'group_mkx4z7nh' || c.groupId === 'group_mkzbvaee';
-        if (isLost && c.dateFin.startsWith(prefix)) {
-          lossItems.push(c);
-          hLoss += c.heuresMois;
-        }
-      });
+      const gainItems = uniqueNewItems.filter((c) => c.dateDebut.startsWith(prefix));
+      const lossItems = uniqueLostItems.filter((c) => c.dateFin.startsWith(prefix));
       return {
         label,
         fullLabel: `${label} ${targetYear}`,
@@ -111,11 +88,9 @@ export function GainsLossesBarChart({
         gainItems,
         lossItems,
         net: gainItems.length - lossItems.length,
-        hGain,
-        hLoss,
       };
     });
-  }, [allItems, effectiveMode, targetYear, availableYears]);
+  }, [uniqueNewItems, uniqueLostItems, effectiveMode, targetYear, availableYears]);
 
   const allSeriesGains = useMemo(() => series.flatMap((s) => s.gainItems), [series]);
   const allSeriesLosses = useMemo(() => series.flatMap((s) => s.lossItems), [series]);
@@ -158,7 +133,7 @@ export function GainsLossesBarChart({
             Dynamique Gains vs Pertes {effectiveMode === 'monthly' ? `(${targetYear})` : '(Par année)'}
           </h3>
           <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
-            Dates « ➕ chantiers » (gains) vs « ➖ chantiers » (arrêts) — cliquez sur une période pour vérifier
+            Gains (« ➕ chantiers ») vs Pertes (« ➖ chantiers ») dédupliqués — cliquez pour vérifier
           </p>
         </div>
 
@@ -475,11 +450,25 @@ export function CaDonutChart({
         gap: '12px',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
         <div>
-          <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15.5px', fontWeight: 900, color: '#1B4565' }}>
-            Répartition par Tranche de CA
-          </h3>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15.5px', fontWeight: 900, color: '#1B4565' }}>
+              Répartition par Tranche de CA
+            </h3>
+            <span
+              style={{
+                fontSize: '10px',
+                fontWeight: 800,
+                padding: '2px 7px',
+                borderRadius: '999px',
+                backgroundColor: '#EBF6FC',
+                color: '#3989B7',
+              }}
+            >
+              Parc actuel
+            </span>
+          </div>
           <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
             Cliquez sur une tranche pour filtrer les chantiers
           </p>
@@ -559,11 +548,6 @@ export function CaDonutChart({
             <span style={{ fontSize: '10px', fontWeight: 800, color: '#3989B7', marginTop: '3px' }}>
               {focusedSlice ? `${Math.round(focusedSlice.pct)}% du parc` : 'chantiers actifs'}
             </span>
-            {focusedSlice && focusedSlice.hours > 0 && (
-              <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#64748B', marginTop: '2px' }}>
-                {fmt(focusedSlice.hours)} h/m
-              </span>
-            )}
           </div>
         </div>
 
@@ -612,7 +596,7 @@ export function CaDonutChart({
 }
 
 /* ============================================================================
- * 3. COMPARATIF VISUEL PAR SECTEUR ANIMATRICE (CHANTIERS + VOLUME HORAIRE)
+ * 3. COMPARATIF VISUEL PAR SECTEUR ANIMATRICE (CHANTIERS EN COURS)
  * ==========================================================================*/
 interface SectorBalanceChartProps {
   activeChantiers: ChantierCommercial[];
@@ -627,33 +611,31 @@ export function SectorBalanceChart({
   onSelectAnim,
   onInspectSector,
 }: SectorBalanceChartProps) {
-  const [metric, setMetric] = useState<'count' | 'hours'>('count');
-
   const sectors = useMemo(() => {
     const map = new Map<
       string,
-      { name: string; count: number; hours: number; hoursFilledCount: number; sensibles: number; items: ChantierCommercial[] }
+      { name: string; count: number; sensibles: number; hygieneCount: number; items: ChantierCommercial[] }
     >();
     activeChantiers.forEach((c) => {
       const name = c.animateur.trim() || 'Non assigné';
-      const cur = map.get(name) || { name, count: 0, hours: 0, hoursFilledCount: 0, sensibles: 0, items: [] };
+      const cur = map.get(name) || { name, count: 0, sensibles: 0, hygieneCount: 0, items: [] };
       cur.count += 1;
       cur.items.push(c);
-      if (c.heuresMois > 0) {
-        cur.hours += c.heuresMois;
-        cur.hoursFilledCount += 1;
-      }
       if (c.sensible) cur.sensibles += 1;
+      if (c.hasHygiene) cur.hygieneCount += 1;
       map.set(name, cur);
     });
     return Array.from(map.values())
       .filter((s) => s.count > 0)
-      .sort((a, b) => (metric === 'hours' ? b.hours - a.hours || b.count - a.count : b.count - a.count));
-  }, [activeChantiers, metric]);
+      .sort((a, b) => {
+        if (a.name === 'Non assigné') return 1;
+        if (b.name === 'Non assigné') return -1;
+        return b.count - a.count;
+      });
+  }, [activeChantiers]);
 
   const totalCount = Math.max(1, activeChantiers.length);
-  const totalHoursFilled = sectors.reduce((acc, s) => acc + s.hoursFilledCount, 0);
-  const maxVal = Math.max(1, ...sectors.map((s) => (metric === 'hours' ? s.hours : s.count)));
+  const maxVal = Math.max(1, ...sectors.map((s) => s.count));
   const colors = ['#39A9DC', '#3989B7', '#D66927', '#1B4565', '#F7AC37'];
 
   return (
@@ -671,56 +653,32 @@ export function SectorBalanceChart({
       }}
     >
       <div>
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
-          <div>
+        <div style={{ marginBottom: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
-              Charge par Secteur
+              Répartition par Secteur
             </h3>
-            <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
-              Chantiers actifs &amp; heures saisies (Tableau complet chantier)
-            </p>
+            <span
+              style={{
+                fontSize: '10px',
+                fontWeight: 800,
+                padding: '2px 7px',
+                borderRadius: '999px',
+                backgroundColor: '#EBF6FC',
+                color: '#3989B7',
+              }}
+            >
+              Parc actuel
+            </span>
           </div>
-          <div
-            style={{
-              display: 'inline-flex',
-              backgroundColor: '#F4F9FC',
-              border: '1px solid #D7EAF5',
-              borderRadius: '8px',
-              padding: '2px',
-              gap: '2px',
-            }}
-          >
-            {(
-              [
-                { id: 'count', label: 'Chantiers' },
-                { id: 'hours', label: 'Heures' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setMetric(opt.id)}
-                style={{
-                  padding: '3px 8px',
-                  borderRadius: '6px',
-                  border: 'none',
-                  fontSize: '10.5px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                  backgroundColor: metric === opt.id ? '#1B4565' : 'transparent',
-                  color: metric === opt.id ? '#FFFFFF' : '#475569',
-                }}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
+            Chantiers en cours par animatrice (cliquez pour filtrer)
+          </p>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           {sectors.map((s, idx) => {
-            const rawVal = metric === 'hours' ? s.hours : s.count;
-            const pct = rawVal > 0 ? Math.max(8, Math.round((rawVal / maxVal) * 100)) : 0;
+            const pct = s.count > 0 ? Math.max(8, Math.round((s.count / maxVal) * 100)) : 0;
             const sharePct = Math.round((s.count / totalCount) * 100);
             const color = colors[idx % colors.length];
             const isSelected = selectedAnim === s.name;
@@ -740,7 +698,7 @@ export function SectorBalanceChart({
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
                   <span style={{ fontWeight: 800, fontSize: '12.5px', color: '#1B4565' }}>{s.name}</span>
                   <span style={{ fontSize: '12px', fontWeight: 900, color }}>
-                    {metric === 'hours' ? `${fmt(s.hours)} h/mois` : `${s.count} chantiers (${sharePct}%)`}
+                    {s.count} chantiers ({sharePct}%)
                   </span>
                 </div>
                 <div style={{ height: '7px', borderRadius: '999px', backgroundColor: '#EBF6FC', overflow: 'hidden', marginBottom: '6px' }}>
@@ -748,21 +706,8 @@ export function SectorBalanceChart({
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap', fontSize: '11px', color: '#64748B' }}>
                   <span>
-                    {metric === 'hours' ? (
-                      <>
-                        <strong>{s.count}</strong> actifs • <strong>{s.hoursFilledCount}/{s.count}</strong> heures saisies
-                      </>
-                    ) : (
-                      <>
-                        {s.hoursFilledCount > 0 ? (
-                          <>
-                            <strong>{fmt(s.hours)} h/m</strong> ({s.hoursFilledCount}/{s.count} saisis)
-                          </>
-                        ) : (
-                          <span>Heures non saisies sur Monday</span>
-                        )}
-                      </>
-                    )}
+                    <strong style={{ color: s.sensibles > 0 ? '#D66927' : '#64748B' }}>{s.sensibles}</strong> sensible{s.sensibles > 1 ? 's' : ''} •{' '}
+                    <strong style={{ color: '#1B4565' }}>{s.hygieneCount}</strong> hygiène
                   </span>
                   {onInspectSector && (
                     <button
@@ -803,9 +748,9 @@ export function SectorBalanceChart({
           gap: '8px',
         }}
       >
-        <span>Colonne « H par mois » renseignée</span>
+        <span>Total chantiers en cours</span>
         <strong style={{ color: '#1B4565' }}>
-          {totalHoursFilled} / {activeChantiers.length} fiches
+          {activeChantiers.length} fiches
         </strong>
       </div>
     </div>

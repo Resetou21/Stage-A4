@@ -446,64 +446,85 @@ export default function RoadmapModal({
     }
     setLoading(true);
     try {
-      const q = `query {
-        boards(ids: [${BOARD_ROADMAP_ID}]) {
-          items_page(limit: 100) {
-            items {
+      const itemFieldsFragment = `
+        cursor
+        items {
+          id
+          name
+          group { id title }
+          updates(limit: 5) {
+            id
+            body
+            text_body
+            created_at
+            creator {
               id
               name
-              group { id title }
-              updates(limit: 5) {
-                id
-                body
-                text_body
-                created_at
-                creator {
-                  id
+            }
+          }
+          subitems {
+            id
+            name
+            column_values(ids: ["${SUBITEM_STATUS_COL_ID}"]) {
+              id
+              text
+            }
+          }
+          column_values(ids: [
+            "file_mm7wtnz1",
+            "dropdown_mm978xpa",
+            "short_text2v8w5gvp",
+            "color_mm7yntfh",
+            "status",
+            "multi_selectp70jvoio",
+            "date_mm7yphvc",
+            "timerange_mm7wqn4x",
+            "${PEOPLE_COL_ID}"
+          ]) {
+            id
+            text
+            value
+            ... on FileValue {
+              files {
+                ... on FileAssetValue {
                   name
-                }
-              }
-              subitems {
-                id
-                name
-                column_values(ids: ["${SUBITEM_STATUS_COL_ID}"]) {
-                  id
-                  text
-                }
-              }
-              column_values(ids: [
-                "file_mm7wtnz1",
-                "dropdown_mm978xpa",
-                "short_text2v8w5gvp",
-                "color_mm7yntfh",
-                "status",
-                "multi_selectp70jvoio",
-                "date_mm7yphvc",
-                "timerange_mm7wqn4x",
-                "${PEOPLE_COL_ID}"
-              ]) {
-                id
-                text
-                value
-                ... on FileValue {
-                  files {
-                    ... on FileAssetValue {
-                      name
-                      asset {
-                        url
-                        public_url
-                      }
-                    }
+                  asset {
+                    url
+                    public_url
                   }
                 }
               }
             }
           }
         }
+      `;
+
+      const firstQuery = `query {
+        boards(ids: [${BOARD_ROADMAP_ID}]) {
+          items_page(limit: 500) {
+            ${itemFieldsFragment}
+          }
+        }
       }`;
 
-      const res: any = await monday.api(q);
-      const rawItems = res?.data?.boards?.[0]?.items_page?.items || [];
+      const firstRes: any = await monday.api(firstQuery);
+      const firstPage = firstRes?.data?.boards?.[0]?.items_page;
+      const rawItems: any[] = [...(firstPage?.items || [])];
+      let cursor: string | null = firstPage?.cursor || null;
+
+      while (cursor) {
+        const nextQuery = `query ($cursor: String!) {
+          next_items_page(limit: 500, cursor: $cursor) {
+            ${itemFieldsFragment}
+          }
+        }`;
+        const nextRes: any = await monday.api(nextQuery, { variables: { cursor } });
+        const nextPage = nextRes?.data?.next_items_page;
+        if (nextPage?.items?.length) {
+          rawItems.push(...nextPage.items);
+        }
+        cursor = nextPage?.cursor || null;
+      }
 
       const parsed: RoadmapItem[] = rawItems.map((it: any) => {
         const valMap = new Map<string, string>();

@@ -27,6 +27,8 @@ import {
   FileText,
   BellRing,
   Loader2,
+  Pencil,
+  Hash,
 } from 'lucide-react';
 import type { Machine } from '../types';
 import {
@@ -41,6 +43,7 @@ import {
   archiveReferentielPoint,
   fetchSalariesList,
   sendSalarieRuleAlert,
+  extractMachineDescriptif,
 } from '../services/maintenanceApi';
 import { MachineSelect } from './MachineSelect';
 import { TechnicienSelect } from './TechnicienSelect';
@@ -93,6 +96,7 @@ interface InspectionFormProps {
   isModal?: boolean;
   onCloseModal?: () => void;
   onOpenCreateMachineModal?: () => void;
+  onEditMachine?: (machineId: string) => void;
 }
 
 export const InspectionForm: React.FC<InspectionFormProps> = ({
@@ -106,6 +110,7 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
   isModal = false,
   onCloseModal,
   onOpenCreateMachineModal,
+  onEditMachine,
 }) => {
   const [selectedMachineId, setSelectedMachineId] = useState<string>(initialMachineId || '');
 
@@ -230,9 +235,14 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
       .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }, [selectedMachine, realisedControles]);
 
-  // Type et site de la machine sélectionnée
+  // Type, site, N° de série et descriptif de la machine sélectionnée
   const machineType = selectedMachine ? getCol(selectedMachine, 'color_mm8t2mn5') : '';
   const machineSite = selectedMachine ? getCol(selectedMachine, 'dropdown_mm8d4vj2') : '';
+  const machineSerial = selectedMachine ? getCol(selectedMachine, 'dropdown_mm8dt337') : '';
+  const machineDescInfo = useMemo(
+    () => (selectedMachine ? extractMachineDescriptif(selectedMachine) : null),
+    [selectedMachine]
+  );
   const [showAllPoints, setShowAllPoints] = useState<boolean>(false);
 
   // Tous les points de base pour ce type de machine (sans filtre de catégorie)
@@ -814,37 +824,96 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
               <div
                 style={{
                   marginTop: '16px',
-                  padding: '14px 18px',
+                  padding: '14px 16px',
                   borderRadius: '12px',
                   backgroundColor: '#F0F8FD',
                   border: '1px solid #D2E9F6',
                   display: 'flex',
-                  alignItems: 'center',
-                  gap: '18px',
-                  flexWrap: 'wrap',
+                  flexDirection: 'column',
+                  gap: '10px',
                   fontSize: '13px',
                 }}
               >
-                <div>
-                  <span style={{ color: '#3989B7', fontWeight: 600 }}>Type machine :</span>{' '}
-                  <strong style={{ color: '#1B4565', fontFamily: "'Ruda', sans-serif" }}>
-                    {machineType || 'Standard'}
-                  </strong>
-                </div>
-                {machineSite && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '14px',
+                    flexWrap: 'wrap',
+                  }}
+                >
                   <div>
-                    <span style={{ color: '#3989B7', fontWeight: 600 }}>Site d'affectation :</span>{' '}
+                    <span style={{ color: '#3989B7', fontWeight: 600 }}>Type :</span>{' '}
                     <strong style={{ color: '#1B4565', fontFamily: "'Ruda', sans-serif" }}>
-                      {machineSite}
+                      {machineType || 'Standard'}
                     </strong>
                   </div>
-                )}
-                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Sparkles size={16} color="#F7AC37" />
-                  <span style={{ color: '#D66927', fontWeight: 800, fontFamily: "'Ruda', sans-serif" }}>
-                    {dynamicChecklist.length} points de contrôle chargés
-                  </span>
+                  {machineSite && machineSite !== '—' && (
+                    <div>
+                      <span style={{ color: '#3989B7', fontWeight: 600 }}>Site :</span>{' '}
+                      <strong style={{ color: '#1B4565', fontFamily: "'Ruda', sans-serif" }}>
+                        {machineSite}
+                      </strong>
+                    </div>
+                  )}
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                    <Hash size={13} color="#3989B7" />
+                    <span style={{ color: '#3989B7', fontWeight: 600 }}>N° série :</span>{' '}
+                    <strong style={{ color: machineSerial ? '#1B4565' : '#94A3B8', fontFamily: "'Ruda', sans-serif" }}>
+                      {machineSerial || 'Non renseigné'}
+                    </strong>
+                  </div>
+
+                  <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#D66927', fontWeight: 800, fontFamily: "'Ruda', sans-serif", fontSize: '12.5px' }}>
+                      <Sparkles size={15} color="#F7AC37" />
+                      {dynamicChecklist.length} points
+                    </span>
+                    {onEditMachine && (
+                      <button
+                        type="button"
+                        onClick={() => onEditMachine(String(selectedMachine.id))}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '6px 11px',
+                          borderRadius: '8px',
+                          border: '1px solid #93C5FD',
+                          backgroundColor: '#FFFFFF',
+                          color: '#0369A1',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                        title="Modifier la légende, le N° de série, le site ou le descriptif de cette machine"
+                      >
+                        <Pencil size={13} />
+                        Modifier la fiche
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {machineDescInfo?.combinedDisplay && (
+                  <div
+                    style={{
+                      paddingTop: '8px',
+                      borderTop: '1px dashed #CBE4F4',
+                      fontSize: '12px',
+                      color: '#334155',
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: '6px',
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    <FileText size={14} color="#39A9DC" style={{ marginTop: '2px', flexShrink: 0 }} />
+                    <span>
+                      <b style={{ color: '#1B4565' }}>Descriptif :</b> {machineDescInfo.combinedDisplay}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Historique des contrôles techniques effectués sur cette machine */}

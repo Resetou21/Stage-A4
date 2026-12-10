@@ -3,7 +3,7 @@ import { ClipboardList, Frown, Heart, Sun } from 'lucide-react';
 import { cn } from '@lib/utils';
 import { getChantierQuality, getVisitsOverview, getVisitsPlans } from '@generated/server/visits';
 import { Gauge, MonthlyChart } from '@generated/components/VisitsCharts';
-import VisitsTable, { PlansTable } from '@generated/components/VisitsTables';
+import VisitsTable, { PlansTable, type VisitChangePatch } from '@generated/components/VisitsTables';
 import InfoTip from '@generated/components/InfoTip';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@components/ui/dialog';
 
@@ -91,6 +91,32 @@ export default function VisitsSection({ firstName }: { firstName: string }) {
 
     return () => { active = false; };
   }, [firstName]);
+
+  const handleVisitChanged = (patch: VisitChangePatch) => {
+    if (patch.date !== undefined || patch.qualite !== undefined) {
+      setOverview((cur) => {
+        if (!cur) return cur;
+        const applyPatch = (v: Overview['recent'][number]) =>
+          v.id === patch.id
+            ? {
+                ...v,
+                date: patch.date !== undefined ? patch.date : v.date,
+                qualite: patch.qualite !== undefined ? patch.qualite : v.qualite,
+              }
+            : v;
+        return {
+          ...cur,
+          recent: cur.recent.map(applyPatch),
+          monthlyVisits: cur.monthlyVisits.map((m) => m.map(applyPatch)),
+        };
+      });
+    }
+    if (patch.actionAdded) {
+      getVisitsPlans({ data: { firstName } })
+        .then((r) => setPlans(r ?? null))
+        .catch((e) => console.error(e));
+    }
+  };
 
   const sk = <span className="inline-block h-8 w-16 animate-pulse rounded bg-muted align-middle" />;
   const stars = [
@@ -300,7 +326,7 @@ export default function VisitsSection({ firstName }: { firstName: string }) {
         <div className="space-y-4">
           {(!overview || overview.recent.length > 0) && (
             <Panel title="Visites clients des 2 dernières semaines">
-              <VisitsTable visits={overview?.recent ?? null} />
+              <VisitsTable visits={overview?.recent ?? null} editable onVisitChanged={handleVisitChanged} />
             </Panel>
           )}
           {quality && quality.controle2Mois && quality.controle2Mois.length > 0 && (
@@ -331,6 +357,8 @@ export default function VisitsSection({ firstName }: { firstName: string }) {
               visits={[...(overview?.monthlyVisits?.[selectedMonthIdx] ?? [])].sort((a, b) =>
                 (b.date || '').localeCompare(a.date || '')
               )}
+              editable
+              onVisitChanged={handleVisitChanged}
             />
           )}
         </DialogContent>
@@ -396,7 +424,7 @@ export default function VisitsSection({ firstName }: { firstName: string }) {
                     Aucune visite non satisfaisante sur cette période.
                   </p>
                 ) : (
-                  <VisitsTable visits={displayed} />
+                  <VisitsTable visits={displayed} editable onVisitChanged={handleVisitChanged} />
                 )}
               </>
             );

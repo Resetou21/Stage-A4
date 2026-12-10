@@ -1,7 +1,14 @@
 import 'dotenv/config';
 import { SecretsManager } from '@mondaycom/apps-sdk';
 
-export type SecretName = 'BREVO_API_KEY' | 'MONDAY_API_TOKEN' | 'BREVO_WEBHOOK_SECRET';
+export type SecretName =
+  | 'BREVO_API_KEY'
+  | 'MONDAY_API_TOKEN'
+  | 'BREVO_WEBHOOK_SECRET'
+  | 'WHATSAPP_TOKEN'
+  | 'WHATSAPP_PHONE_NUMBER_ID'
+  | 'WHATSAPP_WABA_ID'
+  | 'WHATSAPP_VERIFY_TOKEN';
 
 let secretsManagerInstance: SecretsManager | null = null;
 const memoryCache = new Map<SecretName, string>();

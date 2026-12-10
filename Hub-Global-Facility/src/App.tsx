@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Award,
+  BarChart3,
   Bell,
   BookOpen,
   BookUser,
@@ -15,6 +16,7 @@ import {
   ChevronRight,
   ClipboardCheck,
   Clock,
+  Eye,
   FileSpreadsheet,
   FolderOpen,
   Heart,
@@ -24,6 +26,7 @@ import {
   Lightbulb,
   Mail,
   Maximize2,
+  MessageSquare,
   PackageSearch,
   Palette,
   Pencil,
@@ -40,6 +43,7 @@ import {
   Users,
   Wrench,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import {
   ENABLE_SALARIES_RH_HUB,
@@ -55,6 +59,7 @@ import {
   isAdminUser,
   isCommunicationManager,
   isGuillaumeUser,
+  syncMissingMondayUsersToPermissions,
   UserHubPermissions,
 } from './services/permissionsService';
 import {
@@ -83,6 +88,11 @@ import {
 } from './services/userPrefsService';
 import NewsCarousel from './components/NewsCarousel';
 import HubsCarousel, { HubCardData } from './components/HubsCarousel';
+import FavoriteHeartButton from './components/FavoriteHeartButton';
+import FavoriteInfosSection from './components/FavoriteInfosSection';
+import type { StudioSlotDefault } from './components/CommunicationStudioModal';
+
+// Imports directs des vues & modales : bundle atomique sur Monday CDN (évite tout crash MIME text/html après déploiement)
 import CustomizeHubModal from './components/CustomizeHubModal';
 import PermissionsModal from './components/PermissionsModal';
 import DataRulesAuditModal from './components/DataRulesAuditModal';
@@ -90,20 +100,25 @@ import RoadmapModal from './components/RoadmapModal';
 import CommercialHubView from './components/CommercialHubView';
 import ProspectionBrevoHubView from './components/ProspectionBrevoHubView';
 import SalariesHubView from './components/SalariesHubView';
-import FavoriteHeartButton from './components/FavoriteHeartButton';
-import FavoriteInfosSection from './components/FavoriteInfosSection';
+import BdeseHubView from './components/BdeseHubView';
 import NewsHubView from './components/NewsHubView';
 import FinanceHubView from './components/FinanceHubView';
-import CommunicationStudioModal, { StudioSlotDefault } from './components/CommunicationStudioModal';
+import CommunicationStudioModal from './components/CommunicationStudioModal';
+import InternalCommHubView from './components/InternalCommHubView';
+import AlertesGlobalView from './components/AlertesGlobalView';
 import InboxDrawer from './components/InboxDrawer';
 import {
   InboxItem,
   InboxUserSettings,
   fetchInboxFeed,
+  fetchInboxMentionsOnly,
   getDefaultInboxSettings,
+  isInboxItemVisibleForHubs,
   loadRemoteInboxSettings,
+  readCachedInboxFeed,
   readLocalInboxSettings,
   saveInboxSettings,
+  writeCachedInboxFeed,
 } from './services/inboxService';
 import { prefetchCommercialData } from './services/commercialService';
 
@@ -190,9 +205,10 @@ const VALID_VIEWS: ViewId[] = [
   'direction_vincent',
   'finance_direction',
   'commercial_contrats',
-  ...(IS_TEST_ENV ? (['prospection_brevo'] as ViewId[]) : []),
+  ...(IS_TEST_ENV ? (['prospection_brevo', 'hub_francois', 'comm_interne', 'alertes_globales'] as ViewId[]) : []),
   'salaries_rh',
   'qhse_fiona',
+  'bdese_rh',
 ];
 
 const getInitialView = (): ViewId => {
@@ -224,6 +240,8 @@ export default function App() {
   const [permissions, setPermissions] = useState<UserHubPermissions>(createEmptyPermissions);
   const [permissionsLoaded, setPermissionsLoaded] = useState<boolean>(false);
   const userKey = useMemo(() => normalizeUserKey(userEmail, userName), [userEmail, userName]);
+  const isAdmin = useMemo(() => isAdminUser(userName, userEmail), [userName, userEmail]);
+  const isCommManager = useMemo(() => isCommunicationManager(userName, userEmail), [userName, userEmail]);
   const [prefs, setPrefs] = useState<UserHubPrefs>(getDefaultUserPrefs);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 860px)').matches : false
@@ -238,14 +256,25 @@ export default function App() {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Préchargement silencieux du Hub Commercial en arrière-plan (affichage instantané au clic)
+  // Préchargement silencieux du Hub Commercial différé pour ne jamais concurrencer le chargement initial
   useEffect(() => {
     if (!permissions.commercial) return;
     const t = window.setTimeout(() => {
       prefetchCommercialData(monday);
-    }, 900);
+    }, 2800);
     return () => window.clearTimeout(t);
   }, [permissions.commercial]);
+
+  // Synchro silencieuse 1x par session (Admins uniquement) : ajoute automatiquement tout nouvel utilisateur Monday (membre ou observateur) dans Autorisations Hubs
+  const hasAutoSyncedUsersRef = useRef(false);
+  useEffect(() => {
+    if (!userIdentified || !isAdmin || hasAutoSyncedUsersRef.current) return;
+    hasAutoSyncedUsersRef.current = true;
+    const t = window.setTimeout(() => {
+      void syncMissingMondayUsersToPermissions(monday).catch(() => undefined);
+    }, 4500);
+    return () => window.clearTimeout(t);
+  }, [userIdentified, isAdmin]);
 
   // Recherche Hero, Dossier survol raccourcis & Modales
   const [heroSearch, setHeroSearch] = useState<string>('');
@@ -294,6 +323,8 @@ export default function App() {
   const [activeCustomHub, setActiveCustomHub] = useState<CustomHubConfig | null>(null);
   const [studioInitialSlot, setStudioInitialSlot] = useState<string>('hero');
   const [userId, setUserId] = useState<string>('');
+  const [isViewerAccount, setIsViewerAccount] = useState<boolean>(false);
+  const [showViewerNoticeModal, setShowViewerNoticeModal] = useState<boolean>(false);
   const [showInboxDrawer, setShowInboxDrawer] = useState<boolean>(false);
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
   const [inboxLoading, setInboxLoading] = useState<boolean>(false);
@@ -322,9 +353,13 @@ export default function App() {
   const mainContentRef = useRef<HTMLElement>(null);
   const activeIframeRef = useRef<HTMLIFrameElement>(null);
   const iframeRefsMap = useRef<Partial<Record<ViewId, HTMLIFrameElement | null>>>({});
+  const iframeInitialSectionRef = useRef<Partial<Record<ViewId, string>>>({});
   const pendingBridgeSources = useRef<Map<string, Window>>(new Map());
   const loadingStatsRef = useRef<boolean>(false);
   const hasRestoredUserViewRef = useRef<boolean>(false);
+  const permissionsRef = useRef<UserHubPermissions>(permissions);
+  permissionsRef.current = permissions;
+  const MAX_KEEP_ALIVE_IFRAMES = 3;
 
   const IFRAME_VIEWS: ViewId[] = useMemo(
     () => [
@@ -348,15 +383,31 @@ export default function App() {
       (reqHub === 'qhse' && (isAdmin || (userEmail || '').toLowerCase().includes('flucas'))) ||
       (permissionsLoaded && permissions[reqHub]);
     if (allowed && IFRAME_VIEWS.includes(currentView)) {
-      setVisitedIframeViews((prev) => (prev.includes(currentView) ? prev : [...prev, currentView]));
+      setVisitedIframeViews((prev) => {
+        if (prev.includes(currentView)) {
+          // Déplace en fin de LRU sans ré-instancier l'iframe
+          return prev[prev.length - 1] === currentView
+            ? prev
+            : [...prev.filter((v) => v !== currentView), currentView];
+        }
+        // Fige la section initiale une seule fois au 1er montage (évite de recharger l'iframe quand on change d'onglet ensuite !)
+        iframeInitialSectionRef.current[currentView] = activeSections[currentView]?.section || '';
+        const next = [...prev, currentView];
+        if (next.length > MAX_KEEP_ALIVE_IFRAMES) {
+          const evicted = next.slice(0, next.length - MAX_KEEP_ALIVE_IFRAMES);
+          evicted.forEach((ev) => {
+            delete iframeInitialSectionRef.current[ev];
+          });
+          return next.slice(-MAX_KEEP_ALIVE_IFRAMES);
+        }
+        return next;
+      });
       activeIframeRef.current = iframeRefsMap.current[currentView] || null;
     } else {
       activeIframeRef.current = null;
     }
   }, [currentView, IFRAME_VIEWS, permissionsLoaded, permissions]);
 
-  const isAdmin = useMemo(() => isAdminUser(userName, userEmail), [userName, userEmail]);
-  const isCommManager = useMemo(() => isCommunicationManager(userName, userEmail), [userName, userEmail]);
   const saintOfDay = useMemo(() => getSaintOfDay(), []);
   const todaysBirthdays = useMemo(() => getTodaysBirthdays(birthdaysList), [birthdaysList]);
 
@@ -383,23 +434,67 @@ export default function App() {
 
   // Chargement identité utilisateur EN DIRECT (zéro cache partagé entre comptes sur le même PC)
   const loadUserIdentity = async () => {
-    try {
-      const meRes: any = await monday.api(`query { me { id name email } }`);
-      if (meRes?.data?.me?.name || meRes?.data?.me?.email) {
-        const uid = String(meRes.data.me.id || '');
-        const n = meRes.data.me.name || '';
-        const em = meRes.data.me.email || '';
-        setUserId(uid);
-        setUserName(n);
-        setUserEmail(em);
-        setUserIdentified(true);
-        return;
+    const meQueries = [
+      `query { me { id name email is_view_only is_admin } }`,
+      `query { me { id name email kind } }`,
+      `query { me { id name email } }`,
+    ];
+    for (const q of meQueries) {
+      try {
+        const meRes: any = await monday.api(q);
+        const me = meRes?.data?.me;
+        if (me?.name || me?.email) {
+          const uid = String(me.id || '');
+          const n = me.name || '';
+          const em = me.email || '';
+          const viewer =
+            typeof me.is_view_only === 'boolean'
+              ? me.is_view_only
+              : String(me.kind || '').toLowerCase() === 'view_only';
+          setUserId(uid);
+          setUserName(n);
+          setUserEmail(em);
+          setIsViewerAccount(Boolean(viewer));
+          setUserIdentified(true);
+          return;
+        }
+      } catch {
+        // essayer variante suivante
       }
-    } catch {
-      // ignore
     }
     setUserIdentified(true);
   };
+
+  // Affiche 1 fois par jour un rappel clair si un compte Observateur ouvre un Hub contenant des actions d'écriture
+  useEffect(() => {
+    if (!isViewerAccount || currentView === 'home' || currentView === 'favorites' || currentView === 'news') {
+      return;
+    }
+    const writeViews: ViewId[] = [
+      'secteur_global',
+      'secteur_natacha',
+      'secteur_ketty',
+      'secteur_emilie',
+      'atelier_erp',
+      'atelier_vehicules',
+      'comm_lea',
+      'commercial_contrats',
+      'prospection_brevo',
+      'hub_francois',
+      'salaries_rh',
+      'qhse_fiona',
+      'bdese_rh',
+      'comm_interne',
+    ];
+    if (!writeViews.includes(currentView)) return;
+    const todayKey = `facility_viewer_notice_${new Date().toISOString().slice(0, 10)}`;
+    try {
+      if (localStorage.getItem(todayKey) === 'seen') return;
+      setShowViewerNoticeModal(true);
+    } catch {
+      setShowViewerNoticeModal(true);
+    }
+  }, [isViewerAccount, currentView]);
 
   // Charger les permissions Monday en temps réel dès que l'utilisateur est identifié
   const refreshUserPermissions = async (force = true) => {
@@ -424,6 +519,11 @@ export default function App() {
       if (remote) setPrefs(remote);
     });
     setInboxSettings(readLocalInboxSettings(userKey));
+    const cachedInbox = readCachedInboxFeed(userKey);
+    if (cachedInbox) {
+      setInboxItems(cachedInbox.items);
+      inboxFetchedAtRef.current = cachedInbox.fetchedAt;
+    }
     loadRemoteInboxSettings(monday, userKey).then((remote) => {
       if (remote) setInboxSettings(remote);
     });
@@ -467,7 +567,7 @@ export default function App() {
 
   const refreshInbox = async (force = false) => {
     if (!userIdentified || !permissionsLoaded) return;
-    if (!force && inboxFetchedAtRef.current && Date.now() - inboxFetchedAtRef.current < 2 * 60 * 1000) {
+    if (!force && inboxFetchedAtRef.current && Date.now() - inboxFetchedAtRef.current < 5 * 60 * 1000) {
       return;
     }
     setInboxLoading(true);
@@ -477,10 +577,11 @@ export default function App() {
         userName,
         userEmail,
         isAdmin,
-        permissions,
+        permissions: permissionsRef.current,
       });
       setInboxItems(feed.items);
       inboxFetchedAtRef.current = feed.fetchedAt;
+      writeCachedInboxFeed(userKey, feed);
     } catch (err) {
       console.warn('[Inbox] Erreur chargement boîte de réception:', err);
     } finally {
@@ -488,37 +589,56 @@ export default function App() {
     }
   };
 
+  const refreshInboxMentionsOnly = async () => {
+    if (!userIdentified || !permissionsLoaded) return;
+    try {
+      const freshMentions = await fetchInboxMentionsOnly(monday, { userId, userName });
+      setInboxItems((prev) => {
+        const nonMentions = prev.filter((it) => it.tab !== 'mentions');
+        return [...nonMentions, ...freshMentions];
+      });
+    } catch {
+      // silencieux
+    }
+  };
+
   useEffect(() => {
     if (!userIdentified || !permissionsLoaded) return;
     const t = window.setTimeout(() => {
-      void refreshInbox(false);
-    }, 1100);
-    // Auto-refresh silencieux toutes les 2 minutes tant que l'onglet est actif (pour recevoir les @mentions en direct)
+      if (inboxFetchedAtRef.current && Date.now() - inboxFetchedAtRef.current < 5 * 60 * 1000) {
+        // Cache frais : rafraîchir uniquement les @mentions (2 petites requêtes au lieu de 25 tableaux !)
+        void refreshInboxMentionsOnly();
+      } else {
+        void refreshInbox(false);
+      }
+    }, 1600);
+    // Polling intelligent : @mentions légères toutes les 2 min, scan complet uniquement toutes les 8 min
     const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState !== 'visible') return;
+      if (!inboxFetchedAtRef.current || Date.now() - inboxFetchedAtRef.current >= 8 * 60 * 1000) {
         void refreshInbox(true);
+      } else {
+        void refreshInboxMentionsOnly();
       }
     }, 2 * 60 * 1000);
     return () => {
       window.clearTimeout(t);
       window.clearInterval(interval);
     };
-  }, [userIdentified, permissionsLoaded, userKey, isAdmin, permissions]);
+  }, [userIdentified, permissionsLoaded, userKey, isAdmin]);
 
   const inboxUnreadCount = useMemo(() => {
     const readSet = new Set(inboxSettings.readIds || []);
+    const hiddenSet = new Set(inboxSettings.hiddenIds || []);
     let count = 0;
     for (const it of inboxItems) {
-      if (readSet.has(it.id)) continue;
-      if (it.tab === 'todo' && !inboxSettings.enableTodo) continue;
-      if (it.tab === 'mentions' && (!inboxSettings.enableMentions || !it.isDirectMention)) continue;
-      if (it.tab === 'alerts' && !inboxSettings.enableAlerts) continue;
-      if (it.tab === 'news' && !inboxSettings.enableNews) continue;
-      if (inboxSettings.hubFilters && inboxSettings.hubFilters[it.category] === false) continue;
+      if (readSet.has(it.id) || hiddenSet.has(it.id)) continue;
+      if (!isInboxItemVisibleForHubs(it, prefs.hiddenHubs)) continue;
+      if (it.tab === 'mentions' && !it.isDirectMention) continue;
       count++;
     }
     return count;
-  }, [inboxItems, inboxSettings]);
+  }, [inboxItems, inboxSettings, prefs.hiddenHubs]);
 
   const recordRecentSearch = (term: string) => {
     const clean = term.trim();
@@ -576,7 +696,7 @@ export default function App() {
               { type: 'FACILITY_FAVORITES_SYNC', favoriteWidgets: prefs.favoriteWidgets },
               '*'
             );
-          } catch {}
+          } catch { }
         });
       }
     };
@@ -592,7 +712,7 @@ export default function App() {
           { type: 'FACILITY_FAVORITES_SYNC', favoriteWidgets: prefs.favoriteWidgets },
           '*'
         );
-      } catch {}
+      } catch { }
     });
   }, [prefs.favoriteWidgets, visitedIframeViews]);
 
@@ -651,13 +771,14 @@ export default function App() {
           { label: 'Indicateurs', section: 'kpis' },
           { label: 'Graphiques', section: 'graphiques' },
           { label: 'Portefeuille', section: 'portefeuille' },
+          ...(IS_TEST_ENV ? [{ label: 'Prospection & Campagnes', section: 'prospection' }] : []),
         ],
       });
     }
     if (permissions.communication) {
       clientsItems.push({
         id: 'comm_lea',
-        title: 'Hub Contacts Clients (Léa)',
+        title: 'Hub Contacts Clients',
         description: 'Export Excel et annuaire complet des contacts chantiers',
         icon: BookUser,
       });
@@ -760,7 +881,7 @@ export default function App() {
       cards.push({
         key: 'commercial',
         title: b?.title || 'Clients (Commerce & Contacts)',
-        description: b?.description || 'Portefeuille chantiers, gains/pertes, tranches CA, annuaire clients et exports contacts',
+        description: b?.description || 'Portefeuille chantiers, gains/pertes, tranches CA, prospection campagnes et annuaire contacts',
         image: b?.imageUrl || getDef('commercial').image,
         accentColor: '#B87414',
         bgLight: '#FEF6E7',
@@ -768,34 +889,6 @@ export default function App() {
         defaultView: clientsItems[0].id,
         icon: Briefcase,
         items: clientsItems,
-      });
-    }
-
-    if (IS_TEST_ENV && (permissions.commercial || isAdmin)) {
-      cards.push({
-        key: 'prospection',
-        title: 'Campagnes & Prospection',
-        description: 'Envois Brevo personnalisés, détection des prospects chauds (clics) et séquences de relance sur mesure',
-        image: './images/hub-communication.jpg',
-        accentColor: '#EA580C',
-        bgLight: '#FFF7ED',
-        badge: 'TEST · BREVO',
-        menuLabel: 'Onglets Campagnes',
-        defaultView: 'prospection_brevo',
-        icon: Mail,
-        items: [
-          {
-            id: 'prospection_brevo',
-            title: 'Hub Campagnes & Prospection (Brevo)',
-            description: 'KPI clics, prospects chauds à rappeler, envois par template & séquences personnalisables',
-            icon: Mail,
-            sections: [
-              { label: 'KPI & Prospects chauds', section: 'kpi' },
-              { label: 'Contacts & Envois', section: 'contacts' },
-              { label: 'Séquences & Relances', section: 'sequences' },
-            ],
-          },
-        ],
       });
     }
 
@@ -903,7 +996,7 @@ export default function App() {
         items: [
           {
             id: 'qhse_fiona',
-            title: 'Hub QHSE — Fiona',
+            title: 'Hub QHSE',
             description: 'Accidents AT/MP, Indicateurs, PA QSE, Plans de Prévention & Trousses',
             icon: ShieldCheck,
             sections: [
@@ -920,18 +1013,90 @@ export default function App() {
       });
     }
 
+    if (permissions.bdese || isAdmin) {
+      const b = branding.bdese;
+      cards.push({
+        key: 'bdese',
+        title: b?.title || 'Hub BDESE & RH',
+        description:
+          b?.description ||
+          'Indicateurs sociaux CSE 100 % anonymisés : Effectifs, ETP, Turnover, Absentéisme, DOETH & Égalité Pro',
+        image: b?.imageUrl || getDef('bdese').image,
+        accentColor: '#0F766E',
+        bgLight: '#F0FDFA',
+        menuLabel: 'Onglets BDESE',
+        defaultView: 'bdese_rh',
+        icon: BarChart3,
+        items: [
+          {
+            id: 'bdese_rh',
+            title: 'Hub BDESE & Indicateurs Sociaux',
+            description: 'Effectifs, Turnover, Absentéisme, DOETH, Égalité Pro & Import Excel/ZIP',
+            icon: BarChart3,
+            sections: [
+              { label: 'Effectifs & ETP', section: 'effectifs' },
+              { label: 'Mouvements & Turnover', section: 'mouvements' },
+              { label: 'Absentéisme', section: 'absenteisme' },
+              { label: 'DOETH & Seniors', section: 'doeth' },
+              { label: 'Égalité Pro (H/F)', section: 'egalite' },
+            ],
+          },
+        ],
+      });
+    }
+
+    if (IS_TEST_ENV) {
+      cards.push({
+        key: 'comm_interne',
+        title: 'Communication Interne',
+        description: 'Espace d’échanges entre salariés & pôles avec @mentions reliées directement aux notifications',
+        image: './images/hub-comm-interne.jpg',
+        accentColor: '#3989B7',
+        bgLight: '#EBF6FC',
+        menuLabel: 'Discussions internes',
+        defaultView: 'comm_interne',
+        icon: MessageSquare,
+        items: [
+          {
+            id: 'comm_interne',
+            title: 'Discussions internes (@Mentions)',
+            description: 'Échanger entre collègues et mentionner avec @Nom pour notifier directement',
+            icon: MessageSquare,
+          },
+        ],
+      });
+    }
+
     if (isCommManager) {
       cards.push({
         key: 'communication',
         title: 'Communication & Intranet',
-        description: 'Gérer les actualités entreprise, la photo de fond de l’accueil, les noms et visuels des Hubs',
+        description: IS_TEST_ENV
+          ? 'Campagnes Brevo & WhatsApp, actualités entreprise, photo de fond et personnalisation des Hubs'
+          : 'Gérer les actualités entreprise, la photo de fond de l’accueil, les noms et visuels des Hubs',
         image: './images/hub-communication.jpg',
         accentColor: '#D66927',
         bgLight: '#FFF4EB',
-        menuLabel: 'Studio ou Actualités',
-        defaultView: 'comm_studio',
+        menuLabel: IS_TEST_ENV ? 'Brevo, Studio ou Actualités' : 'Studio ou Actualités',
+        defaultView: IS_TEST_ENV ? 'prospection_brevo' : 'comm_studio',
         icon: Palette,
         items: [
+          ...(IS_TEST_ENV
+            ? [
+              {
+                id: 'prospection_brevo' as ViewId,
+                title: 'Campagnes Brevo & Modèles WhatsApp',
+                description: 'Envois Brevo, parcours multi-étapes et modèles numérotés #1 Bienvenue / WhatsApp',
+                icon: Mail,
+                sections: [
+                  { label: 'KPI & Graphiques', section: 'kpi' },
+                  { label: 'Parcours & Templates Brevo', section: 'sequences' },
+                  { label: 'Contacts & Envois', section: 'contacts' },
+                  { label: 'Modèles #1, #2… (WA & Brevo)', section: 'presets' },
+                ],
+              },
+            ]
+            : []),
           {
             id: 'comm_studio',
             title: 'Studio Communication (Accueil & Visuels)',
@@ -1057,6 +1222,14 @@ export default function App() {
         defaultImage: getDef('qhse').image,
         defaultSubItems: subItemsByKey.get('qhse'),
       },
+      {
+        key: 'bdese',
+        label: 'BDESE & RH',
+        defaultTitle: 'Hub BDESE & RH',
+        defaultDescription: 'Indicateurs sociaux CSE 100 % anonymisés : Effectifs, ETP, Turnover, Absentéisme, DOETH & Égalité Pro',
+        defaultImage: getDef('bdese').image,
+        defaultSubItems: subItemsByKey.get('bdese'),
+      },
     ];
   }, [greetingText, rawHubCards]);
 
@@ -1096,7 +1269,7 @@ export default function App() {
       badge?: string;
       accentColor: string;
       bgLight: string;
-      icon: React.ComponentType<{ size?: number; color?: string }>;
+      icon: LucideIcon;
       onSelect: () => void;
     }> = [];
 
@@ -1256,90 +1429,73 @@ export default function App() {
     try {
       const curYearStr = new Date().getFullYear().toString();
 
-      let cCursor: string | null = null;
-      const chantierItems: any[] = [];
-      let cPages = 0;
-      do {
-        cPages++;
-        const qC = cCursor
-          ? `query ($c: String!) {
-              next_items_page(limit: 500, cursor: $c) {
-                cursor
-                items {
-                  id
-                  name
-                  c_anim: column_values(ids: ["color_mkrbk3jy"]) { text }
-                  c_c1: column_values(ids: ["color_mkzyz3ay"]) { text }
-                  c_c2: column_values(ids: ["color_mkzyx621"]) { text }
-                  c_c3: column_values(ids: ["color_mkzycd34"]) { text }
-                  c_last: column_values(ids: ["date_mkzy6s01"]) { text }
-                  c_rdv2: column_values(ids: ["boolean_mkzad1h"]) { text }
-                  c_alertTxt: column_values(ids: ["text_mkzbnbe9"]) { text }
+      // Exécution EN PARALLÈLE des chantiers et des visites (2x plus rapide qu'en séquentiel)
+      const fetchChantiersPages = async (): Promise<any[]> => {
+        let cCursor: string | null = null;
+        const rows: any[] = [];
+        let cPages = 0;
+        do {
+          cPages++;
+          const qC = cCursor
+            ? `query ($c: String!) {
+                next_items_page(limit: 500, cursor: $c) {
+                  cursor
+                  items {
+                    id
+                    name
+                    c_anim: column_values(ids: ["color_mkrbk3jy"]) { text }
+                    c_c1: column_values(ids: ["color_mkzyz3ay"]) { text }
+                    c_c2: column_values(ids: ["color_mkzyx621"]) { text }
+                    c_c3: column_values(ids: ["color_mkzycd34"]) { text }
+                    c_last: column_values(ids: ["date_mkzy6s01"]) { text }
+                    c_rdv2: column_values(ids: ["boolean_mkzad1h"]) { text }
+                    c_alertTxt: column_values(ids: ["text_mkzbnbe9"]) { text }
+                  }
                 }
-              }
-            }`
-          : `query {
-              boards(ids: [1976599627]) {
-                groups(ids: ["topics"]) {
-                  items_page(limit: 500) {
-                    cursor
-                    items {
-                      id
-                      name
-                      c_anim: column_values(ids: ["color_mkrbk3jy"]) { text }
-                      c_c1: column_values(ids: ["color_mkzyz3ay"]) { text }
-                      c_c2: column_values(ids: ["color_mkzyx621"]) { text }
-                      c_c3: column_values(ids: ["color_mkzycd34"]) { text }
-                      c_last: column_values(ids: ["date_mkzy6s01"]) { text }
-                      c_rdv2: column_values(ids: ["boolean_mkzad1h"]) { text }
-                      c_alertTxt: column_values(ids: ["text_mkzbnbe9"]) { text }
+              }`
+            : `query {
+                boards(ids: [1976599627]) {
+                  groups(ids: ["topics"]) {
+                    items_page(limit: 500) {
+                      cursor
+                      items {
+                        id
+                        name
+                        c_anim: column_values(ids: ["color_mkrbk3jy"]) { text }
+                        c_c1: column_values(ids: ["color_mkzyz3ay"]) { text }
+                        c_c2: column_values(ids: ["color_mkzyx621"]) { text }
+                        c_c3: column_values(ids: ["color_mkzycd34"]) { text }
+                        c_last: column_values(ids: ["date_mkzy6s01"]) { text }
+                        c_rdv2: column_values(ids: ["boolean_mkzad1h"]) { text }
+                        c_alertTxt: column_values(ids: ["text_mkzbnbe9"]) { text }
+                      }
                     }
                   }
                 }
-              }
-            }`;
+              }`;
 
-        const resC: any = cCursor
-          ? await monday.api(qC, { variables: { c: cCursor } })
-          : await monday.api(qC);
+          const resC: any = cCursor
+            ? await monday.api(qC, { variables: { c: cCursor } })
+            : await monday.api(qC);
 
-        const chantierPage: any = cCursor
-          ? resC?.data?.next_items_page
-          : resC?.data?.boards?.[0]?.groups?.[0]?.items_page;
-        if (chantierPage?.items) {
-          chantierItems.push(...chantierPage.items);
-        }
-        cCursor = chantierPage?.cursor || null;
-      } while (cCursor && cPages < 3);
+          const chantierPage: any = cCursor
+            ? resC?.data?.next_items_page
+            : resC?.data?.boards?.[0]?.groups?.[0]?.items_page;
+          if (chantierPage?.items) rows.push(...chantierPage.items);
+          cCursor = chantierPage?.cursor || null;
+        } while (cCursor && cPages < 3);
+        return rows;
+      };
 
-      let vCursor: string | null = null;
-      const allVisites: any[] = [];
-      let vPages = 0;
-      do {
-        vPages++;
-        const qV = vCursor
-          ? `query ($c: String!) {
-              next_items_page(limit: 500, cursor: $c) {
-                cursor
-                items {
-                  id
-                  name
-                  date: column_values(ids: ["date_mkrcgy18"]) { text }
-                  qual: column_values(ids: ["status"]) { text }
-                  anim: column_values(ids: ["lookup_mkvgpaca"]) {
-                    ... on MirrorValue { display_value }
-                    text
-                  }
-                }
-              }
-            }`
-          : `query {
-              boards(ids: [1977798116]) {
-                items_page(limit: 500, query_params: {
-                  rules: [
-                    { column_id: "date_mkrcgy18", compare_value: ["${curYearStr}-01-01"], operator: greater_than_or_equals }
-                  ]
-                }) {
+      const fetchVisitesPages = async (): Promise<any[]> => {
+        let vCursor: string | null = null;
+        const rows: any[] = [];
+        let vPages = 0;
+        do {
+          vPages++;
+          const qV = vCursor
+            ? `query ($c: String!) {
+                next_items_page(limit: 500, cursor: $c) {
                   cursor
                   items {
                     id
@@ -1352,19 +1508,44 @@ export default function App() {
                     }
                   }
                 }
-              }
-            }`;
+              }`
+            : `query {
+                boards(ids: [1977798116]) {
+                  items_page(limit: 500, query_params: {
+                    rules: [
+                      { column_id: "date_mkrcgy18", compare_value: ["${curYearStr}-01-01"], operator: greater_than_or_equals }
+                    ]
+                  }) {
+                    cursor
+                    items {
+                      id
+                      name
+                      date: column_values(ids: ["date_mkrcgy18"]) { text }
+                      qual: column_values(ids: ["status"]) { text }
+                      anim: column_values(ids: ["lookup_mkvgpaca"]) {
+                        ... on MirrorValue { display_value }
+                        text
+                      }
+                    }
+                  }
+                }
+              }`;
 
-        const resV: any = vCursor
-          ? await monday.api(qV, { variables: { c: vCursor } })
-          : await monday.api(qV);
+          const resV: any = vCursor
+            ? await monday.api(qV, { variables: { c: vCursor } })
+            : await monday.api(qV);
 
-        const visitePage: any = vCursor ? resV?.data?.next_items_page : resV?.data?.boards?.[0]?.items_page;
-        if (visitePage?.items) {
-          allVisites.push(...visitePage.items);
-        }
-        vCursor = visitePage?.cursor || null;
-      } while (vCursor && vPages < 4);
+          const visitePage: any = vCursor ? resV?.data?.next_items_page : resV?.data?.boards?.[0]?.items_page;
+          if (visitePage?.items) rows.push(...visitePage.items);
+          vCursor = visitePage?.cursor || null;
+        } while (vCursor && vPages < 4);
+        return rows;
+      };
+
+      const [chantierItems, allVisites] = await Promise.all([
+        fetchChantiersPages(),
+        fetchVisitesPages(),
+      ]);
 
       const byAnim = { Natacha: 0, Ketty: 0, Emilie: 0, Autre: 0 };
       const starsMap = {
@@ -1538,11 +1719,11 @@ export default function App() {
     // Charger la personnalisation visuelle Studio Communication (bannière + cartes) en direct
     fetchBranding(monday)
       .then((b) => setBranding(b))
-      .catch(() => {});
-    // Charger les anniversaires du jour (tableau ouvert RGPD minimal)
-    fetchBirthdays(monday, true)
+      .catch(() => { });
+    // Charger les anniversaires du jour (cache 1 h -> zéro appel inutile au démarrage)
+    fetchBirthdays(monday, false)
       .then((list) => setBirthdaysList(list))
-      .catch(() => {});
+      .catch(() => { });
 
     // IMPORTANT : ne JAMAIS utiliser monday.storage.instance pour la vue active (partagé entre tous les utilisateurs !)
 
@@ -1639,8 +1820,7 @@ export default function App() {
     const needsGlobalStats =
       currentView === 'home' ||
       currentView === 'secteur_global' ||
-      currentView === 'comm_alertes' ||
-      currentView === 'commercial_contrats';
+      currentView === 'comm_alertes';
     if (needsGlobalStats) {
       loadLiveStats(false);
     }
@@ -1685,7 +1865,7 @@ export default function App() {
             const v = res?.data?.value;
             if (typeof v === 'string') applyIfAllowed(v);
           })
-          .catch(() => {});
+          .catch(() => { });
       }
     } catch {
       // ignore
@@ -1695,19 +1875,23 @@ export default function App() {
   // Garde-fou autorisations : empêche d'ouvrir ou rester sur un Hub non autorisé
   useEffect(() => {
     if (!permissionsLoaded || currentView === 'home') return;
-    if (!IS_TEST_ENV && currentView === 'prospection_brevo') {
+    if (!IS_TEST_ENV && (currentView === 'prospection_brevo' || currentView === 'hub_francois')) {
       setCurrentView('home');
       return;
     }
     const reqHub = VIEW_TO_HUB_KEY[currentView];
     const isQhseAllowed = reqHub === 'qhse' && (isAdmin || (userEmail || '').toLowerCase().includes('flucas'));
-    const isProspectionAllowed = IS_TEST_ENV && currentView === 'prospection_brevo' && (permissions.commercial || isAdmin);
-    if (reqHub && !isQhseAllowed && !isProspectionAllowed && !permissions[reqHub]) {
+    const isBdeseAllowed = reqHub === 'bdese' && isAdmin;
+    const isProspectionAllowed =
+      IS_TEST_ENV &&
+      ((currentView === 'prospection_brevo' && (permissions.communication || isCommManager || isAdmin)) ||
+        (currentView === 'hub_francois' && (permissions.commercial || isAdmin)));
+    if (reqHub && !isQhseAllowed && !isBdeseAllowed && !isProspectionAllowed && !permissions[reqHub]) {
       setCurrentView('home');
       try {
         localStorage.removeItem('hub_global_active_view');
         sessionStorage.removeItem('hub_global_active_view');
-      } catch {}
+      } catch { }
     }
   }, [permissionsLoaded, permissions, currentView]);
 
@@ -1728,6 +1912,8 @@ export default function App() {
     if (v === 'favorites') return 'Mes informations préférées';
     if (v === 'news') return 'Journal & Actualités';
     if (v === 'comm_studio') return 'Studio Communication';
+    if (v === 'comm_interne') return 'Communication Interne';
+    if (v === 'alertes_globales') return 'Tableau Alertes Global';
     for (const card of allHubCards) {
       const found = card.items.find((it) => it.id === v);
       if (found) return found.title;
@@ -1761,7 +1947,8 @@ export default function App() {
     }
     const reqHub = VIEW_TO_HUB_KEY[view];
     const isQhseAllowed = reqHub === 'qhse' && (isAdmin || (userEmail || '').toLowerCase().includes('flucas'));
-    if (reqHub && !isQhseAllowed && (!permissionsLoaded || !permissions[reqHub])) {
+    const isBdeseAllowed = reqHub === 'bdese' && isAdmin;
+    if (reqHub && !isQhseAllowed && !isBdeseAllowed && (!permissionsLoaded || !permissions[reqHub])) {
       return;
     }
     setSearchFocused(false);
@@ -1783,7 +1970,7 @@ export default function App() {
             { type: 'FACILITY_NAVIGATE_SECTION', section },
             '*'
           );
-        } catch {}
+        } catch { }
       }
     }
 
@@ -1825,6 +2012,9 @@ export default function App() {
   const activeSubTitle = useMemo(() => {
     if (currentView === 'favorites') return 'Mes informations préférées';
     if (currentView === 'news') return 'Journal & Actualités';
+    if (currentView === 'comm_interne') return 'Communication Interne';
+    if (currentView === 'alertes_globales') return 'Tableau Alertes Global';
+    if (currentView === 'hub_francois') return 'Hub Commercial — Prospection & Campagnes';
     for (const card of allHubCards) {
       const found = card.items.find((it) => it.id === currentView);
       if (found) return found.title;
@@ -1925,6 +2115,30 @@ export default function App() {
                 TEST
               </span>
             )}
+            {isViewerAccount && (
+              <button
+                type="button"
+                onClick={() => setShowViewerNoticeModal(true)}
+                title="Compte Observateur Monday (lecture seule) — cliquez pour plus d'infos"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  backgroundColor: '#FEF3C7',
+                  border: '1px solid #F59E0B',
+                  color: '#92400E',
+                  fontSize: '10.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <Eye size={11} />
+                <span>Observateur</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -2015,6 +2229,31 @@ export default function App() {
             <span className="header-btn-label">Personnaliser</span>
           </button>
 
+          {IS_TEST_ENV && (
+            <button
+              type="button"
+              className="ui-btn"
+              onClick={() => handleNavigate('comm_interne')}
+              title="Communication Interne & Discussions (@mentions)"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 11px',
+                borderRadius: '9px',
+                border: currentView === 'comm_interne' ? '1.5px solid #1B4565' : '1px solid #B7D8EA',
+                backgroundColor: currentView === 'comm_interne' ? '#1B4565' : '#FFFFFF',
+                color: currentView === 'comm_interne' ? '#FFFFFF' : '#1B4565',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <MessageSquare size={14} color={currentView === 'comm_interne' ? '#F7AC37' : '#39A9DC'} />
+              <span className="header-btn-label">Discussions</span>
+            </button>
+          )}
+
           <button
             type="button"
             className="ui-btn"
@@ -2022,7 +2261,7 @@ export default function App() {
               setShowInboxDrawer(true);
               void refreshInbox(false);
             }}
-            title="Boîte de réception (À faire, @ Mentions, Alertes, Nouveautés)"
+            title="Boîte de réception (À faire, @ Mentions, Alertes)"
             style={{
               position: 'relative',
               display: 'inline-flex',
@@ -2141,12 +2380,13 @@ export default function App() {
             type="button"
             className="ui-btn"
             onClick={() => {
+              iframeInitialSectionRef.current = {};
               setVisitedIframeViews(IFRAME_VIEWS.includes(currentView) ? [currentView] : []);
               setRefreshKey(Date.now());
               loadLiveStats(true);
               void refreshUserPermissions(true);
               void refreshInbox(true);
-              fetchBranding(monday).then(setBranding).catch(() => {});
+              fetchBranding(monday).then(setBranding).catch(() => { });
             }}
             title="Actualiser les données Monday"
             style={{
@@ -2277,6 +2517,81 @@ export default function App() {
             >
               {activeSubTitle}
             </span>
+
+            {/* Navigation directe entre les espaces Communication & Intranet (Brevo / Studio / Actualités) */}
+            {IS_TEST_ENV && isCommManager && (currentView === 'prospection_brevo' || currentView === 'news') && (
+              <>
+                <div style={{ width: '1px', height: '18px', backgroundColor: '#D7EAF5', flexShrink: 0, marginLeft: '4px' }} />
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexWrap: 'nowrap', overflowX: 'auto' }}>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('prospection_brevo')}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: '8px',
+                      border: currentView === 'prospection_brevo' ? '1.5px solid #1B4565' : '1px solid #D7EAF5',
+                      backgroundColor: currentView === 'prospection_brevo' ? '#1B4565' : '#F4F9FC',
+                      color: currentView === 'prospection_brevo' ? '#FFFFFF' : '#1B4565',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Mail size={12} />
+                    <span>Campagnes Brevo &amp; WhatsApp</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowStudioModal(true)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #FDBA74',
+                      backgroundColor: '#FFF4EB',
+                      color: '#D66927',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Palette size={12} />
+                    <span>Studio Communication</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('news')}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: '8px',
+                      border: currentView === 'news' ? '1.5px solid #1B4565' : '1px solid #D7EAF5',
+                      backgroundColor: currentView === 'news' ? '#1B4565' : '#F4F9FC',
+                      color: currentView === 'news' ? '#FFFFFF' : '#1B4565',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Sparkles size={12} />
+                    <span>Journal &amp; Actualités</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
@@ -2403,73 +2718,6 @@ export default function App() {
                   }}
                 />
               </div>
-
-              {/* Bouton Boîte de réception glassmorphism en haut à droite du Hero */}
-              <button
-                type="button"
-                className="desktop-only ui-btn"
-                onClick={() => {
-                  setShowInboxDrawer(true);
-                  void refreshInbox(false);
-                }}
-                title="Ouvrir ma Boîte de réception (À faire, @ Mentions, Alertes, Nouveautés)"
-                style={{
-                  position: 'absolute',
-                  top: '16px',
-                  right: '18px',
-                  zIndex: 25,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '7px 13px',
-                  borderRadius: '999px',
-                  backgroundColor: 'rgba(255, 255, 255, 0.16)',
-                  border: '1px solid rgba(255, 255, 255, 0.34)',
-                  backdropFilter: 'blur(10px)',
-                  color: '#FFFFFF',
-                  fontSize: '12px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                  boxShadow: '0 6px 20px rgba(15, 23, 42, 0.22)',
-                }}
-              >
-                <Bell size={14} color="#F7AC37" />
-                <span>Boîte de réception</span>
-                {inboxUnreadCount > 0 ? (
-                  <span
-                    style={{
-                      minWidth: '19px',
-                      height: '19px',
-                      padding: '0 6px',
-                      borderRadius: '999px',
-                      backgroundColor: '#DC2626',
-                      color: '#FFFFFF',
-                      fontSize: '10.5px',
-                      fontWeight: 900,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      lineHeight: 1,
-                    }}
-                  >
-                    {inboxUnreadCount > 99 ? '99+' : inboxUnreadCount}
-                  </span>
-                ) : (
-                  <span
-                    style={{
-                      padding: '2px 7px',
-                      borderRadius: '999px',
-                      backgroundColor: 'rgba(16, 185, 129, 0.28)',
-                      border: '1px solid rgba(110, 231, 183, 0.5)',
-                      color: '#D1FAE5',
-                      fontSize: '10px',
-                      fontWeight: 800,
-                    }}
-                  >
-                    À jour ✓
-                  </span>
-                )}
-              </button>
 
               <div style={{ position: 'relative', zIndex: 2 }}>
                 {/* Salutation personnalisée */}
@@ -2599,8 +2847,8 @@ export default function App() {
                         recentSearches[0]
                           ? `Dernière recherche : ${recentSearches[0]} — ou tapez un Hub…`
                           : isMobileViewport
-                          ? 'Rechercher un Hub, chantier, contact…'
-                          : 'Rechercher un Hub, R. Secteur, matériels, contact...'
+                            ? 'Rechercher un Hub, chantier, contact…'
+                            : 'Rechercher un Hub, R. Secteur, matériels, contact...'
                       }
                       style={{
                         flex: 1,
@@ -2800,10 +3048,12 @@ export default function App() {
                       facturation: 'Facturation',
                       commercial: 'Clients',
                       prospection: 'Campagnes',
+                      comm_interne: 'Comm. Interne',
                       communication: 'Comm.',
                       direction: 'Véhicules',
                       finance: 'Finance',
                       salaries: 'Salariés',
+                      bdese: 'BDESE',
                     };
                     const shortName =
                       branding[card.key as BrandingSlotKey]?.title ||
@@ -3754,78 +4004,6 @@ export default function App() {
                 ))}
               </div>
             </div>
-
-            {/* Étoiles Qualité */}
-            <div style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', border: '1.5px solid #D7EAF5', padding: '24px' }}>
-              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px', marginBottom: '18px', flexWrap: 'wrap' }}>
-                <div>
-                  <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 800, color: '#1B4565' }}>
-                    Répartition Qualité Globale des Chantiers (Contrôles C1, C2, C3)
-                  </h3>
-                  <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: '#64748B' }}>
-                    Conformité stricte de l’historique qualité sur les contrôles réalisés par les animatrices.
-                  </p>
-                </div>
-                <FavoriteHeartButton
-                  isFavorite={prefs.favoriteWidgets.includes('card_repartition_etoiles')}
-                  onToggle={() => handleToggleFavoriteWidget('card_repartition_etoiles')}
-                  label="Répartition Qualité C1/C2/C3"
-                />
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '16px' }}>
-                <div style={{ backgroundColor: '#FEF9C3', padding: '18px', borderRadius: '14px', border: '1.5px solid #F7AC37' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#B45309' }}>Client 3 Étoiles 🌟🌟🌟</span>
-                    <span style={{ fontSize: '10px', fontWeight: 800, color: '#92400E', backgroundColor: '#FDE68A', padding: '1px 6px', borderRadius: '8px' }}>Niveau 3/3</span>
-                  </div>
-                  <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#92400E', marginTop: '6px' }}>
-                    {stats.etoiles.Global.s3} chantiers
-                  </div>
-                  <p style={{ margin: '6px 0 0 0', fontSize: '11px', color: '#78350F', lineHeight: 1.4 }}>
-                    Les 3 derniers contrôles consécutifs sont conformes.
-                  </p>
-                </div>
-
-                <div style={{ backgroundColor: '#E0F2FE', padding: '18px', borderRadius: '14px', border: '1.5px solid #39A9DC' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#0369A1' }}>Client 2 Étoiles 🌟🌟</span>
-                    <span style={{ fontSize: '10px', fontWeight: 800, color: '#075985', backgroundColor: '#BAE6FD', padding: '1px 6px', borderRadius: '8px' }}>Niveau 2/3</span>
-                  </div>
-                  <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#075985', marginTop: '6px' }}>
-                    {stats.etoiles.Global.s2} chantiers
-                  </div>
-                  <p style={{ margin: '6px 0 0 0', fontSize: '11px', color: '#0C4A6E', lineHeight: 1.4 }}>
-                    Les 2 derniers contrôles sont conformes.
-                  </p>
-                </div>
-
-                <div style={{ backgroundColor: '#F1F5F9', padding: '18px', borderRadius: '14px', border: '1.5px solid #3989B7' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#3989B7' }}>Client 1 Étoile 🌟</span>
-                    <span style={{ fontSize: '10px', fontWeight: 800, color: '#1E293B', backgroundColor: '#E2E8F0', padding: '1px 6px', borderRadius: '8px' }}>Niveau 1/3</span>
-                  </div>
-                  <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#1E293B', marginTop: '6px' }}>
-                    {stats.etoiles.Global.s1} chantiers
-                  </div>
-                  <p style={{ margin: '6px 0 0 0', fontSize: '11px', color: '#475569', lineHeight: 1.4 }}>
-                    Le dernier contrôle C1 est conforme.
-                  </p>
-                </div>
-
-                <div style={{ backgroundColor: '#FFF7ED', padding: '18px', borderRadius: '14px', border: '1.5px solid #D66927' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#D66927' }}>Client Insatisfait 🙁</span>
-                    <span style={{ fontSize: '10px', fontWeight: 800, color: '#9A3412', backgroundColor: '#FFEDD5', padding: '1px 6px', borderRadius: '8px' }}>Plan Urgent</span>
-                  </div>
-                  <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#9A3412', marginTop: '6px' }}>
-                    {stats.etoiles.Global.bad} chantiers
-                  </div>
-                  <p style={{ margin: '6px 0 0 0', fontSize: '11px', color: '#7C2D12', lineHeight: 1.4 }}>
-                    Dernier contrôle non satisfaisant.
-                  </p>
-                </div>
-              </div>
-            </div>
           </div>
         )}
 
@@ -3837,8 +4015,9 @@ export default function App() {
           let src = '';
           let title = '';
 
-          const targetSec = activeSections[viewId]?.section;
-          const secQuery = targetSec ? `&section=${encodeURIComponent(targetSec)}` : '';
+          // Utilise la section figée au 1er montage : changer d'onglet ensuite passe en postMessage (0 ms, zéro rechargement d'iframe !)
+          const initialSec = iframeInitialSectionRef.current[viewId] || '';
+          const secQuery = initialSec ? `&section=${encodeURIComponent(initialSec)}` : '';
 
           if (viewId === 'secteur_natacha' || viewId === 'secteur_ketty' || viewId === 'secteur_emilie') {
             const animKey = viewId === 'secteur_natacha' ? 'Natacha' : viewId === 'secteur_ketty' ? 'Ketty' : 'Emilie';
@@ -3846,8 +4025,8 @@ export default function App() {
               viewId === 'secteur_natacha'
                 ? 'Natacha THOMAS'
                 : viewId === 'secteur_ketty'
-                ? 'Ketty PAULIN'
-                : 'Emilie TOBIE';
+                  ? 'Ketty PAULIN'
+                  : 'Emilie TOBIE';
             src = `${URL_SECTEUR_HUB}?animatrice=${animKey}&profile=${animKey}&ts=${refreshKey}${secQuery}`;
             title = `Hub Secteur ${animFullName}`;
           } else if (viewId === 'atelier_erp') {
@@ -3864,7 +4043,7 @@ export default function App() {
             title = 'Hub Véhicules — Flotte & Géolocalisation';
           } else if (viewId === 'qhse_fiona') {
             src = `${URL_FIONA_HUB}?v=21006513&ts=${refreshKey}${secQuery}`;
-            title = 'Hub QHSE — Fiona';
+            title = 'Hub QHSE';
           }
 
           if (!src) return null;
@@ -3892,7 +4071,7 @@ export default function App() {
                       { type: 'FACILITY_FAVORITES_SYNC', favoriteWidgets: prefs.favoriteWidgets },
                       '*'
                     );
-                  } catch {}
+                  } catch { }
                 }}
                 src={src}
                 title={title}
@@ -3952,6 +4131,8 @@ export default function App() {
             monday={monday}
             initialSection={activeSections.commercial_contrats?.section}
             sectionNonce={activeSections.commercial_contrats?.nonce}
+            enableProspectionTab={IS_TEST_ENV}
+            currentUserName={userName || firstName}
           />
         )}
 
@@ -3960,6 +4141,36 @@ export default function App() {
             monday={monday}
             initialSection={activeSections.prospection_brevo?.section}
             sectionNonce={activeSections.prospection_brevo?.nonce}
+          />
+        )}
+
+        {IS_TEST_ENV && currentView === 'hub_francois' && (
+          <CommercialHubView
+            monday={monday}
+            initialSection="prospection"
+            sectionNonce={activeSections.hub_francois?.nonce}
+            enableProspectionTab={IS_TEST_ENV}
+            currentUserName={userName || firstName}
+          />
+        )}
+
+        {IS_TEST_ENV && currentView === 'comm_interne' && (
+          <InternalCommHubView
+            monday={monday}
+            currentUserName={userName || firstName}
+            onActivityPosted={() => void refreshInbox(true)}
+          />
+        )}
+
+        {IS_TEST_ENV && currentView === 'alertes_globales' && (
+          <AlertesGlobalView
+            monday={monday}
+            items={inboxItems}
+            loading={inboxLoading}
+            hiddenHubs={prefs.hiddenHubs}
+            currentUserName={userName || firstName}
+            onRefresh={() => void refreshInbox(true)}
+            onNavigateView={(view, section) => handleNavigate(view as ViewId, section)}
           />
         )}
 
@@ -3981,6 +4192,18 @@ export default function App() {
             initialSection={activeSections.salaries_rh?.section}
             sectionNonce={activeSections.salaries_rh?.nonce}
           />
+        )}
+
+        {(permissions.bdese || isAdmin) && currentView === 'bdese_rh' && (
+          <div className="hub-view-container" style={{ padding: '20px 28px', maxWidth: '1440px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
+            <BdeseHubView
+              monday={monday}
+              isAdmin={isAdmin}
+              isViewerAccount={isViewerAccount}
+              initialSection={activeSections.bdese_rh?.section}
+              sectionNonce={activeSections.bdese_rh?.nonce}
+            />
+          </div>
         )}
 
         {/* Modale Détail KPI Supervision Globale */}
@@ -4274,45 +4497,48 @@ export default function App() {
             </div>
           </div>
         )}
-        <InboxDrawer
-          isOpen={showInboxDrawer}
-          onClose={() => setShowInboxDrawer(false)}
-          monday={monday}
-          items={inboxItems}
-          loading={inboxLoading}
-          settings={inboxSettings}
-          permissions={permissions}
-          isAdmin={isAdmin}
-          onUpdateSettings={handleUpdateInboxSettings}
-          onRefresh={() => void refreshInbox(true)}
-          onNavigateView={(view, section) => handleNavigate(view as ViewId, section)}
-          onOpenRoadmap={() => {
-            setRoadmapInitialTab('company_ideas');
-            setShowRoadmapModal(true);
-          }}
-        />
+        {showInboxDrawer && (
+          <InboxDrawer
+            isOpen={showInboxDrawer}
+            onClose={() => setShowInboxDrawer(false)}
+            monday={monday}
+            items={inboxItems}
+            loading={inboxLoading}
+            settings={inboxSettings}
+            hiddenHubs={prefs.hiddenHubs}
+            onUpdateSettings={handleUpdateInboxSettings}
+            onRefresh={() => void refreshInbox(true)}
+            onNavigateView={(view, section) => handleNavigate(view as ViewId, section)}
+            onOpenRoadmap={() => {
+              setRoadmapInitialTab('company_ideas');
+              setShowRoadmapModal(true);
+            }}
+          />
+        )}
 
-        <RoadmapModal
-          isOpen={showRoadmapModal}
-          onClose={() => {
-            setShowRoadmapModal(false);
-            void refreshInbox(true);
-          }}
-          monday={monday}
-          currentUserName={userName}
-          currentUserEmail={userEmail}
-          isAdmin={isAdmin}
-          branding={branding}
-          canManageConfig={isCommManager}
-          onOpenRoadmapConfig={() => {
-            setShowRoadmapModal(false);
-            setStudioInitialSlot('__roadmap_config__');
-            setShowStudioModal(true);
-          }}
-          initialTab={roadmapInitialTab}
-        />
+        {showRoadmapModal && (
+          <RoadmapModal
+            isOpen={showRoadmapModal}
+            onClose={() => {
+              setShowRoadmapModal(false);
+              void refreshInbox(true);
+            }}
+            monday={monday}
+            currentUserName={userName}
+            currentUserEmail={userEmail}
+            isAdmin={isAdmin}
+            branding={branding}
+            canManageConfig={isCommManager}
+            onOpenRoadmapConfig={() => {
+              setShowRoadmapModal(false);
+              setStudioInitialSlot('__roadmap_config__');
+              setShowStudioModal(true);
+            }}
+            initialTab={roadmapInitialTab}
+          />
+        )}
 
-        {isCommManager && (
+        {isCommManager && showStudioModal && (
           <CommunicationStudioModal
             isOpen={showStudioModal}
             onClose={() => setShowStudioModal(false)}
@@ -4331,32 +4557,171 @@ export default function App() {
           />
         )}
 
-        <CustomizeHubModal
-          isOpen={showCustomizeModal}
-          onClose={() => setShowCustomizeModal(false)}
-          userName={userName}
-          permissions={permissions}
-          prefs={prefs}
-          onUpdatePrefs={handleUpdatePrefs}
-          canSeeSalariesRh={canSeeSalariesRh}
-          canSeeCommunicationHub={isCommManager}
-        />
+        {showCustomizeModal && (
+          <CustomizeHubModal
+            isOpen={showCustomizeModal}
+            onClose={() => setShowCustomizeModal(false)}
+            userName={userName}
+            permissions={permissions}
+            prefs={prefs}
+            onUpdatePrefs={handleUpdatePrefs}
+            canSeeSalariesRh={canSeeSalariesRh}
+            canSeeCommunicationHub={isCommManager}
+          />
+        )}
 
-        {isAdmin && (
-          <>
-            <PermissionsModal
-              isOpen={showPermissionsModal}
-              onClose={() => setShowPermissionsModal(false)}
-              monday={monday}
-              onPermissionsChanged={() => {
-                void refreshUserPermissions(true);
+        {isAdmin && showPermissionsModal && (
+          <PermissionsModal
+            isOpen={showPermissionsModal}
+            onClose={() => setShowPermissionsModal(false)}
+            monday={monday}
+            onPermissionsChanged={() => {
+              void refreshUserPermissions(true);
+            }}
+          />
+        )}
+
+        {isAdmin && showDataRulesModal && (
+          <DataRulesAuditModal
+            isOpen={showDataRulesModal}
+            onClose={() => setShowDataRulesModal(false)}
+          />
+        )}
+
+        {/* Pop-up claire pour les comptes Observateur (lecture seule) */}
+        {showViewerNoticeModal && (
+          <div
+            onClick={() => {
+              try {
+                localStorage.setItem(`facility_viewer_notice_${new Date().toISOString().slice(0, 10)}`, 'seen');
+              } catch { }
+              setShowViewerNoticeModal(false);
+            }}
+            className="modal-backdrop-in facility-modal-overlay"
+            style={{
+              backgroundColor: 'rgba(15, 23, 42, 0.52)',
+              backdropFilter: 'blur(5px)',
+              zIndex: 280,
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="modal-spring-in"
+              style={{
+                width: 'min(94vw, 500px)',
+                backgroundColor: '#FFFFFF',
+                borderRadius: '20px',
+                border: '1.5px solid #FDE68A',
+                boxShadow: '0 24px 60px rgba(15, 23, 42, 0.28)',
+                overflow: 'hidden',
               }}
-            />
-            <DataRulesAuditModal
-              isOpen={showDataRulesModal}
-              onClose={() => setShowDataRulesModal(false)}
-            />
-          </>
+            >
+              <div
+                style={{
+                  padding: '16px 20px',
+                  background: 'linear-gradient(135deg, #92400E 0%, #D97706 100%)',
+                  color: '#FFFFFF',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <div
+                    style={{
+                      width: '36px',
+                      height: '36px',
+                      borderRadius: '10px',
+                      backgroundColor: 'rgba(255,255,255,0.2)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Eye size={19} color="#FEF3C7" />
+                  </div>
+                  <div>
+                    <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#FFFFFF' }}>
+                      Mode Observateur (lecture seule)
+                    </h3>
+                    <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.88)' }}>
+                      Information sur vos droits Monday.com
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      localStorage.setItem(`facility_viewer_notice_${new Date().toISOString().slice(0, 10)}`, 'seen');
+                    } catch { }
+                    setShowViewerNoticeModal(false);
+                  }}
+                  aria-label="Fermer"
+                  style={{
+                    width: '30px',
+                    height: '30px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    backgroundColor: 'rgba(255,255,255,0.16)',
+                    color: '#FFFFFF',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: '12px', color: '#1E293B', fontSize: '13px', lineHeight: 1.55 }}>
+                <p style={{ margin: 0 }}>
+                  Votre compte Monday est actuellement configuré en rôle <strong>Observateur</strong>. Vous pouvez <strong>consulter librement</strong> tous les indicateurs, graphiques et tableaux qui vous sont ouverts.
+                </p>
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '12px',
+                    backgroundColor: '#FFFBEB',
+                    border: '1px solid #FDE68A',
+                    color: '#78350F',
+                    fontSize: '12.5px',
+                  }}
+                >
+                  <strong>Besoin de saisir, modifier ou importer des données ?</strong>
+                  <div style={{ marginTop: '4px' }}>
+                    Monday bloque les modifications pour les comptes Observateur. Demandez simplement à <strong>Laurent GUILLOU</strong> ou <strong>Christine GUILLOU</strong> (ou <strong>Guillaume</strong>) de passer votre compte en rôle <strong>« Utilisateur »</strong> dans <em>Monday → Administration → Gestion des utilisateurs</em>.
+                  </div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        localStorage.setItem(`facility_viewer_notice_${new Date().toISOString().slice(0, 10)}`, 'seen');
+                      } catch { }
+                      setShowViewerNoticeModal(false);
+                    }}
+                    style={{
+                      padding: '8px 18px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      backgroundColor: '#1B4565',
+                      color: '#FFFFFF',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    J’ai compris
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         )}
       </main>
     </div>

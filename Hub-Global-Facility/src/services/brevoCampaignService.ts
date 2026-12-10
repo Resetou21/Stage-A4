@@ -220,10 +220,191 @@ export function saveBrevoSequences(sequences: BrevoSequenceRule[]): void {
   }
 }
 
+export interface BrevoContactEventItem {
+  date: string;
+  event: string;
+  subject: string;
+  tag: string;
+  link: string;
+}
+
+export interface BrevoContactInsight {
+  email: string;
+  openCount: number;
+  clickCount: number;
+  tags: string[];
+  history: BrevoContactEventItem[];
+}
+
+export interface BrevoInsightsResult {
+  ok: boolean;
+  tags: string[];
+  lists: Array<{ id: number; name: string; totalSubscribers: number }>;
+  byEmail: Record<string, BrevoContactInsight>;
+  error?: string;
+}
+
+export async function fetchBrevoInsights(): Promise<BrevoInsightsResult> {
+  try {
+    const res = await fetch(`${BREVO_BRIDGE_URL}/api/brevo/insights`, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+    });
+    if (!res.ok) {
+      return { ok: false, tags: [], lists: [], byEmail: {}, error: `HTTP ${res.status}` };
+    }
+    const data = await res.json();
+    return {
+      ok: Boolean(data?.ok),
+      tags: Array.isArray(data?.tags) ? data.tags : [],
+      lists: Array.isArray(data?.lists) ? data.lists : [],
+      byEmail: data?.byEmail && typeof data.byEmail === 'object' ? data.byEmail : {},
+    };
+  } catch (err: any) {
+    return { ok: false, tags: [], lists: [], byEmail: {}, error: err?.message || 'Réseau indisponible' };
+  }
+}
+
+export function isHotByOpensOrClicks(row: BrevoContactRow, insight?: BrevoContactInsight | null): boolean {
+  const opens = insight?.openCount || 0;
+  const clicks = Math.max(row.nbClics || 0, insight?.clickCount || 0);
+  return opens >= 2 || clicks >= 2;
+}
+
+// =========================================================================
+// MODÈLES NUMÉROTÉS PERSONNALISABLES (WHATSAPP & BREVO : #1 BIENVENUE, #2...)
+// =========================================================================
+export type PresetChannel = 'whatsapp' | 'brevo';
+
+export interface CampaignMessagePreset {
+  id: string;
+  numero: number;
+  title: string;
+  channel: PresetChannel;
+  brevoTemplateId: number | null;
+  text: string;
+}
+
+const PRESETS_STORAGE_KEY = 'facility_brevo_wa_presets_v1';
+
+export const DEFAULT_CAMPAIGN_PRESETS: CampaignMessagePreset[] = [
+  {
+    id: 'preset-1',
+    numero: 1,
+    title: 'Bienvenue',
+    channel: 'whatsapp',
+    brevoTemplateId: null,
+    text: 'Bonjour {{prenom}}, bienvenue chez Groupe Facility ! Toute notre équipe reste à votre écoute pour la mise en route de votre prestation.',
+  },
+  {
+    id: 'preset-2',
+    numero: 2,
+    title: 'Présentation & Devis',
+    channel: 'brevo',
+    brevoTemplateId: 9,
+    text: 'Premier email de présentation Groupe Facility via template Brevo.',
+  },
+  {
+    id: 'preset-3',
+    numero: 3,
+    title: 'Relance douce WhatsApp',
+    channel: 'whatsapp',
+    brevoTemplateId: null,
+    text: 'Bonjour {{prenom}}, je me permets de revenir vers vous suite à notre dernier échange. Souhaitez-vous que l’on fasse un point rapide cette semaine ?',
+  },
+];
+
+export function loadCampaignPresets(): CampaignMessagePreset[] {
+  try {
+    const raw = localStorage.getItem(PRESETS_STORAGE_KEY);
+    if (!raw) return DEFAULT_CAMPAIGN_PRESETS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_CAMPAIGN_PRESETS;
+    return parsed.sort((a: CampaignMessagePreset, b: CampaignMessagePreset) => a.numero - b.numero);
+  } catch {
+    return DEFAULT_CAMPAIGN_PRESETS;
+  }
+}
+
+export function saveCampaignPresets(presets: CampaignMessagePreset[]): void {
+  try {
+    const sorted = [...presets].sort((a, b) => a.numero - b.numero);
+    localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(sorted));
+  } catch {
+    // ignore
+  }
+}
+
+export async function loadRemoteCampaignPresets(monday: any): Promise<CampaignMessagePreset[] | null> {
+  try {
+    if (monday?.storage?.instance?.getItem) {
+      const res: any = await monday.storage.instance.getItem(PRESETS_STORAGE_KEY);
+      const val = res?.data?.value;
+      if (val) {
+        const parsed = JSON.parse(val);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const sorted = [...parsed].sort((a: CampaignMessagePreset, b: CampaignMessagePreset) => a.numero - b.numero);
+          saveCampaignPresets(sorted);
+          return sorted;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export async function saveRemoteCampaignPresets(monday: any, presets: CampaignMessagePreset[]): Promise<void> {
+  const sorted = [...presets].sort((a, b) => a.numero - b.numero);
+  saveCampaignPresets(sorted);
+  try {
+    if (monday?.storage?.instance?.setItem) {
+      await monday.storage.instance.setItem(PRESETS_STORAGE_KEY, JSON.stringify(sorted));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function renderPresetTextForContact(text: string, contact?: BrevoContactRow | null): string {
+  const fullName = (contact?.interlocuteur || contact?.name || '').trim();
+  const firstName = fullName.split(/\s+/)[0] || '';
+  const company = (contact?.site || contact?.name || '').trim();
+  let out = String(text || '');
+  if (firstName) {
+    out = out.replace(/\{\{\s*prenom\s*\}\}/gi, firstName);
+  } else {
+    out = out.replace(/\s*\{\{\s*prenom\s*\}\}/gi, '');
+  }
+  if (fullName) {
+    out = out.replace(/\{\{\s*nom\s*\}\}/gi, fullName);
+  } else {
+    out = out.replace(/\s*\{\{\s*nom\s*\}\}/gi, '');
+  }
+  if (company) {
+    out = out.replace(/\{\{\s*entreprise\s*\}\}/gi, company);
+  } else {
+    out = out.replace(/\s*\{\{\s*entreprise\s*\}\}/gi, '');
+  }
+  return out.replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').trim();
+}
+
+export function formatPhoneForWhatsApp(rawPhone: string): string {
+  const digits = String(rawPhone || '').replace(/[^\d+]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('+')) return digits.slice(1);
+  if (digits.startsWith('00')) return digits.slice(2);
+  if (digits.startsWith('0') && digits.length === 10) return `33${digits.slice(1)}`;
+  return digits;
+}
+
 export interface BrevoTemplateInfo {
   id: number;
   name: string;
   subject: string;
+  tag?: string;
+  tags?: string[];
   isActive: boolean;
   modifiedAt: string;
 }
@@ -236,9 +417,112 @@ export interface BrevoAccountMeta {
   error?: string;
 }
 
-export async function fetchBrevoMeta(): Promise<BrevoAccountMeta> {
+const BREVO_META_CACHE_KEY = 'facility_brevo_meta_cache_v1';
+const BREVO_BOARD_CACHE_KEY = 'facility_brevo_board_cache_v1';
+
+export function readCachedBrevoMeta(): BrevoAccountMeta | null {
   try {
-    const res = await fetch(`${BREVO_BRIDGE_URL}/api/brevo/meta`, {
+    const raw = localStorage.getItem(BREVO_META_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.data && Array.isArray(parsed.data.templates)) {
+      return parsed.data as BrevoAccountMeta;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function readCachedBrevoBoardDataset(boardId: string): BrevoBoardDataset | null {
+  try {
+    const raw = localStorage.getItem(`${BREVO_BOARD_CACHE_KEY}_${boardId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.data && Array.isArray(parsed.data.rows)) {
+      return parsed.data as BrevoBoardDataset;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export interface DomainDeliverabilityStatus {
+  ok: boolean;
+  domain: string;
+  checkedAt: string;
+  brevoCodeOk: boolean;
+  dkim1Ok: boolean;
+  dkim2Ok: boolean;
+  dmarcOk: boolean;
+  dmarcRecord: string;
+  spfOk: boolean;
+  spfRecord: string;
+  recommendedSpfPatch: string;
+  error?: string;
+}
+
+export async function fetchBrevoDeliverability(
+  forceRefresh = false
+): Promise<DomainDeliverabilityStatus | null> {
+  try {
+    const url = forceRefresh
+      ? `${BREVO_BRIDGE_URL}/api/brevo/deliverability?refresh=1`
+      : `${BREVO_BRIDGE_URL}/api/brevo/deliverability`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data?.ok) return null;
+    return data as DomainDeliverabilityStatus;
+  } catch {
+    return null;
+  }
+}
+
+export interface CreateBrandedTemplatePayload {
+  templateName: string;
+  subject: string;
+  tag?: string;
+  headline: string;
+  bodyText: string;
+  ctaLabel: string;
+  ctaUrl: string;
+  signatureName?: string;
+  signatureRole?: string;
+}
+
+export async function createBrandedBrevoTemplate(
+  payload: CreateBrandedTemplatePayload
+): Promise<{ id: number; name: string; tag: string }> {
+  const res = await fetch(`${BREVO_BRIDGE_URL}/api/brevo/templates/create-branded`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok || !data?.template?.id) {
+    throw new Error(data?.error || `Erreur création template Brevo (HTTP ${res.status})`);
+  }
+  return {
+    id: Number(data.template.id),
+    name: String(data.template.name || payload.templateName),
+    tag: String(data.template.tag || payload.tag || ''),
+  };
+}
+
+export async function fetchBrevoMeta(forceRefresh = false): Promise<BrevoAccountMeta> {
+  try {
+    const url = forceRefresh
+      ? `${BREVO_BRIDGE_URL}/api/brevo/meta?refresh=1`
+      : `${BREVO_BRIDGE_URL}/api/brevo/meta`;
+    const res = await fetch(url, {
       method: 'GET',
       headers: { accept: 'application/json' },
     });
@@ -254,13 +538,21 @@ export async function fetchBrevoMeta(): Promise<BrevoAccountMeta> {
     const data = await res.json();
     const plans: Array<{ type?: string; creditsType?: string; credits?: number }> = data?.account?.plans || [];
     const sendPlan = plans.find((p) => p.creditsType === 'sendLimit') || plans[0];
-    return {
+    const result: BrevoAccountMeta = {
       ok: Boolean(data?.ok),
       creditsRemaining: typeof sendPlan?.credits === 'number' ? sendPlan.credits : null,
       planType: String(sendPlan?.type || ''),
       templates: Array.isArray(data?.templates) ? data.templates : [],
     };
+    try {
+      localStorage.setItem(BREVO_META_CACHE_KEY, JSON.stringify({ ts: Date.now(), data: result }));
+    } catch {
+      // ignore
+    }
+    return result;
   } catch (err: any) {
+    const cached = readCachedBrevoMeta();
+    if (cached) return cached;
     return {
       ok: false,
       creditsRemaining: null,
@@ -487,7 +779,7 @@ export async function fetchBrevoBoardDataset(monday: any, boardId: string): Prom
   const now = new Date();
   const syncTime = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 
-  return {
+  const dataset: BrevoBoardDataset = {
     schema: {
       boardId: String(board.id),
       boardName: String(board.name || `Tableau #${boardId}`),
@@ -497,6 +789,14 @@ export async function fetchBrevoBoardDataset(monday: any, boardId: string): Prom
     rows,
     syncTime,
   };
+
+  try {
+    localStorage.setItem(`${BREVO_BOARD_CACHE_KEY}_${boardId}`, JSON.stringify({ ts: Date.now(), data: dataset }));
+  } catch {
+    // ignore
+  }
+
+  return dataset;
 }
 
 /**

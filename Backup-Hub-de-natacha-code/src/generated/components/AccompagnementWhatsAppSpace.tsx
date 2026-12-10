@@ -1168,17 +1168,17 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
 
                 {/* 4. Traduction automatique dans la langue du salarié */}
                 {editLangue !== 'Français' && (
-                  <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 space-y-2.5 dark:bg-sky-950/20">
+                  <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-sky-800 dark:text-sky-300">
-                        <Globe className="h-4 w-4" />
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-primary">
+                        <Globe className="h-4 w-4 text-sky-600" />
                         Traduction automatique ({editLangue})
                       </span>
                       <button
                         type="button"
                         disabled={translating || !syntheseFr.trim()}
                         onClick={() => void handleTranslate()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-sky-700 disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-bold text-primary-foreground hover:opacity-95 disabled:opacity-50"
                       >
                         {translating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
                         <span>{translating ? 'Traduction...' : `Traduire en ${editLangue}`}</span>
@@ -1189,7 +1189,7 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                       value={translatedText}
                       onChange={(e) => setTranslatedText(e.target.value)}
                       placeholder={`Cliquez sur "Traduire en ${editLangue}" pour générer le message traduit (modifiable)...`}
-                      className="w-full resize-none rounded-xl border border-sky-200 bg-background p-2.5 text-sm focus:border-sky-500 focus:outline-none"
+                      className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50/50 p-2.5 text-sm focus:border-primary focus:bg-white focus:outline-none"
                     />
                     <label className="inline-flex items-center gap-2 text-xs font-semibold text-foreground cursor-pointer">
                       <input
@@ -1256,7 +1256,7 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
               </div>
 
               {/* Colonne droite : Fil des messages envoyés à ce salarié + Aperçu WhatsApp en direct */}
-              <div className="flex flex-col justify-between gap-4 rounded-2xl border border-emerald-200 bg-[#ECE5DD]/60 p-4 lg:col-span-5">
+              <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 lg:col-span-5">
                 <div className="flex flex-col gap-3 min-h-0">
                   <div className="flex items-center justify-between rounded-xl bg-[#075E54] px-3.5 py-2.5 text-white">
                     <div className="min-w-0">
@@ -1276,14 +1276,14 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                     {selectedSalarieThread.map((msg) => (
                       <div
                         key={msg.id}
-                        className="ml-auto max-w-[92%] rounded-xl rounded-tr-none border border-emerald-200/80 bg-white/90 p-2.5 text-xs text-slate-800 shadow-2xs"
+                        className="ml-auto max-w-[92%] rounded-xl rounded-tr-none border border-slate-200 bg-white p-2.5 text-xs text-slate-800 shadow-2xs"
                       >
                         <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-bold text-slate-500">
                           <span className="inline-flex items-center gap-1">
                             <Clock className="h-2.5 w-2.5" />
                             {msg.date || '—'} • {msg.animatrice || 'Animatrice'}
                           </span>
-                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-800">{msg.theme}</span>
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">{msg.theme}</span>
                         </div>
                         <div className="whitespace-pre-wrap leading-relaxed">
                           {msg.messageTraduit || msg.syntheseFr}
@@ -1292,7 +1292,7 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                     ))}
 
                     {/* Bulle aperçu du message en cours de rédaction */}
-                    <div className="ml-auto max-w-[95%] rounded-xl rounded-tr-none border border-emerald-300 bg-[#DCF8C6] p-3 text-xs leading-relaxed text-slate-900 shadow-xs whitespace-pre-wrap">
+                    <div className="ml-auto max-w-[95%] rounded-xl rounded-tr-none border border-emerald-200 bg-emerald-50/80 p-3 text-xs leading-relaxed text-slate-900 shadow-xs whitespace-pre-wrap">
                       <div className="mb-1 text-[10px] font-extrabold uppercase tracking-wide text-emerald-800">
                         Nouveau message (aperçu)
                       </div>
@@ -1383,13 +1383,13 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                         </span>
                       </div>
 
-                      <p className="rounded-lg bg-muted/40 p-2.5 text-xs text-foreground whitespace-pre-wrap">
+                      <p className="rounded-lg border border-slate-100 bg-slate-50/70 p-2.5 text-xs text-foreground whitespace-pre-wrap">
                         {item.syntheseFr}
                       </p>
 
                       {item.messageTraduit && item.messageTraduit !== item.syntheseFr && (
-                        <p className="rounded-lg border border-sky-200 bg-sky-50/60 p-2.5 text-xs text-sky-950 whitespace-pre-wrap">
-                          <span className="mb-1 block text-[10px] font-extrabold uppercase text-sky-700">
+                        <p className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-800 whitespace-pre-wrap">
+                          <span className="mb-1 block text-[10px] font-extrabold uppercase text-primary">
                             Traduction ({item.langue})
                           </span>
                           {item.messageTraduit}

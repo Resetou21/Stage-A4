@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
   ExternalLink,
   Eye,
   Filter,
@@ -14,8 +15,10 @@ import {
   Link2,
   Loader2,
   Mail,
+  MessageCircle,
   MousePointerClick,
   Pencil,
+  Phone,
   PieChart,
   Plus,
   RefreshCw,
@@ -28,26 +31,29 @@ import {
   X,
 } from 'lucide-react';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
+import HubTabBar from './HubTabBar';
+import ParcoursManagerPanel from './ParcoursManagerPanel';
 import {
   BREVO_BOARD_ID,
   BrevoAccountMeta,
   BrevoBoardDataset,
   BrevoContactRow,
-  BrevoSequenceRule,
+  CampaignMessagePreset,
   HeatCriteria,
   LeadHeatLevel,
-  SequenceDelayUnit,
-  SequenceSendCondition,
+  PresetChannel,
   computeLeadHeat,
   createBrevoContactRow,
   fetchBrevoBoardDataset,
   fetchBrevoMeta,
   formatInteractionFr,
-  loadBrevoSequences,
+  formatPhoneForWhatsApp,
+  loadCampaignPresets,
   loadHeatCriteria,
-  saveBrevoSequences,
+  loadRemoteCampaignPresets,
+  renderPresetTextForContact,
   saveHeatCriteria,
-  stepDelayInDays,
+  saveRemoteCampaignPresets,
   triggerBrevoSendOnMonday,
   updateBrevoContactRow,
 } from '../services/brevoCampaignService';
@@ -58,21 +64,8 @@ interface ProspectionBrevoHubViewProps {
   sectionNonce?: number;
 }
 
-type MainTab = 'kpi' | 'contacts' | 'sequences';
+type MainTab = 'kpi' | 'contacts' | 'sequences' | 'presets';
 type ContactFilter = 'all' | 'hot' | 'warm' | 'ready' | 'sent' | 'error' | 'stopped';
-
-const DELAY_UNIT_OPTIONS: FacilitySelectOption[] = [
-  { value: 'days', label: 'Jour(s)' },
-  { value: 'weeks', label: 'Semaine(s)' },
-  { value: 'months', label: 'Mois' },
-];
-
-const CONDITION_OPTIONS: FacilitySelectOption[] = [
-  { value: 'always', label: 'Toujours envoyer' },
-  { value: 'if_not_clicked', label: 'Si non cliqué' },
-  { value: 'if_not_opened', label: 'Si non ouvert' },
-  { value: 'if_clicked', label: 'Uniquement si cliqué' },
-];
 
 function normStr(s: string): string {
   return (s || '')
@@ -88,14 +81,110 @@ export default function ProspectionBrevoHubView({
   sectionNonce,
 }: ProspectionBrevoHubViewProps) {
   const [activeTab, setActiveTab] = useState<MainTab>(() =>
-    initialSection === 'contacts' || initialSection === 'sequences' ? initialSection : 'kpi'
+    initialSection === 'contacts' || initialSection === 'sequences' || initialSection === 'presets'
+      ? initialSection
+      : 'kpi'
   );
 
   useEffect(() => {
-    if (initialSection === 'kpi' || initialSection === 'contacts' || initialSection === 'sequences') {
+    if (
+      initialSection === 'kpi' ||
+      initialSection === 'contacts' ||
+      initialSection === 'sequences' ||
+      initialSection === 'presets'
+    ) {
       setActiveTab(initialSection);
     }
   }, [initialSection, sectionNonce]);
+
+  const [presets, setPresets] = useState<CampaignMessagePreset[]>(() => loadCampaignPresets());
+  const [presetChannelFilter, setPresetChannelFilter] = useState<'all' | PresetChannel>('all');
+  const [presetTargetContactId, setPresetTargetContactId] = useState<string>('');
+  const [presetWaPhone, setPresetWaPhone] = useState<string>('');
+  const [sendingPresetId, setSendingPresetId] = useState<string | null>(null);
+  const [editingPreset, setEditingPreset] = useState<CampaignMessagePreset | null>(null);
+  const [isCreatingPreset, setIsCreatingPreset] = useState<boolean>(false);
+
+  useEffect(() => {
+    loadRemoteCampaignPresets(monday).then((remote) => {
+      if (remote && remote.length > 0) setPresets(remote);
+    });
+  }, [monday]);
+
+  const updatePresets = (next: CampaignMessagePreset[]) => {
+    const sorted = [...next].sort((a, b) => a.numero - b.numero);
+    setPresets(sorted);
+    void saveRemoteCampaignPresets(monday, sorted);
+  };
+
+  const openNewPresetModal = () => {
+    const maxNum = presets.reduce((m, p) => Math.max(m, p.numero), 0);
+    setIsCreatingPreset(true);
+    setEditingPreset({
+      id: `preset_${Date.now()}`,
+      numero: maxNum + 1,
+      title: '',
+      channel: 'whatsapp',
+      brevoTemplateId: activeTemplates[0]?.id ?? null,
+      text: 'Bonjour {{prenom}}, ',
+    });
+  };
+
+  const saveEditingPreset = () => {
+    if (!editingPreset) return;
+    const cleaned: CampaignMessagePreset = {
+      ...editingPreset,
+      numero: Math.max(1, Math.min(99, Number(editingPreset.numero) || 1)),
+      title: editingPreset.title.trim() || `Modèle #${editingPreset.numero}`,
+      text: editingPreset.text.trim(),
+    };
+    if (isCreatingPreset) {
+      updatePresets([...presets, cleaned]);
+      setToast({ type: 'ok', text: `Modèle #${cleaned.numero} (${cleaned.title}) créé et partagé avec l’équipe !` });
+    } else {
+      updatePresets(presets.map((p) => (p.id === cleaned.id ? cleaned : p)));
+      setToast({ type: 'ok', text: `Modèle #${cleaned.numero} (${cleaned.title}) mis à jour !` });
+    }
+    setEditingPreset(null);
+    setIsCreatingPreset(false);
+  };
+
+  const handleSendBrevoPreset = async (preset: CampaignMessagePreset) => {
+    if (!preset.brevoTemplateId) {
+      setToast({ type: 'err', text: `Associez d'abord un template Brevo au modèle #${preset.numero}.` });
+      return;
+    }
+    const target = rows.find((r) => r.id === presetTargetContactId);
+    if (!target) {
+      // Pré-sélectionne ce template et bascule sur Contacts & Envois
+      setSelectedTemplateId(String(preset.brevoTemplateId));
+      setActiveTab('contacts');
+      setToast({ type: 'ok', text: `Template #${preset.brevoTemplateId} sélectionné — choisissez un contact à envoyer.` });
+      return;
+    }
+    if (!dataset) return;
+    if (!target.email) {
+      setToast({ type: 'err', text: `Le contact « ${target.interlocuteur || target.name} » n’a pas d’adresse e-mail.` });
+      return;
+    }
+    if (target.optOut) {
+      setToast({ type: 'err', text: `Envoi bloqué : ${target.interlocuteur || target.email} est désinscrit.` });
+      return;
+    }
+    setSendingPresetId(preset.id);
+    try {
+      await triggerBrevoSendOnMonday(monday, dataset.schema, target.id, preset.brevoTemplateId);
+      setToast({
+        type: 'ok',
+        text: `Modèle #${preset.numero} (${preset.title}) envoyé via Brevo à ${target.interlocuteur || target.email} !`,
+      });
+      window.setTimeout(() => void loadAll(true), 2500);
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || "Erreur lors de l'envoi Brevo." });
+    } finally {
+      setSendingPresetId(null);
+    }
+  };
 
   const [dataset, setDataset] = useState<BrevoBoardDataset | null>(null);
   const [meta, setMeta] = useState<BrevoAccountMeta | null>(null);
@@ -127,7 +216,6 @@ export default function ProspectionBrevoHubView({
   const [editInterlocuteur, setEditInterlocuteur] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editTemplateId, setEditTemplateId] = useState('');
-  const [editOptOut, setEditOptOut] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Création d'un nouveau contact depuis le Hub
@@ -138,9 +226,6 @@ export default function ProspectionBrevoHubView({
   const [newContactSendNow, setNewContactSendNow] = useState(false);
   const [creatingContact, setCreatingContact] = useState(false);
 
-  // Onglet Séquences & Relances
-  const [sequences, setSequences] = useState<BrevoSequenceRule[]>(() => loadBrevoSequences());
-
   const loadAll = async (silent = false) => {
     if (silent) setRefreshing(true);
     else setLoading(true);
@@ -148,7 +233,7 @@ export default function ProspectionBrevoHubView({
     try {
       const [boardRes, metaRes] = await Promise.all([
         fetchBrevoBoardDataset(monday, BREVO_BOARD_ID),
-        fetchBrevoMeta(),
+        fetchBrevoMeta(silent),
       ]);
       setDataset(boardRes);
       setMeta(metaRes);
@@ -272,21 +357,17 @@ export default function ProspectionBrevoHubView({
       });
   }, [enrichedRows]);
 
+  const activeTemplates = useMemo(
+    () => (meta?.templates || []).filter((t) => t.isActive),
+    [meta]
+  );
+
   const liveTemplateOptions: FacilitySelectOption[] = useMemo(() => {
-    const list = (meta?.templates || []).filter((t) => t.isActive);
-    return list.map((t) => ({
+    return activeTemplates.map((t) => ({
       value: String(t.id),
       label: `#${t.id} — ${t.name}${t.subject ? ` · ${t.subject}` : ''}`,
     }));
-  }, [meta]);
-
-  const sequenceTemplateOptions: FacilitySelectOption[] = useMemo(
-    () => [
-      { value: '', label: 'Choisir un template Brevo…' },
-      ...liveTemplateOptions,
-    ],
-    [liveTemplateOptions]
-  );
+  }, [activeTemplates]);
 
   const filterSelectOptions: FacilitySelectOption[] = useMemo(
     () => [
@@ -423,7 +504,6 @@ export default function ProspectionBrevoHubView({
     setEditInterlocuteur(row.interlocuteur);
     setEditEmail(row.email);
     setEditTemplateId(row.templateId ? String(row.templateId) : '');
-    setEditOptOut(row.optOut);
   };
 
   const saveEdit = async (e: React.FormEvent) => {
@@ -435,7 +515,6 @@ export default function ProspectionBrevoHubView({
         interlocuteur: editInterlocuteur,
         email: editEmail,
         templateId: editTemplateId ? Number.parseInt(editTemplateId, 10) : null,
-        optOut: editOptOut,
       });
       setEditingRow(null);
       setToast({ type: 'ok', text: 'Contact mis à jour.' });
@@ -497,31 +576,6 @@ export default function ProspectionBrevoHubView({
     } catch {
       window.open(`https://groupefacility.monday.com/boards/${BREVO_BOARD_ID}/pulses/${itemId}`, '_blank', 'noopener,noreferrer');
     }
-  };
-
-  const updateSequences = (next: BrevoSequenceRule[]) => {
-    setSequences(next);
-    saveBrevoSequences(next);
-  };
-
-  const addSequence = () => {
-    const newSeq: BrevoSequenceRule = {
-      id: `seq_${Date.now()}`,
-      name: 'Nouveau parcours',
-      target: 'Cible',
-      active: true,
-      steps: [
-        {
-          id: `st_${Date.now()}`,
-          delayValue: 0,
-          delayUnit: 'days',
-          condition: 'always',
-          templateId: effectiveTemplateId,
-          note: 'Premier contact',
-        },
-      ],
-    };
-    updateSequences([...sequences, newSeq]);
   };
 
   const renderHeatBadge = (level: LeadHeatLevel, label: string) => {
@@ -705,72 +759,45 @@ export default function ProspectionBrevoHubView({
         </button>
       </div>
 
-      {/* BARRE D'ONGLETS RESPONSIVE */}
-      <div
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          flexWrap: 'wrap',
-          backgroundColor: '#FFFFFF',
-          border: '1px solid #D7EAF5',
-          borderRadius: '14px',
-          padding: '6px',
-          alignSelf: 'flex-start',
-          maxWidth: '100%',
-          boxSizing: 'border-box',
-          boxShadow: '0 2px 10px rgba(27, 69, 101, 0.04)',
-        }}
-      >
-        {(
-          [
-            { id: 'kpi', label: 'KPI & Graphiques', icon: BarChart3, badge: kpis.hot > 0 ? String(kpis.hot) : undefined },
-            { id: 'contacts', label: 'Contacts & Envois', icon: Send, badge: String(rows.length) },
-            { id: 'sequences', label: 'Séquences & Relances', icon: CalendarClock, badge: String(sequences.length) },
-          ] as Array<{ id: MainTab; label: string; icon: any; badge?: string }>
-        ).map((t) => {
-          const Icon = t.icon;
-          const active = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setActiveTab(t.id)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '7px',
-                padding: '8px 14px',
-                borderRadius: '10px',
-                border: 'none',
-                backgroundColor: active ? '#1B4565' : 'transparent',
-                color: active ? '#FFFFFF' : '#475569',
-                fontSize: '12.5px',
-                fontWeight: 800,
-                cursor: 'pointer',
-                transition: 'all 0.15s ease',
-              }}
-            >
-              <Icon size={14} color={active ? '#F7AC37' : '#39A9DC'} />
-              <span>{t.label}</span>
-              {t.badge && (
-                <span
-                  style={{
-                    fontSize: '10.5px',
-                    fontWeight: 800,
-                    padding: '1px 7px',
-                    borderRadius: '999px',
-                    backgroundColor: active ? 'rgba(255,255,255,0.2)' : '#EBF6FC',
-                    color: active ? '#FFFFFF' : '#1B4565',
-                  }}
-                >
-                  {t.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {/* Barre d'onglets unifiée Groupe Facility (style Hub QHSE & Hub R. Secteur) */}
+      <HubTabBar
+        ariaLabel="Navigation Campagnes & Prospection"
+        activeId={activeTab}
+        tabs={[
+          {
+            id: 'kpi',
+            label: 'KPI & Graphiques',
+            shortLabel: 'KPI',
+            badge: kpis.hot > 0 ? kpis.hot : undefined,
+            badgeBg: '#FEF3C7',
+            badgeColor: '#B45309',
+            badgeBorder: '#FDE68A',
+          },
+          {
+            id: 'sequences',
+            label: 'Parcours & Templates Brevo',
+            shortLabel: 'Parcours',
+            badge: activeTemplates.length || undefined,
+            badgeBg: '#E0F2FE',
+            badgeColor: '#0369A1',
+            badgeBorder: '#BAE6FD',
+          },
+          {
+            id: 'contacts',
+            label: 'Contacts & Envois',
+            shortLabel: 'Contacts',
+            badge: rows.length || undefined,
+          },
+          {
+            id: 'presets',
+            label: 'Modèles #1, #2… (WA & Brevo)',
+            shortLabel: 'Modèles',
+            badge: presets.length || undefined,
+          },
+        ]}
+        onSelect={(id) => setActiveTab(id as MainTab)}
+        style={{ marginBottom: 0 }}
+      />
 
       {error && (
         <div style={{ backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '12px', padding: '14px', color: '#991B1B', fontSize: '13px', fontWeight: 700 }}>
@@ -1323,342 +1350,634 @@ export default function ProspectionBrevoHubView({
           )}
 
           {/* ============================================================== */}
-          {/* ONGLET 3 : SÉQUENCES & RELANCES 100 % PERSONNALISABLES         */}
+          {/* ONGLET 3 : PARCOURS MULTI-ÉTAPES & TEMPLATES BREVO LIVE        */}
           {/* ============================================================== */}
           {activeTab === 'sequences' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', width: '100%' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-                <div>
-                  <h2 style={{ margin: 0, fontSize: '15.5px', fontWeight: 900, color: '#1B4565' }}>
-                    Parcours &amp; Séquences de relance
-                  </h2>
-                  <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: '#64748B' }}>
-                    Choisissez librement les délais (jours, semaines ou mois), les conditions et vos templates Brevo — tout nouveau template créé sur Brevo apparaît automatiquement.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={addSequence}
+            <ParcoursManagerPanel
+              templates={meta?.templates || []}
+              refreshingTemplates={refreshing}
+              onRefreshTemplates={() => loadAll(true)}
+              onNotify={(t) => setToast(t)}
+              onTestTemplateInContacts={(tplId) => {
+                setSelectedTemplateId(String(tplId));
+                setActiveTab('contacts');
+              }}
+            />
+          )}
+
+          {/* ONGLET 4 : BIBLIOTHÈQUE PREMIUM DE MODÈLES NUMÉROTÉS WHATSAPP & BREVO */}
+          {activeTab === 'presets' && (() => {
+            const targetContact = rows.find((r) => r.id === presetTargetContactId) || null;
+            const filteredPresets = presets.filter((p) =>
+              presetChannelFilter === 'all' ? true : p.channel === presetChannelFilter
+            );
+            const waPhoneFormatted = formatPhoneForWhatsApp(presetWaPhone);
+            const contactOptions: FacilitySelectOption[] = [
+              { value: '', label: 'Aucun destinataire sélectionné (aperçu générique)' },
+              ...rows.map((r) => ({
+                value: r.id,
+                label: `${r.interlocuteur || r.name}${r.email ? ` · ${r.email}` : ''}`,
+              })),
+            ];
+
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {/* En-tête + filtres canal + bouton Nouveau modèle */}
+                <div
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '8px 14px',
-                    borderRadius: '10px',
-                    border: 'none',
-                    backgroundColor: '#1B4565',
-                    color: '#FFFFFF',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: '18px',
+                    border: '1.5px solid #D7EAF5',
+                    padding: '18px 20px',
+                    boxShadow: '0 4px 16px rgba(27, 69, 101, 0.04)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '14px',
                   }}
                 >
-                  <Plus size={14} />
-                  <span>Nouveau parcours</span>
-                </button>
-              </div>
-
-              {sequences.map((seq) => {
-                const orderedSteps = [...seq.steps].sort((a, b) => stepDelayInDays(a) - stepDelayInDays(b));
-                return (
-                  <div
-                    key={seq.id}
-                    style={{
-                      backgroundColor: '#FFFFFF',
-                      border: '1px solid #D7EAF5',
-                      borderRadius: '16px',
-                      padding: '18px 20px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '12px',
-                      width: '100%',
-                      boxSizing: 'border-box',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 240px', flexWrap: 'wrap', minWidth: 0 }}>
-                        <input
-                          type="text"
-                          value={seq.name}
-                          onChange={(e) =>
-                            updateSequences(sequences.map((s) => (s.id === seq.id ? { ...s, name: e.target.value } : s)))
-                          }
-                          style={{
-                            fontSize: '14.5px',
-                            fontWeight: 900,
-                            color: '#1B4565',
-                            border: '1px solid transparent',
-                            borderRadius: '8px',
-                            padding: '4px 8px',
-                            backgroundColor: '#F8FBFE',
-                            flex: '1 1 200px',
-                            maxWidth: '340px',
-                            minWidth: 0,
-                          }}
-                        />
-                        <input
-                          type="text"
-                          value={seq.target}
-                          onChange={(e) =>
-                            updateSequences(sequences.map((s) => (s.id === seq.id ? { ...s, target: e.target.value } : s)))
-                          }
-                          placeholder="Cible…"
-                          style={{
-                            fontSize: '11.5px',
-                            fontWeight: 800,
-                            color: '#0369A1',
-                            backgroundColor: '#E0F2FE',
-                            border: 'none',
-                            borderRadius: '999px',
-                            padding: '4px 12px',
-                            width: '125px',
-                            textAlign: 'center',
-                          }}
-                        />
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const lastDays = orderedSteps.length > 0 ? stepDelayInDays(orderedSteps[orderedSteps.length - 1]) : 0;
-                            updateSequences(
-                              sequences.map((s) =>
-                                s.id === seq.id
-                                  ? {
-                                      ...s,
-                                      steps: [
-                                        ...s.steps,
-                                        {
-                                          id: `st_${Date.now()}`,
-                                          delayValue: lastDays + 10,
-                                          delayUnit: 'days',
-                                          condition: 'if_not_clicked',
-                                          templateId: null,
-                                          note: 'Relance',
-                                        },
-                                      ],
-                                    }
-                                  : s
-                              )
-                            );
-                          }}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            padding: '6px 11px',
-                            borderRadius: '8px',
-                            border: '1px solid #BAE6FD',
-                            backgroundColor: '#F0F9FF',
-                            color: '#0369A1',
-                            fontSize: '11.5px',
-                            fontWeight: 800,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <Plus size={12} />
-                          <span>Ajouter une étape</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateSequences(sequences.filter((s) => s.id !== seq.id))}
-                          title="Supprimer ce parcours"
-                          style={{
-                            padding: '6px',
-                            borderRadius: '8px',
-                            border: '1px solid #FECACA',
-                            backgroundColor: '#FEF2F2',
-                            color: '#DC2626',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                    <div>
+                      <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#1B4565' }}>
+                        Bibliothèque de Modèles Numérotés
+                      </h3>
+                      <p style={{ margin: '3px 0 0', fontSize: '12px', color: '#64748B' }}>
+                        Choisissez un destinataire pour personnaliser automatiquement les messages WhatsApp et envoyer vos templates Brevo en 1 clic.
+                      </p>
                     </div>
 
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {orderedSteps.map((step) => {
-                        const validTplSelected =
-                          step.templateId !== null && liveTemplateOptions.some((o) => o.value === String(step.templateId));
-                        return (
-                          <div
-                            key={step.id}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          backgroundColor: '#F4F9FC',
+                          border: '1px solid #D7EAF5',
+                          borderRadius: '10px',
+                          padding: '3px',
+                          gap: '2px',
+                        }}
+                      >
+                        {(
+                          [
+                            { id: 'all' as const, label: `Tous (${presets.length})` },
+                            { id: 'whatsapp' as const, label: `WhatsApp (${presets.filter((p) => p.channel === 'whatsapp').length})` },
+                            { id: 'brevo' as const, label: `Brevo (${presets.filter((p) => p.channel === 'brevo').length})` },
+                          ]
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setPresetChannelFilter(f.id)}
                             style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '8px',
-                              flexWrap: 'wrap',
-                              padding: '10px 12px',
-                              borderRadius: '11px',
-                              backgroundColor: '#F8FBFE',
-                              border: '1px solid #E2EEF6',
+                              padding: '5px 10px',
+                              borderRadius: '7px',
+                              border: 'none',
+                              backgroundColor: presetChannelFilter === f.id ? '#1B4565' : 'transparent',
+                              color: presetChannelFilter === f.id ? '#FFFFFF' : '#475569',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
                             }}
                           >
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                              <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#1B4565' }}>
-                                {step.delayValue === 0 ? 'J0' : 'Après'}
-                              </span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={999}
-                                value={step.delayValue}
-                                onChange={(e) => {
-                                  const val = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
-                                  updateSequences(
-                                    sequences.map((s) =>
-                                      s.id === seq.id
-                                        ? { ...s, steps: s.steps.map((st) => (st.id === step.id ? { ...st, delayValue: val } : st)) }
-                                        : s
-                                    )
-                                  );
-                                }}
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={openNewPresetModal}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '8px 14px',
+                          borderRadius: '10px',
+                          border: 'none',
+                          backgroundColor: '#1B4565',
+                          color: '#FFFFFF',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Plus size={14} /> Nouveau modèle
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Barre Destinataire en direct (personnalise {{prenom}} et active l'envoi réel Brevo / WhatsApp) */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      flexWrap: 'wrap',
+                      padding: '11px 14px',
+                      borderRadius: '12px',
+                      backgroundColor: '#F8FBFD',
+                      border: '1px solid #E2EFF7',
+                    }}
+                  >
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565', whiteSpace: 'nowrap' }}>
+                      Destinataire :
+                    </span>
+                    <div style={{ flex: '1 1 250px', minWidth: '210px' }}>
+                      <FacilitySelect
+                        value={presetTargetContactId}
+                        onChange={setPresetTargetContactId}
+                        options={contactOptions}
+                        searchable
+                        placeholder="Choisir un contact / prospect..."
+                      />
+                    </div>
+                    <div style={{ position: 'relative', flex: '0 1 210px', minWidth: '170px' }}>
+                      <Phone size={13} color="#10B981" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+                      <input
+                        type="tel"
+                        value={presetWaPhone}
+                        onChange={(e) => setPresetWaPhone(e.target.value)}
+                        placeholder="Tél. WhatsApp (ex: 06...)"
+                        style={{
+                          width: '100%',
+                          height: '36px',
+                          paddingLeft: '30px',
+                          paddingRight: '10px',
+                          borderRadius: '10px',
+                          border: '1px solid #CBD5E1',
+                          backgroundColor: '#FFFFFF',
+                          fontSize: '12px',
+                          color: '#1B4565',
+                          outline: 'none',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Grille des cartes Modèles (design soigné, lecture + utilisation directe) */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 330px), 1fr))', gap: '16px' }}>
+                  {filteredPresets.map((preset) => {
+                    const isWa = preset.channel === 'whatsapp';
+                    const accent = isWa ? '#10B981' : '#0097D7';
+                    const linkedTpl = !isWa && preset.brevoTemplateId
+                      ? activeTemplates.find((t) => t.id === preset.brevoTemplateId) ||
+                        (meta?.templates || []).find((t) => t.id === preset.brevoTemplateId)
+                      : null;
+                    const renderedText = renderPresetTextForContact(preset.text, targetContact);
+                    const waUrl = `https://wa.me/${waPhoneFormatted}?text=${encodeURIComponent(renderedText)}`;
+                    const isSending = sendingPresetId === preset.id;
+
+                    return (
+                      <div
+                        key={preset.id}
+                        style={{
+                          backgroundColor: '#FFFFFF',
+                          borderRadius: '18px',
+                          border: '1.5px solid #D7EAF5',
+                          borderTop: `4px solid ${accent}`,
+                          padding: '18px',
+                          boxShadow: '0 6px 20px rgba(27, 69, 101, 0.05)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: '14px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                          {/* En-tête carte : #N + Titre + Canal + Modifier/Supprimer */}
+                          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                              <span
                                 style={{
-                                  width: '56px',
+                                  minWidth: '34px',
                                   height: '34px',
-                                  borderRadius: '9px',
-                                  border: '1px solid #B7D8EA',
-                                  backgroundColor: '#FFFFFF',
-                                  color: '#1B4565',
-                                  textAlign: 'center',
+                                  padding: '0 8px',
+                                  borderRadius: '10px',
+                                  backgroundColor: isWa ? '#DCFCE7' : '#E0F2FE',
+                                  color: isWa ? '#065F46' : '#0369A1',
+                                  fontFamily: "'Ruda', sans-serif",
+                                  fontSize: '14px',
                                   fontWeight: 900,
-                                  fontSize: '12.5px',
-                                  outline: 'none',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
                                 }}
-                              />
-                              <FacilitySelect
-                                value={step.delayUnit}
-                                options={DELAY_UNIT_OPTIONS}
-                                onChange={(val) =>
-                                  updateSequences(
-                                    sequences.map((s) =>
-                                      s.id === seq.id
-                                        ? {
-                                            ...s,
-                                            steps: s.steps.map((st) =>
-                                              st.id === step.id ? { ...st, delayUnit: val as SequenceDelayUnit } : st
-                                            ),
-                                          }
-                                        : s
-                                    )
-                                  )
-                                }
-                                minWidth="112px"
-                              />
+                              >
+                                #{preset.numero}
+                              </span>
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontSize: '14.5px', fontWeight: 900, color: '#1B4565', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {preset.title}
+                                </div>
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    marginTop: '3px',
+                                    fontSize: '10.5px',
+                                    fontWeight: 800,
+                                    color: isWa ? '#065F46' : '#0369A1',
+                                  }}
+                                >
+                                  {isWa ? <MessageCircle size={11} /> : <Mail size={11} />}
+                                  <span>{isWa ? 'Message WhatsApp' : 'Template E-mail Brevo'}</span>
+                                </span>
+                              </div>
                             </div>
 
-                            <FacilitySelect
-                              value={validTplSelected ? String(step.templateId) : ''}
-                              options={sequenceTemplateOptions}
-                              onChange={(val) => {
-                                const tplNum = val ? Number.parseInt(val, 10) : null;
-                                updateSequences(
-                                  sequences.map((s) =>
-                                    s.id === seq.id
-                                      ? { ...s, steps: s.steps.map((st) => (st.id === step.id ? { ...st, templateId: tplNum } : st)) }
-                                      : s
-                                  )
-                                );
-                              }}
-                              searchable
-                              placeholder="Choisir un template Brevo…"
-                              minWidth="220px"
-                            />
-
-                            <FacilitySelect
-                              value={step.condition}
-                              options={CONDITION_OPTIONS}
-                              onChange={(val) =>
-                                updateSequences(
-                                  sequences.map((s) =>
-                                    s.id === seq.id
-                                      ? {
-                                          ...s,
-                                          steps: s.steps.map((st) =>
-                                            st.id === step.id ? { ...st, condition: val as SequenceSendCondition } : st
-                                          ),
-                                        }
-                                      : s
-                                  )
-                                )
-                              }
-                              minWidth="160px"
-                            />
-
-                            <input
-                              type="text"
-                              value={step.note}
-                              onChange={(e) =>
-                                updateSequences(
-                                  sequences.map((s) =>
-                                    s.id === seq.id
-                                      ? { ...s, steps: s.steps.map((st) => (st.id === step.id ? { ...st, note: e.target.value } : st)) }
-                                      : s
-                                  )
-                                )
-                              }
-                              placeholder="Note / objectif…"
-                              style={{
-                                flex: '1 1 150px',
-                                minWidth: '140px',
-                                height: '34px',
-                                padding: '0 10px',
-                                borderRadius: '9px',
-                                border: '1px solid #CBD5E1',
-                                backgroundColor: '#FFFFFF',
-                                fontSize: '12px',
-                                boxSizing: 'border-box',
-                              }}
-                            />
-
-                            {validTplSelected && (
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setSelectedTemplateId(String(step.templateId));
-                                  setActiveTab('contacts');
+                                  setIsCreatingPreset(false);
+                                  setEditingPreset({ ...preset });
+                                }}
+                                title="Modifier ce modèle"
+                                style={{
+                                  width: '30px',
+                                  height: '30px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #E2E8F0',
+                                  backgroundColor: '#F8FAFC',
+                                  color: '#1B4565',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  updatePresets(presets.filter((p) => p.id !== preset.id));
+                                  setToast({ type: 'ok', text: `Modèle #${preset.numero} supprimé.` });
+                                }}
+                                title="Supprimer ce modèle"
+                                style={{
+                                  width: '30px',
+                                  height: '30px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #FEE2E2',
+                                  backgroundColor: '#FEF2F2',
+                                  color: '#DC2626',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Aperçu propre du contenu */}
+                          {isWa ? (
+                            <div
+                              style={{
+                                backgroundColor: '#F0FDF4',
+                                border: '1px solid #BBF7D0',
+                                borderRadius: '12px',
+                                padding: '12px 14px',
+                                fontSize: '12.5px',
+                                color: '#14532D',
+                                lineHeight: 1.55,
+                                whiteSpace: 'pre-wrap',
+                                minHeight: '78px',
+                              }}
+                            >
+                              {renderedText || 'Aucun texte défini — cliquez sur Modifier.'}
+                            </div>
+                          ) : (
+                            <div
+                              style={{
+                                backgroundColor: '#F4F9FC',
+                                border: '1px solid #CFE3F0',
+                                borderRadius: '12px',
+                                padding: '12px 14px',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '6px',
+                                minHeight: '78px',
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span
+                                  style={{
+                                    fontSize: '11px',
+                                    fontWeight: 900,
+                                    padding: '2px 8px',
+                                    borderRadius: '6px',
+                                    backgroundColor: '#1B4565',
+                                    color: '#FFFFFF',
+                                  }}
+                                >
+                                  {preset.brevoTemplateId ? `Brevo #${preset.brevoTemplateId}` : 'Aucun template lié'}
+                                </span>
+                                {linkedTpl && (
+                                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565' }}>
+                                    {linkedTpl.name}
+                                  </span>
+                                )}
+                              </div>
+                              {linkedTpl?.subject && (
+                                <div style={{ fontSize: '11.5px', color: '#3989B7', fontWeight: 700 }}>
+                                  Objet : {linkedTpl.subject}
+                                </div>
+                              )}
+                              {preset.text && (
+                                <div style={{ fontSize: '11.5px', color: '#475569', lineHeight: 1.45 }}>
+                                  {preset.text}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Actions réelles en 1 clic */}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', paddingTop: '10px', borderTop: '1px dashed #E2EFF7' }}>
+                          {isWa ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(renderedText);
+                                  setToast({ type: 'ok', text: `Message #${preset.numero} copié dans le presse-papiers !` });
                                 }}
                                 style={{
-                                  padding: '6px 10px',
-                                  borderRadius: '8px',
-                                  border: '1px solid #B7D8EA',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '7px 12px',
+                                  borderRadius: '9px',
+                                  border: '1px solid #CBD5E1',
                                   backgroundColor: '#FFFFFF',
                                   color: '#1B4565',
-                                  fontSize: '11.5px',
+                                  fontSize: '12px',
                                   fontWeight: 800,
                                   cursor: 'pointer',
                                 }}
                               >
-                                Utiliser →
+                                <Copy size={13} />
+                                <span>Copier</span>
                               </button>
-                            )}
-
-                            {seq.steps.length > 1 && (
+                              <a
+                                href={waUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  padding: '7px 14px',
+                                  borderRadius: '9px',
+                                  border: 'none',
+                                  backgroundColor: '#10B981',
+                                  color: '#FFFFFF',
+                                  fontSize: '12px',
+                                  fontWeight: 800,
+                                  textDecoration: 'none',
+                                }}
+                              >
+                                <Send size={13} />
+                                <span>
+                                  {waPhoneFormatted ? 'Envoyer WhatsApp →' : 'Ouvrir WhatsApp →'}
+                                </span>
+                              </a>
+                            </>
+                          ) : (
+                            <>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  updateSequences(
-                                    sequences.map((s) =>
-                                      s.id === seq.id ? { ...s, steps: s.steps.filter((st) => st.id !== step.id) } : s
-                                    )
-                                  )
-                                }
-                                style={{ border: 'none', background: 'transparent', color: '#94A3B8', cursor: 'pointer', padding: '4px' }}
+                                onClick={() => {
+                                  if (preset.brevoTemplateId) setSelectedTemplateId(String(preset.brevoTemplateId));
+                                  setActiveTab('contacts');
+                                }}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '7px 11px',
+                                  borderRadius: '9px',
+                                  border: '1px solid #CBD5E1',
+                                  backgroundColor: '#FFFFFF',
+                                  color: '#1B4565',
+                                  fontSize: '12px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                }}
                               >
-                                <X size={14} />
+                                <span>Envoi groupé</span>
                               </button>
+                              <button
+                                type="button"
+                                disabled={isSending || !preset.brevoTemplateId}
+                                onClick={() => void handleSendBrevoPreset(preset)}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  padding: '7px 14px',
+                                  borderRadius: '9px',
+                                  border: 'none',
+                                  backgroundColor: '#0097D7',
+                                  color: '#FFFFFF',
+                                  fontSize: '12px',
+                                  fontWeight: 800,
+                                  cursor: isSending || !preset.brevoTemplateId ? 'not-allowed' : 'pointer',
+                                  opacity: isSending || !preset.brevoTemplateId ? 0.55 : 1,
+                                }}
+                              >
+                                {isSending ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                                <span>
+                                  {targetContact
+                                    ? `Envoyer à ${(targetContact.interlocuteur || targetContact.name).split(/\s+/)[0]} →`
+                                    : 'Envoyer via Brevo →'}
+                                </span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* MODALE CRÉATION / ÉDITION D'UN MODÈLE */}
+                {editingPreset && (
+                  <div
+                    onClick={() => setEditingPreset(null)}
+                    style={{
+                      position: 'fixed',
+                      inset: 0,
+                      backgroundColor: 'rgba(15, 23, 42, 0.5)',
+                      backdropFilter: 'blur(3px)',
+                      zIndex: 350,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      padding: '16px',
+                    }}
+                  >
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      style={{
+                        width: '100%',
+                        maxWidth: '520px',
+                        backgroundColor: '#FFFFFF',
+                        borderRadius: '18px',
+                        boxShadow: '0 24px 60px rgba(15, 23, 42, 0.28)',
+                        overflow: 'hidden',
+                        display: 'flex',
+                        flexDirection: 'column',
+                      }}
+                    >
+                      <div style={{ padding: '16px 20px', backgroundColor: '#1B4565', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <div style={{ fontSize: '15px', fontWeight: 900 }}>
+                          {isCreatingPreset ? 'Créer un modèle numéroté' : `Modifier le modèle #${editingPreset.numero}`}
+                        </div>
+                        <button type="button" onClick={() => setEditingPreset(null)} style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}>
+                          <X size={18} />
+                        </button>
+                      </div>
+
+                      <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        <div style={{ display: 'flex', gap: '10px' }}>
+                          <div style={{ width: '88px' }}>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '4px' }}>Numéro</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={99}
+                              value={editingPreset.numero}
+                              onChange={(e) => setEditingPreset({ ...editingPreset, numero: Math.max(1, Number(e.target.value) || 1) })}
+                              style={{ width: '100%', padding: '8px 10px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '13px', fontWeight: 900, color: '#1B4565', boxSizing: 'border-box' }}
+                            />
+                          </div>
+                          <div style={{ flex: 1 }}>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '4px' }}>Nom du modèle</label>
+                            <input
+                              type="text"
+                              value={editingPreset.title}
+                              onChange={(e) => setEditingPreset({ ...editingPreset, title: e.target.value })}
+                              placeholder="Ex : Bienvenue, Relance Devis…"
+                              style={{ width: '100%', padding: '8px 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '13px', fontWeight: 700, color: '#0F172A', boxSizing: 'border-box' }}
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '5px' }}>Canal</label>
+                          <div style={{ display: 'flex', gap: '8px' }}>
+                            {(['whatsapp', 'brevo'] as PresetChannel[]).map((ch) => (
+                              <button
+                                key={ch}
+                                type="button"
+                                onClick={() => setEditingPreset({ ...editingPreset, channel: ch })}
+                                style={{
+                                  flex: 1,
+                                  padding: '8px 12px',
+                                  borderRadius: '10px',
+                                  border: '1.5px solid',
+                                  borderColor: editingPreset.channel === ch ? (ch === 'whatsapp' ? '#10B981' : '#0097D7') : '#E2E8F0',
+                                  backgroundColor: editingPreset.channel === ch ? (ch === 'whatsapp' ? '#DCFCE7' : '#E0F2FE') : '#FFFFFF',
+                                  color: editingPreset.channel === ch ? (ch === 'whatsapp' ? '#065F46' : '#0369A1') : '#64748B',
+                                  fontSize: '12px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {ch === 'whatsapp' ? '💬 Message WhatsApp' : '✉️ Template Brevo'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {editingPreset.channel === 'brevo' && (
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '5px' }}>Template Brevo associé</label>
+                            <FacilitySelect
+                              value={editingPreset.brevoTemplateId ? String(editingPreset.brevoTemplateId) : ''}
+                              onChange={(val) => setEditingPreset({ ...editingPreset, brevoTemplateId: val ? Number(val) : null })}
+                              options={activeTemplates.map((t) => ({
+                                value: String(t.id),
+                                label: `#${t.id} — ${t.name}${t.subject ? ` (${t.subject})` : ''}`,
+                              }))}
+                              placeholder="Choisir un template Brevo..."
+                            />
+                          </div>
+                        )}
+
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px' }}>
+                            <label style={{ fontSize: '11.5px', fontWeight: 800, color: '#475569' }}>
+                              {editingPreset.channel === 'whatsapp' ? 'Message WhatsApp' : 'Note / description interne'}
+                            </label>
+                            {editingPreset.channel === 'whatsapp' && (
+                              <div style={{ display: 'inline-flex', gap: '4px' }}>
+                                {['{{prenom}}', '{{nom}}', '{{entreprise}}'].map((v) => (
+                                  <button
+                                    key={v}
+                                    type="button"
+                                    onClick={() => setEditingPreset({ ...editingPreset, text: `${editingPreset.text}${v}` })}
+                                    style={{
+                                      padding: '2px 6px',
+                                      borderRadius: '6px',
+                                      border: '1px solid #BAE6FD',
+                                      backgroundColor: '#EBF6FC',
+                                      color: '#1B4565',
+                                      fontSize: '10px',
+                                      fontWeight: 800,
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    +{v}
+                                  </button>
+                                ))}
+                              </div>
                             )}
                           </div>
-                        );
-                      })}
+                          <textarea
+                            value={editingPreset.text}
+                            onChange={(e) => setEditingPreset({ ...editingPreset, text: e.target.value })}
+                            rows={4}
+                            placeholder={
+                              editingPreset.channel === 'whatsapp'
+                                ? 'Bonjour {{prenom}}, bienvenue chez Groupe Facility !'
+                                : 'Description de l’usage de ce template Brevo…'
+                            }
+                            style={{ width: '100%', padding: '10px 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '12.5px', fontFamily: 'inherit', boxSizing: 'border-box' }}
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ padding: '12px 20px', borderTop: '1px solid #E2EFF7', backgroundColor: '#F8FBFD', display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPreset(null)}
+                          style={{ padding: '8px 14px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          Annuler
+                        </button>
+                        <button
+                          type="button"
+                          onClick={saveEditingPreset}
+                          style={{ padding: '8px 16px', borderRadius: '9px', border: 'none', backgroundColor: '#1B4565', color: '#FFFFFF', fontSize: '12px', fontWeight: 800, cursor: 'pointer' }}
+                        >
+                          Enregistrer le modèle
+                        </button>
+                      </div>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
+                )}
+              </div>
+            );
+          })()}
         </>
       )}
 
@@ -1911,10 +2230,25 @@ export default function ProspectionBrevoHubView({
                   />
                 </div>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700, color: '#334155', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={editOptOut} onChange={(e) => setEditOptOut(e.target.checked)} />
-                  <span>Ne plus envoyer d’e-mails à ce contact (désinscrit)</span>
-                </label>
+                {editingRow.optOut && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      backgroundColor: '#FEF2F2',
+                      border: '1px solid #FECACA',
+                      color: '#B91C1C',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                    }}
+                  >
+                    <Ban size={15} style={{ flexShrink: 0 }} />
+                    <span>Contact désinscrit automatiquement via Brevo — les envois sont bloqués.</span>
+                  </div>
+                )}
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
                   <button

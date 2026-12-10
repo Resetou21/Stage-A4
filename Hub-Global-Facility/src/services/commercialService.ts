@@ -44,8 +44,169 @@ export interface CommercialDataset {
 
 export const BOARD_CHANTIERS_ID = 1976599627;
 export const BOARD_RELANCE_ID = 5093424499;
-const CACHE_KEY = 'facility_commercial_hub_v5';
+const CACHE_KEY = 'facility_commercial_hub_v6';
 const CACHE_TTL_MS = 15 * 60 * 1000;
+
+export const cleanChantierName = (name: string): string =>
+  name.replace(/🆕/g, '').replace(/\s+/g, ' ').trim();
+
+export const normalizeChantierKey = (name: string): string =>
+  cleanChantierName(name).toUpperCase();
+
+/**
+ * Un chantier est considéré « NEW » si sa date de démarrage (« ➕ chantiers »)
+ * est dans les 3 derniers mois calendaires (ou à venir prochainement).
+ */
+export const isChantierNewUnder3Months = (isoDate: string): boolean => {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return false;
+  const [y, m, d] = isoDate.slice(0, 10).split('-').map(Number);
+  const start = new Date(y, m - 1, d);
+  const now = new Date();
+  const cutoff = new Date(now.getFullYear(), now.getMonth() - 3, now.getDate());
+  return start.getTime() >= cutoff.getTime();
+};
+
+/**
+ * Détecte les chantiers actifs (« Liste des chantiers en cours ») qui ont encore
+ * l'emoji « 🆕 » dans leur nom Monday alors que leur date de démarrage dépasse 3 mois.
+ */
+export const isExpiredNewBadgeChantier = (c: ChantierCommercial): boolean => {
+  if (c.groupId !== 'topics') return false;
+  if (!c.name.includes('🆕')) return false;
+  if (!c.dateDebut || !/^\d{4}-\d{2}-\d{2}/.test(c.dateDebut)) return false;
+  return !isChantierNewUnder3Months(c.dateDebut);
+};
+
+const isSameChantierEntry = (a: ChantierCommercial, b: ChantierCommercial): boolean => {
+  const ka = normalizeChantierKey(a.name);
+  const kb = normalizeChantierKey(b.name);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  // Cas renommés légèrement après copie auto (ex: « 🆕 SERBA » vs « SERBA NOUVEAU CHANTIER » même date)
+  if (a.dateDebut && b.dateDebut && a.dateDebut === b.dateDebut) {
+    if (ka.startsWith(kb) || kb.startsWith(ka)) return true;
+  }
+  return false;
+};
+
+/**
+ * Source de vérité unique et dédupliquée pour les Nouveaux Chantiers (Gains) :
+ * - Priorité aux groupes dédiés « Liste des nouveaux chantiers » (group_mkx4kd8x)
+ *   et « 📜Archives nouveaux chantiers » (group_mkztb435) créés par l'automatisation Monday.
+ * - Complète avec les chantiers de « topics » ayant une date ➕ chantiers non encore présents
+ *   dans ces 2 groupes (ex: début 2025 avant l'automatisation), sans JAMAIS compter en double.
+ */
+export const getUniqueNewChantiers = (items: ChantierCommercial[]): ChantierCommercial[] => {
+  const dedicated = items.filter(
+    (c) => (c.groupId === 'group_mkx4kd8x' || c.groupId === 'group_mkztb435') && Boolean(c.dateDebut)
+  );
+  const result: ChantierCommercial[] = [];
+
+  for (const c of dedicated) {
+    if (!result.some((existing) => isSameChantierEntry(existing, c) && existing.dateDebut === c.dateDebut)) {
+      result.push(c);
+    }
+  }
+
+  for (const c of items) {
+    if (c.groupId !== 'topics' || !c.dateDebut) continue;
+    const alreadyInDedicated = result.some(
+      (existing) => isSameChantierEntry(existing, c) && existing.dateDebut.slice(0, 4) === c.dateDebut.slice(0, 4)
+    );
+    if (!alreadyInDedicated) {
+      result.push(c);
+    }
+  }
+
+  return result;
+};
+
+/**
+ * Source de vérité unique et dédupliquée pour les Chantiers Perdus (Pertes) :
+ * - Regroupe « Liste des chantiers perdus » (group_mkx4z7nh) et « 📜Archives chantiers perdus » (group_mkzbvaee).
+ * - Déduplique les doublons éventuels entre les 2 groupes (ex: OUEST BOISSON, CARREFOUR CITY)
+ *   en conservant la fiche la plus complète (dateFin + raisonArret + animateur).
+ */
+export const getUniqueLostChantiers = (items: ChantierCommercial[]): ChantierCommercial[] => {
+  const lostRaw = items.filter(
+    (c) => c.groupId === 'group_mkx4z7nh' || c.groupId === 'group_mkzbvaee'
+  );
+
+  const scoreItem = (c: ChantierCommercial): number =>
+    (c.dateFin ? 4 : 0) +
+    (c.raisonArret ? 2 : 0) +
+    (c.animateur ? 1 : 0) +
+    (c.groupId === 'group_mkx4z7nh' ? 1 : 0);
+
+  const byKey = new Map<string, ChantierCommercial>();
+
+  for (const c of lostRaw) {
+    const key = normalizeChantierKey(c.name);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, c);
+      continue;
+    }
+    const primary = scoreItem(c) >= scoreItem(existing) ? c : existing;
+    const secondary = primary === c ? existing : c;
+    byKey.set(key, {
+      ...primary,
+      dateFin: primary.dateFin || secondary.dateFin,
+      dateDebut: primary.dateDebut || secondary.dateDebut,
+      raisonArret: primary.raisonArret || secondary.raisonArret,
+      animateur: primary.animateur || secondary.animateur,
+      caAnnuel: primary.caAnnuel || secondary.caAnnuel,
+      activite: primary.activite || secondary.activite,
+      ville: primary.ville || secondary.ville,
+      provenance: primary.provenance || secondary.provenance,
+    });
+  }
+
+  return Array.from(byKey.values());
+};
+
+export const removeNewBadgeFromChantier = async (
+  monday: any,
+  itemId: string,
+  currentName: string
+): Promise<string> => {
+  const cleaned = cleanChantierName(currentName);
+  if (!cleaned || cleaned === currentName) return cleaned;
+
+  const mutation = `mutation ($boardId: ID!, $itemId: ID!, $val: String!) {
+    change_simple_column_value(board_id: $boardId, item_id: $itemId, column_id: "name", value: $val) {
+      id
+      name
+    }
+  }`;
+
+  const res: any = await monday.api(mutation, {
+    variables: {
+      boardId: String(BOARD_CHANTIERS_ID),
+      itemId: String(itemId),
+      val: cleaned,
+    },
+  });
+
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || 'Erreur lors du renommage sur Monday.');
+  }
+
+  // Met à jour le cache mémoire + localStorage immédiatement
+  if (memoryCache) {
+    memoryCache = {
+      ...memoryCache,
+      items: memoryCache.items.map((it) => (it.id === itemId ? { ...it, name: cleaned } : it)),
+    };
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify(memoryCache));
+    } catch {
+      // ignore
+    }
+  }
+
+  return cleaned;
+};
 
 const HYGIENE_PRODUCT_COLS: Array<{ id: string; label: string }> = [
   { id: 'numeric_mkzcp7r1', label: 'PH 300M' },
@@ -296,7 +457,7 @@ export const fetchCommercialDataset = async (
         animateur: getTxt('color_mkrbk3jy'),
         ville: getTxt('color_mkrb1yqe'),
         provenance: getTxt('color_mm0y5esk'),
-        activite: getTxt('color_mm0v1k6a') || getTxt('dropdown_mkx4e64m'),
+        activite: getTxt('color_mm0v1k6a'),
         caAnnuel: getTxt('color_mkx443a0'),
         heuresMois: Number.isFinite(hoursRaw) ? hoursRaw : 0,
         dateDebut: getTxt('date_mkx4mzcy'),
@@ -309,8 +470,47 @@ export const fetchCommercialDataset = async (
       };
     });
 
+    // Enrichit les copies créées par automatisation (Nouveaux / Perdus / Archives)
+    // avec les champs renseignés ensuite sur la fiche principale (« Liste des chantiers en cours »)
+    const topicsByKey = new Map<string, ChantierCommercial>();
+    for (const item of mapped) {
+      if (item.groupId === 'topics') {
+        const key = normalizeChantierKey(item.name);
+        if (key && !topicsByKey.has(key)) {
+          topicsByKey.set(key, item);
+        }
+      }
+    }
+
+    const enriched: ChantierCommercial[] = mapped.map((item) => {
+      if (item.groupId === 'topics') return item;
+      const key = normalizeChantierKey(item.name);
+      let twin = topicsByKey.get(key);
+      if (!twin && item.dateDebut) {
+        for (const cand of topicsByKey.values()) {
+          if (cand.dateDebut === item.dateDebut) {
+            const ck = normalizeChantierKey(cand.name);
+            if (ck.startsWith(key) || key.startsWith(ck)) {
+              twin = cand;
+              break;
+            }
+          }
+        }
+      }
+      if (!twin) return item;
+      return {
+        ...item,
+        codeChantier: item.codeChantier || twin.codeChantier,
+        animateur: item.animateur || twin.animateur,
+        ville: item.ville || twin.ville,
+        provenance: item.provenance || twin.provenance,
+        activite: item.activite || twin.activite,
+        caAnnuel: item.caAnnuel || twin.caAnnuel,
+      };
+    });
+
     const dataset: CommercialDataset = {
-      items: mapped,
+      items: enriched,
       relances,
       syncTime: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
       ts: Date.now(),

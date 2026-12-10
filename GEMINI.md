@@ -27,12 +27,14 @@ Il est chargé automatiquement à chaque session et pour chaque agent intervenan
 | Hub | Dossier Local | App ID Monday | Version ID CDN | URL de Production Live |
 | :--- | :--- | :--- | :--- | :--- |
 | **Hub Global (Portail Multi-Hubs — PROD)** | `Hub-Global-Facility` | `12725463` | `20500380` | `https://v298446e1525d36d3d322f957b4290909.cdn2.monday.app` |
-| **Hub Global (TEST / Recette)** | `Hub-Global-Facility` (`npm run deploy:test`) | `12906174` | `20949231` | `https://v5e39f5033e1398f2737cfce1acb4602b.cdn2.monday.app` |
+| **Hub Global (TEST / Recette)** | `Hub-Global-Facility` (`npm run deploy:test`) | `12906174` | `20993868` | `https://vbbad862eb2c1d8d8a932f2b363c3673c.cdn2.monday.app` |
+| **Hub BDESE & RH (intégré dans Hub Global)** | `Hub-Global-Facility` (`BdeseHubView.tsx`) | `12725463` / `12906174` | Natif | Espace privé `📊 BDESE & RH` (`8524206`) · Tableaux `5109854819` & `5109854823` |
 | **Hub Responsable de Secteur** (unifié toutes animatrices) | `Backup-Hub-de-natacha-code` | `12538620` | `19760498` | `https://v4f02898b5089caaa1aab8b5114da62ee.cdn2.monday.app` |
 | **ERP Parc Matériel** (Atelier / Parc Machines) | `ERP-Monday` | `12514584` | `20004306` | `https://vb0e51dbd8fbf57664b5ec275468cb683.cdn2.monday.app` |
 | **Hub Facturation & Flotte (Christine)** | `Hub-Christine` | `12742359` | `20267872` | `https://v22ee6623695ca4f24afdcef705ad37ad.cdn2.monday.app` |
 | **Hub Communication & Contacts (Léa)** | `Hub-Lea` | `12768686` | `20377620` | `https://v35f08750a3aaae38eb0904b41deaf718.cdn2.monday.app` |
 | **Hub Direction & Flotte (Vincent)** | `Hub-Vincent` | `12780613` | `20428306` | `https://veb2db5fe34ecc3e1c1519f91c8d97c5a.cdn2.monday.app` |
+| **Hub QHSE (Fiona — TEST)** | `Hub-Fiona` | `12919166` | `21006513` | `https://v601f152e4b1e5df6456f985d655ecf0f.cdn2.monday.app` |
 
 *Règle d'or Nouveaux Hubs : À CHAQUE CRÉATION OU ÉVOLUTION D'UN HUB :*
 1. Créer son dossier local dédié et propre sur le Bureau (`Hub-[Nom]`).
@@ -41,7 +43,8 @@ Il est chargé automatiquement à chaque session et pour chaque agent intervenan
 4. Mettre à jour cette table de cartographie dans `AGENTS.md` et `GEMINI.md` avec son App ID, Version ID et URL de production live.
 
 *Note déploiement : Sur Windows, toujours exécuter `npm run deploy` avec `BypassSandbox: true` pour accéder au réseau et aux serveurs Monday CDN.*
-*Règle d'or TEST ➔ PROD (`Hub-Global-Facility`) : Pour toute nouveauté ou gros ajustement, déployer d'abord sur **TEST** (`npm run deploy:test` ➔ Version `20949231`, badge orange `TEST` dans le header), faire valider par l'utilisateur, puis promouvoir sur **PROD** (`npm run deploy:prod` ➔ Version `20500380`).*
+*Règle d'or Sauvegarde GitHub (`Resetou21/Stage-A4`) :* **À CHAQUE GROSSE MODIFICATION OU DÉPLOIEMENT**, synchroniser systématiquement tous les Hubs modifiés dans le monorepo GitHub (`https://github.com/Resetou21/Stage-A4`, clone local `Stage-A4-sync`) et pousser sur `origin/main` (en excluant strictement `.env*`, `.mappsrc`, `node_modules`, `dist`, `dist.zip`, tokens et fichiers Excel nominatifs).
+*Règle d'or ABSOLUE Déploiement PROD (TOUS LES HUBS) : **TOUJOURS demander l'autorisation explicite à Guillaume AVANT de pousser/déployer en PROD** sur n'importe quel Hub. Ne JAMAIS déployer une fonctionnalité non finalisée ou non validée sur la version de PROD : utiliser la version TEST (`npm run deploy:test` ➔ Version `20993868`, badge orange `TEST` dans le header) ou garder en local jusqu'à validation explicite.*
 *Règle d'or Espaces de travail : Dans Monday Administration -> Gestion des applications -> [Nom du Hub] -> Gestion des applications, TOUJOURS cocher « Tous les espaces de travail ». Si l'app est restreinte à un espace spécifique (ex: Animatrices), Monday bloque silencieusement les requêtes cross-workspaces (ex: Enchantement client) pour tous les utilisateurs autres que le développeur créateur.*
 
 ---

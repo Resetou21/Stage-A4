@@ -147,13 +147,13 @@ export async function fetchTrousses(forceRefresh = false): Promise<TrousseItem[]
 export async function createTrousse(params: {
   numero: string;
   type: string;
-  responsable: string;
+  responsable?: string;
 }): Promise<string> {
   const today = new Date().toISOString().slice(0, 10);
   const colVals = JSON.stringify({
     [TROUSSES_COLS.type]: { label: params.type },
     [TROUSSES_COLS.statut]: { label: 'Stock' },
-    [TROUSSES_COLS.responsable]: { label: params.responsable || 'Fiona' },
+    ...(params.responsable ? { [TROUSSES_COLS.responsable]: { label: params.responsable } } : {}),
     [TROUSSES_COLS.complete]: { label: 'Complète' },
     [TROUSSES_COLS.dernierControle]: { date: today },
     [TROUSSES_COLS.prochainControle]: { date: addOneYear(today) },

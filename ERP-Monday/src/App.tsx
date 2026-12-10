@@ -9,6 +9,7 @@ import { MaintenanceMatrix } from './components/MaintenanceMatrix';
 import { IndicatorsActionPlan } from './components/IndicatorsActionPlan';
 import { AtelierAlertsSection } from './components/AtelierAlertsSection';
 import { CreateMachineModal } from './components/CreateMachineModal';
+import { EditMachineModal } from './components/EditMachineModal';
 import { DeleteMachineModal } from './components/DeleteMachineModal';
 import { MobileAgendaCalendar } from './components/MobileAgendaCalendar';
 import { isRealCleaningMachine } from './components/MachineSelect';
@@ -45,6 +46,7 @@ import {
   reassignMachineNumber,
   parseMachineExitInfo,
   updateMachineRevisiteDate,
+  extractMachineDescriptif,
 } from './services/maintenanceApi';
 import {
   ClipboardCheck,
@@ -65,6 +67,7 @@ import {
   Car,
   MapPin,
   Plus,
+  Pencil,
   Trash2,
   ChevronLeft,
   ChevronRight,
@@ -91,6 +94,19 @@ const getColText = (
 ): string => {
   const col = item.column_values?.find((c) => c.id === colId);
   return (col?.text || col?.display_value || '').trim() || '—';
+};
+
+// Détermine de manière fiable si une machine est sortie du parc (soit dans le groupe "Machines sortie", soit statut "Sortie")
+const isMachineExited = (m: Machine): boolean => {
+  const grpId = (m.group?.id || '').toLowerCase();
+  const grpTitle = (m.group?.title || '').toLowerCase();
+  const statusText = getColText(m, 'color_mm8dremb').toLowerCase();
+  return (
+    grpId === 'group_mm91aq02' ||
+    grpTitle.includes('sortie') ||
+    statusText.includes('sortie') ||
+    statusText.includes('hors')
+  );
 };
 
 // Helper pour parser la timeline JSON {"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}
@@ -149,7 +165,7 @@ export const App = () => {
   // Chargement ultra-rapide instantané (0ms) depuis le cache local (SWR), puis rafraîchissement silencieux
   const [machines, setMachines] = useState<Machine[]>(() => {
     try {
-      const raw = localStorage.getItem('parc_machines_cache_v1');
+      const raw = localStorage.getItem('parc_machines_cache_v2');
       if (raw) return JSON.parse(raw);
     } catch {}
     return [];
@@ -226,9 +242,17 @@ export const App = () => {
   const [replacementMachineId, setReplacementMachineId] = useState<string>('');
   const [isReassigning, setIsReassigning] = useState<boolean>(false);
 
-  // Modal d'ajout et de suppression d'une machine au parc
+  // Modals d'ajout, de modification et de suppression d'une machine au parc
   const [isCreateMachineModalOpen, setIsCreateMachineModalOpen] = useState<boolean>(false);
+  const [editMachineModalState, setEditMachineModalState] = useState<{ open: boolean; machineId: string | null }>({
+    open: false,
+    machineId: null,
+  });
   const [isDeleteMachineModalOpen, setIsDeleteMachineModalOpen] = useState<boolean>(false);
+
+  const openEditMachineModal = useCallback((machineId?: string | null) => {
+    setEditMachineModalState({ open: true, machineId: machineId || null });
+  }, []);
 
   // Notifications
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -314,8 +338,8 @@ export const App = () => {
     const CACHE_TTL_MS = 5 * 60 * 1000;
     if (force === false) {
       try {
-        const ts = Number(localStorage.getItem('parc_machines_cache_ts_v1') || '0');
-        const raw = localStorage.getItem('parc_machines_cache_v1');
+        const ts = Number(localStorage.getItem('parc_machines_cache_ts_v2') || '0');
+        const raw = localStorage.getItem('parc_machines_cache_v2');
         const rawCols = localStorage.getItem('parc_machines_cols_v1');
         if (ts && Date.now() - ts < CACHE_TTL_MS && raw) {
           const parsed = JSON.parse(raw);
@@ -344,6 +368,10 @@ export const App = () => {
               items {
                 id
                 name
+                group {
+                  id
+                  title
+                }
                 column_values {
                   id
                   text
@@ -369,8 +397,8 @@ export const App = () => {
       if (board?.items_page?.items) {
         setMachines(board.items_page.items);
         try {
-          localStorage.setItem('parc_machines_cache_v1', JSON.stringify(board.items_page.items));
-          localStorage.setItem('parc_machines_cache_ts_v1', String(Date.now()));
+          localStorage.setItem('parc_machines_cache_v2', JSON.stringify(board.items_page.items));
+          localStorage.setItem('parc_machines_cache_ts_v2', String(Date.now()));
         } catch {}
       }
       if (board?.columns && board.columns.length > 0) {
@@ -553,21 +581,21 @@ export const App = () => {
     return machines.filter((m) => isRealCleaningMachine(m, getColText));
   }, [machines]);
 
-  // Liste des sites existants pour les sélecteurs
+  // Liste des sites existants pour les sélecteurs (sans la valeur vide '—')
   const existingSitesList = useMemo(() => {
     const set = new Set<string>();
     for (const m of realMachines) {
       const s = getColText(m, 'dropdown_mm8d4vj2');
-      if (s && s.trim()) set.add(s.trim());
+      if (s && s.trim() && s.trim() !== '—') set.add(s.trim());
     }
     if (!set.has('GROUPE FACILITY')) set.add('GROUPE FACILITY');
     if (!set.has('EPF')) set.add('EPF');
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [realMachines, getColText]);
+  }, [realMachines]);
 
-  // Machines actives pour les contrôles et maintenances (hors machines marquées "Sortie")
+  // Machines actives pour les contrôles, maintenances, créations et modifications (exclut toute machine du groupe "Machines sortie" ou statut "Sortie")
   const activeParcMachines = useMemo(() => {
-    return realMachines.filter((m) => !getColText(m, 'color_mm8dremb').toLowerCase().includes('sortie'));
+    return realMachines.filter((m) => !isMachineExited(m));
   }, [realMachines]);
 
   // Machines ayant actuellement un ticket ouvert dans Réparation machines (5106693291)
@@ -594,14 +622,14 @@ export const App = () => {
     [openRepairMachineIds]
   );
 
-  // Classifieur dynamique : reflète l'état réel opérationnel et les réparations ouvertes
+  // Classifieur dynamique : reflète l'état réel opérationnel (groupe Monday + statut + réparations ouvertes)
   const getMachineKpiCategory = useCallback(
     (m: Machine): Exclude<KpiFilter, 'all'> => {
-      const statusText = getColText(m, 'color_mm8dremb').toLowerCase();
-      // 1. Sortie explicite du parc
-      if (statusText.includes('sortie') || statusText.includes('hors')) {
+      // 1. Sortie du parc (groupe "Machines sortie" OU statut "Sortie" / "Hors")
+      if (isMachineExited(m)) {
         return 'verifier_sortie';
       }
+      const statusText = getColText(m, 'color_mm8dremb').toLowerCase();
       // 2. En réparation : soit statut Monday explicite, soit ticket curatif ouvert non clôturé
       if (
         statusText.includes('réparation') ||
@@ -624,16 +652,20 @@ export const App = () => {
     [hasOpenRepairTicket]
   );
 
-  // Mise à jour en direct du statut d'une machine sur Monday (ex: Sortie -> En service)
+  // Mise à jour en direct du statut d'une machine sur Monday (ex: Sortie -> En service, avec déplacement de groupe automatique)
   const handleChangeMachineStatus = async (machine: Machine, newStatus: string) => {
     setUpdatingMachineId(machine.id);
     const res = await updateMachineStatus(machine.id, newStatus);
     if (res.success) {
+      const isNowExited = newStatus.toLowerCase().includes('sortie');
       setMachines((prev) =>
         prev.map((m) =>
           m.id === machine.id
             ? {
                 ...m,
+                group: isNowExited
+                  ? { id: 'group_mm91aq02', title: 'Machines sortie' }
+                  : { id: 'topics', title: "Liste des machines en cours d'utilisation" },
                 column_values: m.column_values.map((c) =>
                   c.id === 'color_mm8dremb' ? { ...c, text: newStatus } : c
                 ),
@@ -641,7 +673,15 @@ export const App = () => {
             : m
         )
       );
-      setSuccessMessage(`Statut de "${machine.name}" passé à « ${newStatus} » sur Monday !`);
+      try {
+        localStorage.removeItem('parc_machines_cache_v2');
+        localStorage.removeItem('parc_machines_cache_ts_v2');
+      } catch {}
+      setSuccessMessage(
+        isNowExited
+          ? `"${machine.name}" déplacée dans « Machines sortie » sur Monday !`
+          : `"${machine.name}" remise dans le parc actif (« ${newStatus} ») — désormais modifiable !`
+      );
       fetchMachines();
     } else {
       alert(`Erreur mise à jour statut Monday : ${res.error || 'inconnue'}`);
@@ -709,10 +749,14 @@ export const App = () => {
   // Filtrage des machines si une tuile KPI est cliquée
   const filteredMachines = useMemo(() => {
     if (!activeTile) return [];
+    const q = searchTerm.trim().toLowerCase();
     return realMachines.filter((m) => {
       const name = m.name.toLowerCase();
       const type = getColText(m, 'color_mm8t2mn5').toLowerCase();
-      const matchSearch = !searchTerm || name.includes(searchTerm.toLowerCase()) || type.includes(searchTerm.toLowerCase());
+      const site = getColText(m, 'dropdown_mm8d4vj2').toLowerCase();
+      const serial = getColText(m, 'dropdown_mm8dt337').toLowerCase();
+      const matchSearch =
+        !q || name.includes(q) || type.includes(q) || site.includes(q) || serial.includes(q);
 
       if (!matchSearch) return false;
       if (activeTile === 'all') return getMachineKpiCategory(m) !== 'verifier_sortie';
@@ -1453,58 +1497,6 @@ export const App = () => {
             );
           })()}
 
-          {/* Boutons d'action directe : Ajouter / Supprimer une machine du parc */}
-          <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-            <button
-              type="button"
-              onClick={() => setIsDeleteMachineModalOpen(true)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '9px 14px',
-                borderRadius: '12px',
-                border: '1.5px solid #FECACA',
-                backgroundColor: '#FEF2F2',
-                color: '#DC2626',
-                fontSize: '12.5px',
-                fontWeight: 800,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                transition: 'all 0.15s ease',
-              }}
-              title="Retirer / archiver une machine du parc actif sur Monday"
-            >
-              <Trash2 size={15} />
-              <span className="desktop-tab-label">Supprimer</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsCreateMachineModalOpen(true)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '9px 18px',
-                borderRadius: '12px',
-                border: 'none',
-                backgroundColor: '#00C875',
-                color: '#FFFFFF',
-                fontSize: '13px',
-                fontWeight: 800,
-                cursor: 'pointer',
-                boxShadow: '0 3px 12px rgba(0, 200, 117, 0.35)',
-                whiteSpace: 'nowrap',
-                transition: 'all 0.15s ease',
-              }}
-              title="Ajouter une nouvelle machine directement sur le tableau Monday Liste des machines"
-            >
-              <Plus size={16} strokeWidth={3} />
-              <span className="desktop-tab-label">➕ Ajouter une machine</span>
-              <span className="mobile-tab-label">➕ Machine</span>
-            </button>
-          </div>
         </div>
 
         {canScrollTabsRight && (
@@ -1544,6 +1536,42 @@ export const App = () => {
             </button>
           </div>
         )}
+      </div>
+
+      {/* Barre d'actions Parc Machines (toujours accessible en 1 tap sur PC & Smartphone, jamais masquée par le scroll des onglets) */}
+      <div className="erp-machine-actions-bar">
+        <button
+          type="button"
+          className="erp-action-btn erp-action-btn-add"
+          onClick={() => setIsCreateMachineModalOpen(true)}
+          title="Ajouter une nouvelle machine directement sur le tableau Monday Liste des machines"
+        >
+          <Plus size={16} strokeWidth={2.8} />
+          <span className="desktop-tab-label">Ajouter une machine</span>
+          <span className="mobile-tab-label">Ajouter</span>
+        </button>
+
+        <button
+          type="button"
+          className="erp-action-btn erp-action-btn-edit"
+          onClick={() => openEditMachineModal(null)}
+          title="Modifier la légende, le N° de série, le site ou le descriptif d'une machine"
+        >
+          <Pencil size={15} strokeWidth={2.4} />
+          <span className="desktop-tab-label">Modifier une machine</span>
+          <span className="mobile-tab-label">Modifier</span>
+        </button>
+
+        <button
+          type="button"
+          className="erp-action-btn erp-action-btn-delete"
+          onClick={() => setIsDeleteMachineModalOpen(true)}
+          title="Déclarer une sortie ou archiver une machine du parc actif sur Monday"
+        >
+          <Trash2 size={15} strokeWidth={2.3} />
+          <span className="desktop-tab-label">Sortie / Supprimer</span>
+          <span className="mobile-tab-label">Sortie</span>
+        </button>
       </div>
 
       {/* Bandeau Réveil Revisites Techniques (Aujourd'hui / En retard / J-3) + Sonnerie & Export Outlook */}
@@ -1990,6 +2018,7 @@ export const App = () => {
           initialMachineId={preSelectedMachineId}
           onReferentielChanged={() => loadMaintenanceData(true)}
           onOpenCreateMachineModal={() => setIsCreateMachineModalOpen(true)}
+          onEditMachine={(mId) => openEditMachineModal(mId)}
           onInspectionSuccess={(name, date, resolvedCount) => {
             loadMaintenanceData();
             fetchMachines();
@@ -2007,6 +2036,7 @@ export const App = () => {
         <MaintenanceMatrix
           machines={activeParcMachines}
           onDataChanged={fetchMachines}
+          onEditMachine={(mId) => openEditMachineModal(mId)}
         />
       )}
 
@@ -2212,7 +2242,7 @@ export const App = () => {
                 <Search size={16} color="#6C8CA3" style={{ position: 'absolute', left: '12px', top: '10px' }} />
                 <input
                   type="text"
-                  placeholder="Rechercher par nom ou type..."
+                  placeholder="Rechercher par nom, type, site ou N° de série..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   style={{
@@ -2231,7 +2261,9 @@ export const App = () => {
               <div style={{ maxHeight: '300px', overflowY: 'auto' }}>
                 {filteredMachines.map((m) => {
                   const currentStatus = getColText(m, 'color_mm8dremb') || 'Non défini';
+                  const isExited = isMachineExited(m);
                   const isInService =
+                    !isExited &&
                     currentStatus.toLowerCase().includes('service') &&
                     !currentStatus.toLowerCase().includes('hors') &&
                     !currentStatus.toLowerCase().includes('remettre');
@@ -2253,10 +2285,51 @@ export const App = () => {
                       }}
                     >
                       <div style={{ minWidth: '220px', flex: 1 }}>
-                        <span style={{ fontWeight: 700, color: '#1B4565' }}>{m.name}</span>
-                        <span style={{ color: '#3989B7', marginLeft: '8px' }}>
-                          {getColText(m, 'color_mm8t2mn5')}
-                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                          <span style={{ fontWeight: 700, color: '#1B4565' }}>{m.name}</span>
+                          <span style={{ color: '#3989B7', fontSize: '12px', fontWeight: 600 }}>
+                            {getColText(m, 'color_mm8t2mn5')}
+                          </span>
+                          {getColText(m, 'dropdown_mm8d4vj2') !== '—' && (
+                            <span style={{ fontSize: '11.5px', color: '#57778E' }}>
+                              • 📍 {getColText(m, 'dropdown_mm8d4vj2')}
+                            </span>
+                          )}
+                          {getColText(m, 'dropdown_mm8dt337') !== '—' && (
+                            <span
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                color: '#475569',
+                                backgroundColor: '#F1F5F9',
+                                padding: '1px 6px',
+                                borderRadius: '5px',
+                              }}
+                            >
+                              S/N {getColText(m, 'dropdown_mm8dt337')}
+                            </span>
+                          )}
+                        </div>
+                        {(() => {
+                          const desc = extractMachineDescriptif(m).combinedDisplay;
+                          if (!desc) return null;
+                          return (
+                            <div
+                              style={{
+                                fontSize: '11.5px',
+                                color: '#64748B',
+                                marginTop: '3px',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                maxWidth: '520px',
+                              }}
+                              title={desc}
+                            >
+                              {desc}
+                            </div>
+                          );
+                        })()}
                         {(() => {
                           const exitData = getMachineExitData(m);
                           if (!exitData) return null;
@@ -2315,6 +2388,30 @@ export const App = () => {
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        {!isExited && (
+                          <button
+                            type="button"
+                            onClick={() => openEditMachineModal(String(m.id))}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '5px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid #BAE6FD',
+                              backgroundColor: '#F0F9FF',
+                              color: '#0369A1',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title="Modifier la fiche de cette machine"
+                          >
+                            <Pencil size={12} />
+                            Modifier
+                          </button>
+                        )}
                         {!isInService && (
                           <button
                             type="button"
@@ -3134,6 +3231,7 @@ export const App = () => {
               onReferentielChanged={() => loadMaintenanceData(true)}
               isModal={true}
               onOpenCreateMachineModal={() => setIsCreateMachineModalOpen(true)}
+              onEditMachine={(mId) => openEditMachineModal(mId)}
               onCloseModal={() => {
                 setInspectionModalMachineId(null);
                 setInspectionTargetTicketId(null);
@@ -3337,15 +3435,39 @@ export const App = () => {
       {/* Modal de création d'une nouvelle machine au parc */}
       {isCreateMachineModalOpen && (
         <CreateMachineModal
-          existingMachines={realMachines}
+          existingMachines={activeParcMachines}
           existingSites={existingSitesList}
           onClose={() => setIsCreateMachineModalOpen(false)}
-          onSuccess={async (newMachineName) => {
-            setSuccessMessage(`Machine "${newMachineName}" ajoutée avec succès au parc et sur Monday !`);
+          onSuccess={async (newMachineName, appliedSite, supplierFallback) => {
+            setSuccessMessage(
+              `Machine "${newMachineName}" ajoutée avec succès${appliedSite ? ` (Site : ${appliedSite})` : ''} sur Monday !${supplierFallback ? ' (Fournisseur basculé dans le Descriptif : limite 40/40 atteinte)' : ''}`
+            );
             clearErpApiCache();
             try {
-              localStorage.removeItem('parc_machines_cache_v1');
-              localStorage.removeItem('parc_machines_cache_ts_v1');
+              localStorage.removeItem('parc_machines_cache_v2');
+              localStorage.removeItem('parc_machines_cache_ts_v2');
+            } catch {}
+            await fetchMachines();
+          }}
+        />
+      )}
+
+      {/* Modal de modification complète d'une machine (uniquement parc actif — hors machines sorties) */}
+      {editMachineModalState.open && (
+        <EditMachineModal
+          machines={activeParcMachines}
+          initialMachineId={editMachineModalState.machineId}
+          existingSites={existingSitesList}
+          getCol={getColText}
+          onClose={() => setEditMachineModalState({ open: false, machineId: null })}
+          onSuccess={async (updatedMachineName, supplierFallback) => {
+            setSuccessMessage(
+              `Fiche machine "${updatedMachineName}" mise à jour sur Monday !${supplierFallback ? ' (Fournisseur basculé dans le Descriptif : limite 40/40 atteinte)' : ''}`
+            );
+            clearErpApiCache();
+            try {
+              localStorage.removeItem('parc_machines_cache_v2');
+              localStorage.removeItem('parc_machines_cache_ts_v2');
             } catch {}
             await fetchMachines();
           }}
@@ -3355,7 +3477,7 @@ export const App = () => {
       {/* Modal de sortie / archivage d'une machine du parc */}
       {isDeleteMachineModalOpen && (
         <DeleteMachineModal
-          machines={machines}
+          machines={activeParcMachines}
           repairTickets={repairTickets}
           realisedControles={realisedControles}
           getCol={getColText}
@@ -3370,6 +3492,7 @@ export const App = () => {
                   String(m.id) === targetMachineId
                     ? {
                         ...m,
+                        group: { id: 'group_mm91aq02', title: 'Machines sortie' },
                         column_values: [
                           ...m.column_values.map((c) =>
                             c.id === 'color_mm8dremb' ? { ...c, text: 'Sortie' } : c
@@ -3393,8 +3516,8 @@ export const App = () => {
             }
             clearErpApiCache();
             try {
-              localStorage.removeItem('parc_machines_cache_v1');
-              localStorage.removeItem('parc_machines_cache_ts_v1');
+              localStorage.removeItem('parc_machines_cache_v2');
+              localStorage.removeItem('parc_machines_cache_ts_v2');
               localStorage.removeItem('parc_repairs_cache_v1');
               localStorage.removeItem('parc_repairs_cache_ts_v1');
               localStorage.removeItem('parc_controles_cache_v1');

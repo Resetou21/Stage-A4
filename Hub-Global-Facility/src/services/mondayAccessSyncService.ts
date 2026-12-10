@@ -50,11 +50,15 @@ export const HUB_MONDAY_RESOURCES: Record<
     boards: [{ id: '5106585240', name: 'Liste des machines' }],
   },
   communication: {
-    workspaces: [{ id: '4322616', name: 'Enchantement client' }],
+    workspaces: [
+      { id: '4322616', name: 'Enchantement client' },
+      { id: '4815348', name: 'Responsables de secteur' },
+    ],
     boards: [
       { id: '1976599627', name: 'Tableau complet chantier', isClosedOrPrivate: true },
       { id: '5108705371', name: '📰 Actualités & News Entreprise' },
       { id: '5108738585', name: '🎨 Studio Communication' },
+      { id: '5107444289', name: '🚧test — Prospection Brevo' },
     ],
   },
   direction: {
@@ -68,10 +72,14 @@ export const HUB_MONDAY_RESOURCES: Record<
     ],
   },
   commercial: {
-    workspaces: [{ id: '4322616', name: 'Enchantement client' }],
+    workspaces: [
+      { id: '4322616', name: 'Enchantement client' },
+      { id: '4815348', name: 'Responsables de secteur' },
+    ],
     boards: [
       { id: '1976599627', name: 'Tableau complet chantier', isClosedOrPrivate: true },
       { id: '5093424499', name: 'Relance' },
+      { id: '5107444289', name: '🚧test — Prospection Brevo' },
     ],
   },
   finance: {
@@ -95,10 +103,18 @@ export const HUB_MONDAY_RESOURCES: Record<
     boards: [
       { id: '5088992112', name: 'SUIVI BENIN - AT - MP', isClosedOrPrivate: true },
       { id: '5088996108', name: 'PA QSE', isClosedOrPrivate: true },
+      { id: '5088695387', name: 'QHSE Décisions' },
       { id: '5109024255', name: '🩹 Trousses de secours' },
       { id: '5109024266', name: '📋 Actions Trousses' },
       { id: '1976599627', name: 'Tableau complet chantier', isClosedOrPrivate: true },
       { id: '5108574616', name: '👥 Liste des Salariés', isClosedOrPrivate: true },
+    ],
+  },
+  bdese: {
+    workspaces: [{ id: '8524206', name: '📊 BDESE & RH', isClosedOrPrivate: true }],
+    boards: [
+      { id: '5109854819', name: '📊 BDESE — Suivi Mensuel', isClosedOrPrivate: true },
+      { id: '5109854823', name: '📅 BDESE — Synthèse Annuelle', isClosedOrPrivate: true },
     ],
   },
 };
@@ -389,12 +405,18 @@ export async function syncAllAllowedHubsForUser(
         { variables: { wsId: ws.id, uids: [targetUser.id] } }
       );
       if (res?.errors?.length) {
-        scopeSet.add('workspaces:write');
+        const msg = res.errors[0]?.message || 'Erreur workspace';
+        const sc = detectMissingScope(msg);
+        if (sc) scopeSet.add(sc.includes('workspaces') ? 'workspaces:write' : sc);
+        else summary.errors.push(`${ws.name} : ${msg}`);
       } else {
         summary.addedWorkspaces.push(ws.name);
       }
-    } catch {
-      scopeSet.add('workspaces:write');
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      const sc = detectMissingScope(msg);
+      if (sc) scopeSet.add('workspaces:write');
+      else summary.errors.push(`${ws.name} : ${msg}`);
     }
   }
 
@@ -407,12 +429,18 @@ export async function syncAllAllowedHubsForUser(
         { variables: { bId: b.id, uids: [targetUser.id] } }
       );
       if (res?.errors?.length) {
-        scopeSet.add('boards:write');
+        const msg = res.errors[0]?.message || 'Erreur tableau';
+        const sc = detectMissingScope(msg);
+        if (sc) scopeSet.add(sc.includes('boards') ? 'boards:write' : sc);
+        else summary.errors.push(`${b.name} : ${msg}`);
       } else {
         summary.addedBoards.push(b.name);
       }
-    } catch {
-      scopeSet.add('boards:write');
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      const sc = detectMissingScope(msg);
+      if (sc) scopeSet.add('boards:write');
+      else summary.errors.push(`${b.name} : ${msg}`);
     }
   }
 

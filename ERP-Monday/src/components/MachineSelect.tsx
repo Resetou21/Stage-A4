@@ -118,7 +118,7 @@ export const MachineSelect: React.FC<MachineSelectProps> = React.memo(({
     });
   }, [realMachines]);
 
-  // Filtrage selon la recherche
+  // Filtrage selon la recherche (nom, type, site, N° de série)
   const filteredMachines = useMemo(() => {
     const q = search.toLowerCase().trim();
     if (!q) return sortedMachines;
@@ -126,7 +126,8 @@ export const MachineSelect: React.FC<MachineSelectProps> = React.memo(({
       const name = m.name.toLowerCase();
       const type = getCol(m, 'color_mm8t2mn5').toLowerCase();
       const site = getCol(m, 'dropdown_mm8d4vj2').toLowerCase();
-      return name.includes(q) || type.includes(q) || site.includes(q);
+      const serial = getCol(m, 'dropdown_mm8dt337').toLowerCase();
+      return name.includes(q) || type.includes(q) || site.includes(q) || serial.includes(q);
     });
   }, [sortedMachines, search, getCol]);
 
@@ -269,10 +270,24 @@ export const MachineSelect: React.FC<MachineSelectProps> = React.memo(({
                   >
                     {getCol(selectedMachine, 'color_mm8t2mn5') || 'Général'}
                   </span>
-                  {getCol(selectedMachine, 'dropdown_mm8d4vj2') && (
+                  {getCol(selectedMachine, 'dropdown_mm8d4vj2') && getCol(selectedMachine, 'dropdown_mm8d4vj2') !== '—' && (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                       <MapPin size={12} color="#3989B7" />
                       {getCol(selectedMachine, 'dropdown_mm8d4vj2')}
+                    </span>
+                  )}
+                  {getCol(selectedMachine, 'dropdown_mm8dt337') && getCol(selectedMachine, 'dropdown_mm8dt337') !== '—' && (
+                    <span
+                      style={{
+                        color: '#475569',
+                        fontWeight: 700,
+                        backgroundColor: '#F1F5F9',
+                        padding: '1px 6px',
+                        borderRadius: '5px',
+                        fontSize: '10.5px',
+                      }}
+                    >
+                      S/N {getCol(selectedMachine, 'dropdown_mm8dt337')}
                     </span>
                   )}
                 </div>
@@ -407,7 +422,7 @@ export const MachineSelect: React.FC<MachineSelectProps> = React.memo(({
               <input
                 ref={searchInputRef}
                 type="text"
-                placeholder={`Rechercher parmi les ${machines.length} machines (nom, n°, type, site)...`}
+                placeholder={`Rechercher parmi les ${machines.length} machines (nom, n°, série, type, site)...`}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 style={{
@@ -516,6 +531,7 @@ export const MachineSelect: React.FC<MachineSelectProps> = React.memo(({
                 const isSelected = selectedMachineId === m.id;
                 const type = getCol(m, 'color_mm8t2mn5') || 'Général';
                 const site = getCol(m, 'dropdown_mm8d4vj2');
+                const serial = getCol(m, 'dropdown_mm8dt337');
                 const badgeNum = getBadgeNumber(m.name);
 
                 return (
@@ -604,10 +620,24 @@ export const MachineSelect: React.FC<MachineSelectProps> = React.memo(({
                           >
                             {type}
                           </span>
-                          {site && (
+                          {site && site !== '—' && (
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                               <MapPin size={11} color="#6C8CA3" />
                               {site}
+                            </span>
+                          )}
+                          {serial && serial !== '—' && (
+                            <span
+                              style={{
+                                color: '#475569',
+                                fontWeight: 700,
+                                backgroundColor: '#F1F5F9',
+                                padding: '1px 5px',
+                                borderRadius: '4px',
+                                fontSize: '10px',
+                              }}
+                            >
+                              S/N {serial}
                             </span>
                           )}
                         </div>

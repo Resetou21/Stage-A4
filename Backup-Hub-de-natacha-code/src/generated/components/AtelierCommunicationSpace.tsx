@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import {
   Wrench,
   Send,
@@ -25,10 +25,17 @@ import {
   Check,
   Search,
   Filter,
+  Euro,
+  History,
+  Calendar,
+  ChevronRight,
+  Package,
+  Timer,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { monday } from '@api/BoardSDK';
 import AlertContextSelect, { type AlertMachineOption } from '@generated/components/AlertContextSelect';
+import { Dialog, DialogContent, DialogTitle } from '@components/ui/dialog';
 import {
   getAlertContexts,
   getMaintenanceExchanges,
@@ -41,6 +48,40 @@ import {
   type MachineRepairItem,
 } from '@generated/server/visits';
 import { cn } from '@lib/utils';
+
+const REPAIR_STEPS = ['À traiter', 'Devis', 'En réparation', 'Réparée'] as const;
+
+function normMatch(s: string): string {
+  return (s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function formatEur(val: number): string {
+  return new Intl.NumberFormat('fr-FR', {
+    style: 'currency',
+    currency: 'EUR',
+    maximumFractionDigits: val % 1 === 0 ? 0 : 2,
+  }).format(val);
+}
+
+function formatDateShort(raw?: string): string {
+  if (!raw) return '—';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function daysSince(raw?: string): number | null {
+  if (!raw) return null;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return null;
+  const diff = Math.floor((Date.now() - d.getTime()) / 86400000);
+  return diff >= 0 ? diff : null;
+}
 
 interface SelectedFile {
   id: string;
@@ -116,8 +157,10 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
   // Suivi direct des réparations de machines (Tableau Monday 5106693291)
   const [repairs, setRepairs] = useState<MachineRepairItem[]>([]);
   const [loadingRepairs, setLoadingRepairs] = useState(true);
-  const [repairStatusFilter, setRepairStatusFilter] = useState<'all' | 'active' | 'repaired'>('active');
+  const [repairStatusFilter, setRepairStatusFilter] = useState<'all' | 'active' | 'repaired'>('all');
   const [repairSearch, setRepairSearch] = useState('');
+  const [selectedRepairId, setSelectedRepairId] = useState<string | null>(null);
+  const repairFilterInitialized = useRef(false);
 
   const handleFilesSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
@@ -172,7 +215,13 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
     setLoadingRepairs(true);
     try {
       const res = await getChantierMachineRepairs({ data: { chantiers: currentChantiers, firstName } });
-      setRepairs(res?.repairs ?? []);
+      const list = res?.repairs ?? [];
+      setRepairs(list);
+      if (!repairFilterInitialized.current && list.length > 0) {
+        repairFilterInitialized.current = true;
+        const hasActive = list.some((r) => !r.isRepaired);
+        setRepairStatusFilter(hasActive ? 'active' : 'all');
+      }
     } catch (err) {
       console.warn('Erreur chargement réparations:', err);
     } finally {
@@ -320,14 +369,82 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
         r.machineName.toLowerCase().includes(q) ||
         r.site.toLowerCase().includes(q) ||
         r.status.toLowerCase().includes(q) ||
-        r.actionText.toLowerCase().includes(q);
+        r.actionText.toLowerCase().includes(q) ||
+        r.fournisseur.toLowerCase().includes(q) ||
+        (r.bonNumber || '').toLowerCase().includes(q) ||
+        (r.partsReplaced || '').toLowerCase().includes(q);
       if (!match) return false;
     }
     return true;
   });
 
   const activeRepairsCount = repairs.filter((r) => !r.isRepaired).length;
+  const repairedCount = repairs.filter((r) => r.isRepaired).length;
+  const warrantyCount = filteredRepairs.filter((r) => r.underWarranty).length;
+  const costedFiltered = filteredRepairs.filter((r) => typeof r.cost === 'number' && r.cost > 0);
+  const totalFilteredCost = costedFiltered.reduce((sum, r) => sum + (r.cost || 0), 0);
   const unreadCount = exchanges.filter((e) => !e.seen && e.direction === 'from_atelier').length;
+
+  // Trouver une réparation liée à un signalement animatrice (traçabilité demande -> réparation)
+  const findLinkedRepair = (ex: MaintenanceExchange): MachineRepairItem | null => {
+    const ctxNorm = normMatch(ex.context || '');
+    const msgNorm = normMatch(ex.message || '');
+    if (!ctxNorm && !msgNorm) return null;
+    const tokens = ctxNorm.split(' ').filter((t) => t.length >= 3 || /^\d+$/.test(t));
+    for (const r of repairs) {
+      const rHay = normMatch(`${r.machineName} ${r.site} ${r.name}`);
+      if (ctxNorm.length >= 4 && (rHay.includes(ctxNorm) || ctxNorm.includes(normMatch(r.machineName)))) {
+        return r;
+      }
+      if (tokens.length >= 2 && tokens.filter((t) => rHay.includes(t)).length >= 2) {
+        return r;
+      }
+    }
+    return null;
+  };
+
+  const selectedRepair = useMemo(
+    () => repairs.find((r) => r.id === selectedRepairId) || null,
+    [repairs, selectedRepairId]
+  );
+
+  // Historique complet des réparations sur la même machine que la réparation sélectionnée
+  const sameMachineHistory = useMemo(() => {
+    if (!selectedRepair) return [];
+    const targetNameNorm = normMatch(selectedRepair.machineName);
+    return repairs.filter((r) => {
+      if (selectedRepair.machineId && r.machineId) {
+        return r.machineId === selectedRepair.machineId;
+      }
+      return targetNameNorm.length >= 4 && normMatch(r.machineName) === targetNameNorm;
+    });
+  }, [repairs, selectedRepair]);
+
+  const sameMachineTotalCost = useMemo(
+    () => sameMachineHistory.reduce((sum, r) => sum + (r.cost || 0), 0),
+    [sameMachineHistory]
+  );
+
+  // Demandes animatrices liées à cette réparation
+  const linkedExchangesForRepair = useMemo(() => {
+    if (!selectedRepair) return [];
+    const mNorm = normMatch(selectedRepair.machineName);
+    const sNorm = normMatch(selectedRepair.site);
+    const numMatch = selectedRepair.machineName.match(/^\d+/);
+    const numPrefix = numMatch ? numMatch[0] : '';
+    return exchanges.filter((ex) => {
+      const hay = normMatch(`${ex.context || ''} ${ex.message || ''}`);
+      if (!hay) return false;
+      if (mNorm.length >= 5 && hay.includes(mNorm)) return true;
+      if (numPrefix && hay.split(' ').includes(numPrefix) && mNorm.split(' ').some((w) => w.length >= 4 && hay.includes(w))) {
+        return true;
+      }
+      if (sNorm.length >= 4 && !sNorm.includes('atelier') && !sNorm.includes('non prec') && hay.includes(sNorm)) {
+        return true;
+      }
+      return false;
+    });
+  }, [exchanges, selectedRepair]);
 
   return (
     <div className="rounded-[var(--radius-xl)] border border-border bg-card p-6 shadow-xs sm:p-8">
@@ -360,12 +477,15 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
 
           <button
             type="button"
-            onClick={loadExchanges}
-            disabled={loadingExchanges}
+            onClick={() => {
+              void loadExchanges();
+              void loadRepairs(chantiers);
+            }}
+            disabled={loadingExchanges || loadingRepairs}
             className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-semibold text-foreground hover:bg-muted transition-colors disabled:opacity-50 cursor-pointer shadow-xs"
-            title="Rafraîchir les échanges"
+            title="Rafraîchir les échanges et les réparations"
           >
-            <RefreshCw className={cn('h-3.5 w-3.5 text-primary', loadingExchanges && 'animate-spin')} />
+            <RefreshCw className={cn('h-3.5 w-3.5 text-primary', (loadingExchanges || loadingRepairs) && 'animate-spin')} />
             <span>Actualiser</span>
           </button>
         </div>
@@ -673,8 +793,8 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
                       );
                     })()}
 
-                    <div className="mt-3 flex items-center justify-between border-t border-border/50 pt-2 text-[11px]">
-                      <span className="text-muted-foreground">
+                    <div className="mt-3 flex items-center justify-between gap-2 flex-wrap border-t border-border/50 pt-2 text-[11px]">
+                      <div className="flex items-center gap-2 flex-wrap text-muted-foreground">
                         {isFromAtelier ? (
                           item.seen ? (
                             <span className="text-emerald-600 font-semibold inline-flex items-center gap-1">
@@ -685,10 +805,35 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
                               <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> Non lu
                             </span>
                           )
+                        ) : item.seen ? (
+                          <span className="text-emerald-600 font-semibold inline-flex items-center gap-1">
+                            <CheckCircle2 className="h-3 w-3" /> Pris en compte par l&apos;Atelier ({item.sender})
+                          </span>
                         ) : (
-                          <span className="text-muted-foreground">Transmis à l'Atelier</span>
+                          <span className="text-amber-600 font-semibold inline-flex items-center gap-1">
+                            <Clock className="h-3 w-3" /> Demandé par {item.sender} • En attente atelier
+                          </span>
                         )}
-                      </span>
+
+                        {(() => {
+                          const linked = findLinkedRepair(item);
+                          if (!linked) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedRepairId(linked.id)}
+                              className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[10.5px] font-bold text-primary hover:bg-primary hover:text-primary-foreground transition cursor-pointer"
+                              title="Ouvrir la trame et le coût de cette réparation"
+                            >
+                              <Wrench className="h-2.5 w-2.5" />
+                              <span>
+                                {linked.status}
+                                {linked.cost ? ` · ${formatEur(linked.cost)}` : linked.underWarranty ? ' · Garantie' : ''}
+                              </span>
+                            </button>
+                          );
+                        })()}
+                      </div>
 
                       <div className="flex items-center gap-2">
                         {isFromAtelier && (
@@ -723,17 +868,17 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
       </div>
 
       {/* ========================================================================= */}
-      {/* 2. SUIVI DES RÉPARATIONS DE MACHINES EN COURS & LIVRÉES (TABLEAU 5106693291) */}
+      {/* 2. SUIVI, COÛTS & TRAME HISTORIQUE DES RÉPARATIONS PARC MATÉRIEL          */}
       {/* ========================================================================= */}
       <div className="mt-8 pt-8 border-t border-border">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-orange-500/10 text-orange-600 font-bold text-xs">
                 <Wrench className="h-3.5 w-3.5" />
               </span>
               <h4 className="font-bold text-foreground text-base tracking-tight">
-                État des réparations de machines (Atelier)
+                Suivi, coûts &amp; historique des réparations (Parc Matériel)
               </h4>
               {activeRepairsCount > 0 && (
                 <span className="rounded-full bg-orange-500/15 text-orange-700 dark:text-orange-400 px-2.5 py-0.5 text-xs font-bold border border-orange-500/25">
@@ -742,20 +887,20 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
               )}
             </div>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Suivi direct des machines envoyées à l'atelier ou prises en charge par Christophe.
+              Cliquez sur une machine pour voir sa trame d&apos;avancement, les pièces remplacées, le coût et tout son historique.
             </p>
           </div>
 
           {/* Filtres de statut et recherche */}
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="relative min-w-[160px]">
+            <div className="relative min-w-[180px]">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
               <input
                 type="text"
                 value={repairSearch}
                 onChange={(e) => setRepairSearch(e.target.value)}
-                placeholder="Filtrer une machine, un site..."
-                className="w-full pl-8 pr-2.5 py-1 text-xs rounded-lg border border-border bg-background focus:outline-none focus:ring-1 focus:ring-primary"
+                placeholder="Machine, site, prestataire…"
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border border-border bg-background focus:outline-none focus:ring-1 focus:ring-primary"
               />
             </div>
 
@@ -782,7 +927,7 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
                     : 'text-muted-foreground hover:text-foreground'
                 )}
               >
-                Réparées ({repairs.filter((r) => r.isRepaired).length})
+                Réparées ({repairedCount})
               </button>
               <button
                 type="button"
@@ -800,22 +945,70 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
           </div>
         </div>
 
+        {/* Bandeau KPI synthétique : En cours, Réparées, Coût total, Sous garantie */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+          <div className="rounded-xl border border-border bg-muted/20 p-3.5 flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-orange-500/15 text-orange-600 flex items-center justify-center shrink-0">
+              <Wrench className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-muted-foreground">En réparation</div>
+              <div className="text-lg font-extrabold text-foreground tabular-nums leading-tight">{activeRepairsCount}</div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-muted/20 p-3.5 flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-muted-foreground">Réparées (historique)</div>
+              <div className="text-lg font-extrabold text-foreground tabular-nums leading-tight">{repairedCount}</div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-muted/20 p-3.5 flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0">
+              <Euro className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-muted-foreground">Coût affiché HT</div>
+              <div className="text-lg font-extrabold text-primary tabular-nums leading-tight">
+                {formatEur(totalFilteredCost)}
+              </div>
+              <div className="text-[10px] text-muted-foreground">{costedFiltered.length} fiche{costedFiltered.length > 1 ? 's' : ''} chiffrée{costedFiltered.length > 1 ? 's' : ''}</div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-muted/20 p-3.5 flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-blue-500/15 text-blue-600 flex items-center justify-center shrink-0">
+              <ShieldCheck className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-muted-foreground">Sous garantie</div>
+              <div className="text-lg font-extrabold text-foreground tabular-nums leading-tight">{warrantyCount}</div>
+            </div>
+          </div>
+        </div>
+
         {/* Grille / Liste des cartes de réparation */}
         {loadingRepairs && repairs.length === 0 ? (
           <div className="flex items-center justify-center py-8 gap-3 text-xs text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin text-primary" />
-            <span>Chargement de l'état des machines…</span>
+            <span>Chargement de l&apos;état et des coûts des machines…</span>
           </div>
         ) : filteredRepairs.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground bg-muted/10">
             <CheckCircle2 className="h-7 w-7 text-emerald-500 mx-auto mb-1.5 opacity-80" />
             <p className="font-semibold text-foreground">
               {repairStatusFilter === 'active'
-                ? 'Aucune machine en panne ou en cours de réparation sur vos chantiers'
+                ? 'Aucune machine en panne ou en cours de réparation actuellement'
                 : 'Aucune réparation trouvée avec ces critères'}
             </p>
             <p className="text-[11px] text-muted-foreground mt-0.5">
-              Toutes les machines rattachées fonctionnent correctement ou sont déjà réparées.
+              {repairStatusFilter === 'active' && repairedCount > 0
+                ? 'Cliquez sur « Toutes » ou « Réparées » pour consulter l’historique et les coûts.'
+                : 'Toutes les machines rattachées fonctionnent correctement ou sont déjà réparées.'}
             </p>
           </div>
         ) : (
@@ -824,8 +1017,8 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
               const isDone = r.isRepaired;
               const isWaiting = r.status.toLowerCase().includes('attente') || r.status.toLowerCase().includes('devis');
               const isTodo = r.status.toLowerCase().includes('traiter');
+              const elapsed = !isDone ? daysSince(r.date || r.createdAt) : null;
 
-              // Badge de couleur
               let badgeColor = 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/20';
               if (isDone) {
                 badgeColor = 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20';
@@ -838,16 +1031,25 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
               return (
                 <div
                   key={r.id}
+                  onClick={() => setSelectedRepairId(r.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedRepairId(r.id);
+                    }
+                  }}
                   className={cn(
-                    'flex flex-col justify-between rounded-xl border p-3.5 transition-all text-xs bg-card shadow-2xs',
-                    isDone ? 'border-border/60 opacity-90' : 'border-border ring-1 ring-border/40 hover:border-primary/40'
+                    'group flex flex-col justify-between rounded-xl border p-3.5 transition-all text-xs bg-card shadow-2xs cursor-pointer hover:border-primary/60 hover:shadow-sm',
+                    isDone ? 'border-border/70' : 'border-orange-400/40 ring-1 ring-orange-400/15'
                   )}
                 >
                   <div>
                     {/* Entête de carte : Nom machine & Statut */}
                     <div className="flex items-start justify-between gap-2 mb-2">
                       <div className="min-w-0">
-                        <h5 className="font-bold text-foreground text-xs truncate" title={r.machineName}>
+                        <h5 className="font-bold text-foreground text-xs truncate group-hover:text-primary transition-colors" title={r.machineName}>
                           {r.machineName}
                         </h5>
                         <p className="text-[11px] text-muted-foreground truncate font-medium mt-0.5" title={r.site}>
@@ -855,36 +1057,90 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
                         </p>
                       </div>
 
-                      <span
-                        className={cn(
-                          'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold border',
-                          badgeColor
-                        )}
-                      >
+                      <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold border', badgeColor)}>
                         {r.status}
                       </span>
                     </div>
 
+                    {/* Trame visuelle 4 étapes : À traiter -> Devis -> En réparation -> Réparée */}
+                    <div className="mb-2.5">
+                      <div className="grid grid-cols-4 gap-1">
+                        {REPAIR_STEPS.map((label, idx) => {
+                          const reached = idx <= r.stepIndex;
+                          return (
+                            <div key={label} className="space-y-0.5" title={label}>
+                              <div
+                                className={cn(
+                                  'h-1.5 rounded-full transition-colors',
+                                  reached
+                                    ? isDone
+                                      ? 'bg-emerald-500'
+                                      : idx === r.stepIndex
+                                        ? 'bg-orange-500'
+                                        : 'bg-primary'
+                                    : 'bg-muted'
+                                )}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-muted-foreground mt-1">
+                        <span>Étape {r.stepIndex + 1}/4 · {REPAIR_STEPS[r.stepIndex]}</span>
+                        {elapsed !== null && (
+                          <span className="font-bold text-orange-600 dark:text-orange-400">
+                            Depuis {elapsed} j
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Badges Coût / Garantie / Durée */}
+                    <div className="flex items-center gap-1.5 flex-wrap mb-2">
+                      {r.cost !== null && r.cost > 0 ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-primary/10 text-primary px-2 py-0.5 text-[10.5px] font-extrabold border border-primary/20">
+                          <Euro className="h-3 w-3" />
+                          {formatEur(r.cost)} HT
+                        </span>
+                      ) : r.underWarranty ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-blue-500/10 text-blue-700 dark:text-blue-300 px-2 py-0.5 text-[10.5px] font-bold border border-blue-500/20">
+                          <ShieldCheck className="h-3 w-3" />
+                          Sous garantie (0 €)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                          Coût non chiffré
+                        </span>
+                      )}
+
+                      {r.durationHours !== null && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                          <Timer className="h-2.5 w-2.5" />
+                          {r.durationHours} h
+                        </span>
+                      )}
+                    </div>
+
                     {/* Description panne / Action Christophe */}
                     {r.actionText && (
-                      <p className="text-[11px] text-foreground/80 line-clamp-3 bg-muted/40 p-2 rounded-lg border border-border/40 mb-2 leading-relaxed">
+                      <p className="text-[11px] text-foreground/80 line-clamp-2 bg-muted/40 p-2 rounded-lg border border-border/40 mb-2 leading-relaxed">
                         {r.actionText.replace(/^[☑✅☐•\-]\s*/gm, '• ')}
                       </p>
                     )}
                   </div>
 
-                  {/* Pied de carte : Date & Prestataire éventuel */}
-                  <div className="flex items-center justify-between text-[10.5px] text-muted-foreground border-t border-border/50 pt-2 mt-1">
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3 w-3" />
-                      {r.date ? `Prise en charge : ${r.date}` : 'Date non renseignée'}
+                  {/* Pied de carte : Date, Prestataire & Ouverture trame */}
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground border-t border-border/50 pt-2 mt-1">
+                    <span className="inline-flex items-center gap-1 truncate">
+                      <Calendar className="h-3 w-3 shrink-0" />
+                      <span>{r.date ? formatDateShort(r.date) : formatDateShort(r.createdAt)}</span>
+                      {r.fournisseur && <span className="text-foreground/70 font-semibold">· {r.fournisseur}</span>}
                     </span>
 
-                    {r.fournisseur && (
-                      <span className="font-medium text-foreground/70 truncate max-w-[120px]" title={r.fournisseur}>
-                        {r.fournisseur}
-                      </span>
-                    )}
+                    <span className="inline-flex items-center gap-0.5 text-primary font-bold shrink-0">
+                      <span>Trame</span>
+                      <ChevronRight className="h-3 w-3" />
+                    </span>
                   </div>
                 </div>
               );
@@ -892,6 +1148,261 @@ export default function AtelierCommunicationSpace({ firstName }: { firstName: st
           </div>
         )}
       </div>
+
+      {/* ========================================================================= */}
+      {/* 3. MODALE TRAME, COÛTS & HISTORIQUE COMPLET DE LA MACHINE                 */}
+      {/* ========================================================================= */}
+      <Dialog open={!!selectedRepair} onOpenChange={(open) => !open && setSelectedRepairId(null)}>
+        <DialogContent className="max-w-2xl w-full p-0 overflow-hidden flex flex-col max-h-[88vh]">
+          {selectedRepair && (
+            <>
+              <div className="p-4 sm:p-5 border-b border-border bg-card flex items-start justify-between gap-3 pr-12 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={cn(
+                      'h-11 w-11 rounded-xl flex items-center justify-center shrink-0',
+                      selectedRepair.isRepaired
+                        ? 'bg-emerald-500/15 text-emerald-600'
+                        : 'bg-orange-500/15 text-orange-600'
+                    )}
+                  >
+                    <Wrench className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <DialogTitle className="font-extrabold text-base sm:text-lg text-foreground truncate">
+                      {selectedRepair.machineName}
+                    </DialogTitle>
+                    <p className="text-xs text-muted-foreground mt-0.5 truncate">
+                      📍 {selectedRepair.site}
+                      {selectedRepair.fournisseur ? ` · Prestataire : ${selectedRepair.fournisseur}` : ''}
+                      {selectedRepair.bonNumber ? ` · Bon #${selectedRepair.bonNumber}` : ''}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-5 text-xs flex-1">
+                {/* 1. Trame visuelle d'avancement en 4 étapes */}
+                <div className="rounded-xl border border-border bg-muted/20 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                      Trame d&apos;avancement de la réparation
+                    </span>
+                    <span
+                      className={cn(
+                        'rounded-full px-2.5 py-0.5 text-[11px] font-bold border',
+                        selectedRepair.isRepaired
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                          : 'bg-orange-500/10 text-orange-700 dark:text-orange-300 border-orange-500/25'
+                      )}
+                    >
+                      {selectedRepair.status}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {REPAIR_STEPS.map((label, idx) => {
+                      const done = idx < selectedRepair.stepIndex || (idx === 3 && selectedRepair.isRepaired);
+                      const current = idx === selectedRepair.stepIndex && !selectedRepair.isRepaired;
+                      return (
+                        <div
+                          key={label}
+                          className={cn(
+                            'rounded-lg border p-2.5 text-center transition-colors',
+                            done
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                              : current
+                                ? 'border-orange-500/50 bg-orange-500/10 text-orange-800 dark:text-orange-300 ring-1 ring-orange-400/20'
+                                : 'border-border bg-card text-muted-foreground opacity-70'
+                          )}
+                        >
+                          <div className="text-[10px] font-extrabold uppercase">Étape {idx + 1}</div>
+                          <div className="font-bold text-xs mt-0.5">{label}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Dates & Coûts clés */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-border/60">
+                    <div className="rounded-lg bg-card border border-border p-2.5">
+                      <div className="text-[10px] text-muted-foreground font-semibold">Coût HT</div>
+                      <div className="font-extrabold text-sm text-primary mt-0.5">
+                        {selectedRepair.cost !== null && selectedRepair.cost > 0
+                          ? formatEur(selectedRepair.cost)
+                          : selectedRepair.underWarranty
+                            ? 'Garantie (0 €)'
+                            : 'Non chiffré'}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-card border border-border p-2.5">
+                      <div className="text-[10px] text-muted-foreground font-semibold">Date intervention</div>
+                      <div className="font-bold text-foreground mt-0.5">
+                        {formatDateShort(selectedRepair.date || selectedRepair.createdAt)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-card border border-border p-2.5">
+                      <div className="text-[10px] text-muted-foreground font-semibold">Temps passé</div>
+                      <div className="font-bold text-foreground mt-0.5">
+                        {selectedRepair.durationHours !== null ? `${selectedRepair.durationHours} h` : '—'}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-card border border-border p-2.5">
+                      <div className="text-[10px] text-muted-foreground font-semibold">Dernière MAJ</div>
+                      <div className="font-bold text-foreground mt-0.5">
+                        {formatDateShort(selectedRepair.updatedAt)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Description de la panne / Actions */}
+                {selectedRepair.actionText && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                      Description panne &amp; actions réalisées
+                    </div>
+                    <div className="rounded-xl border border-border bg-card p-3.5 whitespace-pre-wrap leading-relaxed text-foreground">
+                      {selectedRepair.actionText}
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. Pièces remplacées */}
+                {selectedRepair.partsReplaced && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <Package className="h-3.5 w-3.5 text-primary" />
+                      <span>Pièces remplacées</span>
+                    </div>
+                    <div className="rounded-xl border border-border bg-muted/25 p-3.5 whitespace-pre-wrap leading-relaxed text-foreground font-mono text-[11px]">
+                      {selectedRepair.partsReplaced}
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. Photos panne */}
+                {selectedRepair.photos && selectedRepair.photos.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                      Photos jointes ({selectedRepair.photos.length})
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {selectedRepair.photos.map((photo, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setLightboxImage({ url: photo.url, name: photo.name })}
+                          className="flex items-center gap-2 rounded-xl border border-border bg-card p-1.5 pr-3 hover:border-primary transition cursor-pointer"
+                        >
+                          <img src={photo.url} alt={photo.name} className="h-10 w-10 rounded-lg object-cover border border-border" />
+                          <span className="font-semibold text-foreground truncate max-w-[160px]">{photo.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 5. Journal chronologique (Mises à jour Atelier + Demandes animatrices liées) */}
+                {((selectedRepair.updates && selectedRepair.updates.length > 0) || linkedExchangesForRepair.length > 0) && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <MessageSquare className="h-3.5 w-3.5 text-primary" />
+                      <span>Journal des échanges &amp; suivi Atelier</span>
+                    </div>
+                    <div className="space-y-2">
+                      {selectedRepair.updates?.map((u) => (
+                        <div key={u.id} className="rounded-xl border border-border bg-card p-3">
+                          <div className="flex items-center justify-between text-[10.5px] text-muted-foreground mb-1">
+                            <span className="font-bold text-foreground">{u.author}</span>
+                            <span>{formatDateShort(u.date)}</span>
+                          </div>
+                          <p className="text-foreground/90 whitespace-pre-wrap leading-relaxed">{u.text}</p>
+                        </div>
+                      ))}
+                      {linkedExchangesForRepair.map((ex) => (
+                        <div key={ex.id} className="rounded-xl border border-primary/25 bg-primary/5 p-3">
+                          <div className="flex items-center justify-between text-[10.5px] text-muted-foreground mb-1">
+                            <span className="font-bold text-primary">
+                              Demande animatrice ({ex.sender})
+                            </span>
+                            <span>{ex.date}</span>
+                          </div>
+                          <p className="text-foreground whitespace-pre-wrap leading-relaxed">{ex.message}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 6. Historique complet de cette machine & Coût cumulé */}
+                <div className="space-y-2 pt-2 border-t border-border">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <History className="h-3.5 w-3.5 text-primary" />
+                      <span>Historique de cette machine ({sameMachineHistory.length} intervention{sameMachineHistory.length > 1 ? 's' : ''})</span>
+                    </span>
+                    <span className="rounded-full bg-primary/10 text-primary border border-primary/20 px-2.5 py-0.5 text-[11px] font-extrabold">
+                      Coût cumulé machine : {formatEur(sameMachineTotalCost)}
+                    </span>
+                  </div>
+
+                  <div className="divide-y divide-border/70 rounded-xl border border-border bg-card overflow-hidden">
+                    {sameMachineHistory.map((h) => {
+                      const isCurrent = h.id === selectedRepair.id;
+                      return (
+                        <button
+                          key={h.id}
+                          type="button"
+                          onClick={() => setSelectedRepairId(h.id)}
+                          className={cn(
+                            'w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-2 transition cursor-pointer',
+                            isCurrent ? 'bg-primary/10' : 'hover:bg-muted/40'
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-foreground truncate">
+                              {formatDateShort(h.date || h.createdAt)} · {h.fournisseur || 'Atelier'}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              {h.actionText || h.name}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-extrabold text-primary tabular-nums">
+                              {h.cost !== null && h.cost > 0 ? formatEur(h.cost) : h.underWarranty ? 'Garantie' : '—'}
+                            </span>
+                            <span
+                              className={cn(
+                                'rounded-full px-2 py-0.5 text-[10px] font-bold border',
+                                h.isRepaired
+                                  ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/25'
+                                  : 'bg-orange-500/10 text-orange-700 border-orange-500/25'
+                              )}
+                            >
+                              {h.status}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3.5 border-t border-border bg-card flex items-center justify-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRepairId(null)}
+                  className="rounded-xl border border-border bg-muted/60 hover:bg-muted px-4 py-2 text-xs font-bold text-foreground transition cursor-pointer"
+                >
+                  Fermer
+                </button>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
       {/* Modal Visionneuse Photo Plein Écran (Lightbox in-app sans téléchargement) */}
       {lightboxImage && (
         <div

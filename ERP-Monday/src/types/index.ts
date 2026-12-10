@@ -8,6 +8,10 @@ export interface ColumnValue {
 export interface Machine {
   id: string;
   name: string;
+  group?: {
+    id: string;
+    title?: string;
+  };
   column_values: ColumnValue[];
 }
 

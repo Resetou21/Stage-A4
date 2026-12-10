@@ -1,23 +1,56 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Info, Check, Clock, Package, FileEdit, Loader2, LayoutGrid, Table, ExternalLink, X } from 'lucide-react';
+import {
+  Info,
+  Check,
+  Clock,
+  Package,
+  FileEdit,
+  Loader2,
+  LayoutGrid,
+  Table,
+  ExternalLink,
+  X,
+  History,
+  RotateCcw,
+  Pencil,
+  Calendar,
+  CheckCircle2,
+  Save,
+} from 'lucide-react';
 import { normalize } from '@generated/lib/normalize';
 import { toast } from 'sonner';
-import { getInventoryActions, markActionDone, markAvenantDemande } from '@generated/server/inventory';
+import {
+  getInventoryActions,
+  markActionDone,
+  markAvenantDemande,
+  updateInventoryActionRecord,
+} from '@generated/server/inventory';
 import { Dialog, DialogContent, DialogTitle, DialogClose } from '@components/ui/dialog';
 
 type Actions = Awaited<ReturnType<typeof getInventoryActions>>;
 type ActionRow = Actions['rows'][number];
 
+function computePreviewFromQty(stockReel: number, contrat: number) {
+  const stockMini = contrat > 0 ? Math.max(1, Math.round((contrat / 12) * 2)) : 0;
+  const aRecuperer = stockMini > 0 && stockReel > stockMini ? Math.round(stockReel - stockMini) : 0;
+  const mois = contrat > 0 && aRecuperer > 0 ? Math.round(((aRecuperer * 12) / contrat) * 10) / 10 : null;
+  const cap = Math.round(contrat * 0.25);
+  const avenant = aRecuperer > contrat * 0.25 ? cap : aRecuperer;
+  return { stockMini, aRecuperer, mois, avenant };
+}
+
 export default function InventoryActions({
   firstName,
   onChanged,
   onAvenantDemandeChanged,
+  onReload,
   search = '',
   preloaded = null,
 }: {
   firstName: string;
   onChanged?: (doneId?: string) => void;
   onAvenantDemandeChanged?: (rowId: string, demande: boolean) => void;
+  onReload?: () => void;
   search?: string;
   preloaded?: Actions | null;
 }) {
@@ -30,10 +63,106 @@ export default function InventoryActions({
   const [loading, setLoading] = useState(!preloaded);
   const [error, setError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
+  const [sectionTab, setSectionTab] = useState<'todo' | 'history'>('todo');
+  const [historyTypeFilter, setHistoryTypeFilter] = useState<'all' | 'À récupérer' | 'Avenant'>('all');
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
+
+  // Modale d'édition simple (historique ou correction directe)
+  const [editingRow, setEditingRow] = useState<ActionRow | null>(null);
+  const [editDone, setEditDone] = useState<boolean>(true);
+  const [editAvenantDemande, setEditAvenantDemande] = useState<boolean>(false);
+  const [editQuantities, setEditQuantities] = useState<Record<string, string>>({});
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const isAvenantDemande = (r: ActionRow) =>
     demandeOverrides[r.id] !== undefined ? demandeOverrides[r.id] : Boolean(r.avenantDemande);
+
+  const openEditModal = (r: ActionRow) => {
+    setEditingRow(r);
+    setEditDone(Boolean(r.done));
+    setEditAvenantDemande(isAvenantDemande(r));
+    const initQty: Record<string, string> = {};
+    for (const v of r.values) {
+      if (v.invKey) {
+        initQty[v.invKey] = String(v.stockReel ?? 0);
+      }
+    }
+    setEditQuantities(initQty);
+  };
+
+  const refreshFromServer = async () => {
+    try {
+      const fresh = await getInventoryActions({ data: { firstName } });
+      if (fresh) {
+        setCompletedIds(new Set());
+        setCheckedIds(new Set());
+        setData(fresh);
+      }
+    } catch (err) {
+      console.warn('Erreur rafraîchissement actions inventaire:', err);
+    }
+    onReload?.();
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editingRow || savingEdit) return;
+    setSavingEdit(true);
+    try {
+      const quantities: Record<string, number> = {};
+      for (const [k, rawVal] of Object.entries(editQuantities)) {
+        const cleaned = rawVal.replace(',', '.').trim();
+        if (cleaned !== '') {
+          const parsed = Number(cleaned);
+          if (Number.isFinite(parsed) && parsed >= 0) {
+            quantities[k] = parsed;
+          }
+        }
+      }
+
+      await updateInventoryActionRecord({
+        data: {
+          itemId: editingRow.itemId,
+          itemIds: editingRow.itemIds,
+          type: editingRow.type,
+          done: editDone,
+          avenantDemande: editingRow.type === 'Avenant' ? editAvenantDemande : undefined,
+          quantities: Object.keys(quantities).length > 0 ? quantities : undefined,
+        },
+      });
+
+      toast.success(
+        editDone
+          ? `Modifications enregistrées pour ${editingRow.chantier}`
+          : `${editingRow.chantier} remis dans « À traiter »`
+      );
+      setEditingRow(null);
+      await refreshFromServer();
+    } catch (e) {
+      console.error(e);
+      toast.error("Erreur lors de l'enregistrement des modifications.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleRevertToTodo = async (r: ActionRow) => {
+    if (busyIds.has(r.id)) return;
+    setBusyIds((s) => new Set(s).add(r.id));
+    try {
+      await markActionDone({ data: { itemId: r.itemId, itemIds: r.itemIds, type: r.type, done: false } });
+      toast.success(`Action « ${r.type} » remise dans « À traiter » pour ${r.chantier}`);
+      await refreshFromServer();
+    } catch (e) {
+      console.error(e);
+      toast.error("Impossible d'annuler la validation.");
+    } finally {
+      setBusyIds((s) => {
+        const next = new Set(s);
+        next.delete(r.id);
+        return next;
+      });
+    }
+  };
 
   const toggleAvenantDemande = async (r: ActionRow) => {
     if (busyDemandeIds.has(r.id)) return;
@@ -77,15 +206,29 @@ export default function InventoryActions({
     setCheckedIds((s) => new Set(s).add(r.id));
     setCompletedIds((s) => new Set(s).add(r.id));
 
-    // Suppression optimiste avec un léger délai pour que l'utilisateur voie la case cochée
+    // Suppression optimiste + ajout immédiat dans l'historique des faits
     setTimeout(() => {
-      setData((d) => d && ({ ...d, count: Math.max(0, d.count - 1), rows: d.rows.filter((x) => x.id !== r.id) }));
+      setData((d) => {
+        if (!d) return d;
+        const remaining = d.rows.filter((x) => x.id !== r.id);
+        const doneCopy: ActionRow = { ...r, id: `${r.id}-done`, done: true };
+        const nextHistory = [
+          doneCopy,
+          ...(d.historyRows || []).filter((h) => !(h.itemId === r.itemId && h.type === r.type)),
+        ];
+        return {
+          ...d,
+          count: remaining.length,
+          rows: remaining,
+          historyRows: nextHistory,
+        };
+      });
     }, 150);
 
     try {
       await markActionDone({ data: { itemId: r.itemId, itemIds: r.itemIds, type: r.type, done: true } });
       onChanged?.(r.id);
-      toast.success(`Action "${r.type}" enregistrée pour ${r.chantier}`);
+      toast.success(`Action « ${r.type} » enregistrée pour ${r.chantier}`);
       return true;
     } catch (e) {
       console.error(e);
@@ -118,6 +261,7 @@ export default function InventoryActions({
         ...preloaded,
         rows: remainingRows,
         count: remainingRows.length,
+        historyRows: preloaded.historyRows || [],
       });
       setLoading(false);
       return;
@@ -132,6 +276,7 @@ export default function InventoryActions({
             ...r,
             rows: remainingRows,
             count: remainingRows.length,
+            historyRows: r.historyRows || [],
           });
         }
       })
@@ -154,6 +299,16 @@ export default function InventoryActions({
       .sort((a, b) => (a.type === b.type ? 0 : a.type === 'À récupérer' ? -1 : 1));
   }, [data?.rows, completedIds, search]);
 
+  const filteredHistoryRows = useMemo(() => {
+    return (data?.historyRows || [])
+      .filter((r) => (historyTypeFilter === 'all' ? true : r.type === historyTypeFilter))
+      .filter((r) => normalize(r.chantier).includes(normalize(search)));
+  }, [data?.historyRows, historyTypeFilter, search]);
+
+  const totalHistoryCount = (data?.historyRows || []).length;
+  const historyRecupCount = (data?.historyRows || []).filter((r) => r.type === 'À récupérer').length;
+  const historyAvenantCount = (data?.historyRows || []).filter((r) => r.type === 'Avenant').length;
+
   const selectedAction = useMemo(() => {
     return filteredRows.find((r) => r.id === selectedActionId) ?? null;
   }, [filteredRows, selectedActionId]);
@@ -168,310 +323,540 @@ export default function InventoryActions({
       </div>
     );
   }
-  if (!data || data.rows.length === 0) {
-    return null;
+  if (!data || (data.rows.length === 0 && totalHistoryCount === 0)) {
+    return (
+      <div className="rounded-2xl border border-dashed border-border bg-muted/20 p-8 text-center text-sm text-muted-foreground">
+        Aucune action en attente ni d&apos;historique d&apos;avenants ou de récupérations pour ce secteur.
+      </div>
+    );
   }
-  if (filteredRows.length === 0) return null;
 
   const totalRefs = filteredRows.reduce((sum, r) => sum + r.values.length, 0);
   const avenantsDemandesCount = filteredRows.filter((r) => r.type === 'Avenant' && isAvenantDemande(r)).length;
 
   return (
     <div className="space-y-4">
-      {/* Barre d'en-tête et Sélecteur de vue Fiches vs Tableau */}
+      {/* Barre de navigation principale : À traiter vs Historique des faits */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-1">
-        <div className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap">
-          <span className="font-extrabold text-base text-foreground font-[family-name:var(--font-heading)]">
-            {filteredRows.length} action{filteredRows.length > 1 ? 's' : ''} à traiter
-          </span>
-          <span className="bg-primary/10 text-primary font-bold px-2.5 py-0.5 rounded-full text-[11px]">
-            {totalRefs} référence{totalRefs > 1 ? 's' : ''} concernée{totalRefs > 1 ? 's' : ''}
-          </span>
-          {avenantsDemandesCount > 0 && (
-            <span className="inline-flex items-center gap-1 bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-300/70 font-bold px-2.5 py-0.5 rounded-full text-[11px]">
-              <Clock className="h-3 w-3" />
-              <span>{avenantsDemandesCount} avenant{avenantsDemandesCount > 1 ? 's' : ''} demandé{avenantsDemandesCount > 1 ? 's' : ''} en cours</span>
+        <div className="inline-flex items-center gap-1 bg-muted p-1 rounded-xl self-start shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setSectionTab('todo')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+              sectionTab === 'todo'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Clock className="h-3.5 w-3.5 text-amber-600" />
+            <span>À traiter</span>
+            <span
+              className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-black tabular-nums ${
+                sectionTab === 'todo' ? 'bg-primary/15 text-primary' : 'bg-background text-muted-foreground'
+              }`}
+            >
+              {filteredRows.length}
             </span>
-          )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSectionTab('history')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+              sectionTab === 'history'
+                ? 'bg-card text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <History className="h-3.5 w-3.5 text-emerald-600" />
+            <span>Historique faits</span>
+            <span
+              className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-black tabular-nums ${
+                sectionTab === 'history' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-background text-muted-foreground'
+              }`}
+            >
+              {totalHistoryCount}
+            </span>
+          </button>
         </div>
 
-        {/* Bascule Fiches / Tableau */}
-        <div className="inline-flex items-center gap-1 bg-muted p-1 rounded-xl self-start sm:self-auto shrink-0 shadow-2xs">
-          <button
-            type="button"
-            onClick={() => setViewMode('cards')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              viewMode === 'cards'
-                ? 'bg-card text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <LayoutGrid className="h-3.5 w-3.5 text-primary" />
-            <span>📋 Liste des fiches</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('table')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              viewMode === 'table'
-                ? 'bg-card text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            <Table className="h-3.5 w-3.5" />
-            <span>📊 Vue Tableau ({data.columns.length} col.)</span>
-          </button>
-        </div>
+        {/* Contrôles secondaires selon l'onglet actif */}
+        {sectionTab === 'todo' ? (
+          <div className="inline-flex items-center gap-1 bg-muted p-1 rounded-xl self-start sm:self-auto shrink-0 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                viewMode === 'cards'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-primary" />
+              <span>Fiches</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                viewMode === 'table'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Table className="h-3.5 w-3.5" />
+              <span>Tableau ({data.columns.length} col.)</span>
+            </button>
+          </div>
+        ) : (
+          <div className="inline-flex items-center gap-1 bg-muted p-1 rounded-xl self-start sm:self-auto shrink-0 shadow-2xs flex-wrap">
+            <button
+              type="button"
+              onClick={() => setHistoryTypeFilter('all')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                historyTypeFilter === 'all' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Tous ({totalHistoryCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistoryTypeFilter('À récupérer')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                historyTypeFilter === 'À récupérer' ? 'bg-card text-emerald-700 dark:text-emerald-300 shadow-xs' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Package className="h-3 w-3" />
+              <span>Récupérations ({historyRecupCount})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setHistoryTypeFilter('Avenant')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                historyTypeFilter === 'Avenant' ? 'bg-card text-blue-700 dark:text-blue-300 shadow-xs' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <FileEdit className="h-3 w-3" />
+              <span>Avenants ({historyAvenantCount})</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* 1. VUE FICHES D'ACTIONS (RECOMMANDÉE — LECTURE IMMÉDIATE SANS SCROLL) */}
-      {viewMode === 'cards' ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          {filteredRows.map((r) => {
-            const isRecup = r.type === 'À récupérer';
-            const isBusy = busyIds.has(r.id);
-            const isBusyDemande = busyDemandeIds.has(r.id);
-            const isChecked = checkedIds.has(r.id);
-            const demande = !isRecup && isAvenantDemande(r);
+      {/* ================================================================= */}
+      {/* ONGLET 1 : ACTIONS À TRAITER                                       */}
+      {/* ================================================================= */}
+      {sectionTab === 'todo' && (
+        <>
+          {filteredRows.length === 0 ? (
+            <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-6 text-center space-y-2.5">
+              <CheckCircle2 className="h-8 w-8 text-emerald-600 mx-auto" />
+              <p className="text-sm font-extrabold text-foreground">
+                {search.trim() ? 'Aucune action en attente ne correspond à cette recherche' : 'Toutes les actions sont traitées !'}
+              </p>
+              {totalHistoryCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSectionTab('history')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-card border border-border px-4 py-2 text-xs font-bold text-primary hover:bg-muted transition cursor-pointer shadow-2xs"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  <span>Voir l&apos;historique des {totalHistoryCount} action{totalHistoryCount > 1 ? 's' : ''} faite{totalHistoryCount > 1 ? 's' : ''} →</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap px-1">
+                <span className="bg-primary/10 text-primary font-bold px-2.5 py-0.5 rounded-full text-[11px]">
+                  {totalRefs} référence{totalRefs > 1 ? 's' : ''} concernée{totalRefs > 1 ? 's' : ''}
+                </span>
+                {avenantsDemandesCount > 0 && (
+                  <span className="inline-flex items-center gap-1 bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-300/70 font-bold px-2.5 py-0.5 rounded-full text-[11px]">
+                    <Clock className="h-3 w-3" />
+                    <span>{avenantsDemandesCount} avenant{avenantsDemandesCount > 1 ? 's' : ''} demandé{avenantsDemandesCount > 1 ? 's' : ''} en cours</span>
+                  </span>
+                )}
+              </div>
 
-            return (
-              <div
-                key={r.id}
-                onClick={() => setSelectedActionId(r.id)}
-                className={`group rounded-2xl border-2 transition-all p-4 sm:p-4.5 bg-card hover:bg-muted/20 cursor-pointer shadow-xs flex flex-col justify-between gap-3 ${
-                  isRecup
-                    ? 'border-emerald-500/30 hover:border-emerald-500/70'
-                    : demande
-                      ? 'border-amber-500/50 hover:border-amber-500/80'
-                      : 'border-blue-500/30 hover:border-blue-500/70'
-                }`}
-              >
-                {/* Ligne 1 : Nom du site, Badge de type d'action et Badge de nombre */}
-                <div className="flex items-start justify-between gap-2.5">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className={`flex h-11 w-11 items-center justify-center rounded-xl font-bold shrink-0 shadow-xs ${
-                        isRecup
-                          ? 'bg-emerald-500/15 text-emerald-600'
-                          : demande
-                            ? 'bg-amber-500/15 text-amber-600'
-                            : 'bg-blue-500/15 text-blue-600'
-                      }`}
-                    >
-                      {isRecup ? <Package className="h-5 w-5" /> : <FileEdit className="h-5 w-5" />}
-                    </div>
-                    <div className="min-w-0">
-                      <h4 className="font-extrabold text-base text-foreground tracking-tight truncate group-hover:text-primary transition-colors">
-                        {r.chantier}
-                      </h4>
-                      <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                        <span
-                          className={`inline-flex items-center gap-1 text-xs font-bold ${
-                            isRecup
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-blue-600 dark:text-blue-400'
+              {viewMode === 'cards' ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {filteredRows.map((r) => {
+                    const isRecup = r.type === 'À récupérer';
+                    const isBusy = busyIds.has(r.id);
+                    const isBusyDemande = busyDemandeIds.has(r.id);
+                    const isChecked = checkedIds.has(r.id);
+                    const demande = !isRecup && isAvenantDemande(r);
+
+                    return (
+                      <div
+                        key={r.id}
+                        onClick={() => setSelectedActionId(r.id)}
+                        className={`group rounded-2xl border-2 transition-all p-4 sm:p-4.5 bg-card hover:bg-muted/20 cursor-pointer shadow-xs flex flex-col justify-between gap-3 ${
+                          isRecup
+                            ? 'border-emerald-500/30 hover:border-emerald-500/70'
+                            : demande
+                              ? 'border-amber-500/50 hover:border-amber-500/80'
+                              : 'border-blue-500/30 hover:border-blue-500/70'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`flex h-11 w-11 items-center justify-center rounded-xl font-bold shrink-0 shadow-xs ${
+                                isRecup
+                                  ? 'bg-emerald-500/15 text-emerald-600'
+                                  : demande
+                                    ? 'bg-amber-500/15 text-amber-600'
+                                    : 'bg-blue-500/15 text-blue-600'
+                              }`}
+                            >
+                              {isRecup ? <Package className="h-5 w-5" /> : <FileEdit className="h-5 w-5" />}
+                            </div>
+                            <div className="min-w-0">
+                              <h4 className="font-extrabold text-base text-foreground tracking-tight truncate group-hover:text-primary transition-colors">
+                                {r.chantier}
+                              </h4>
+                              <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                                <span
+                                  className={`inline-flex items-center gap-1 text-xs font-bold ${
+                                    isRecup
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-blue-600 dark:text-blue-400'
+                                  }`}
+                                >
+                                  <span>{isRecup ? 'À récupérer sur site' : 'Avenant de diminution'}</span>
+                                </span>
+                                {demande && (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-900/40 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300 border border-amber-300/70">
+                                    <Clock className="h-2.5 w-2.5" />
+                                    <span>Avenant demandé • En cours</span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-muted border border-border px-2 text-xs font-extrabold text-foreground tabular-nums shrink-0">
+                            {r.values.length} réf.
+                          </span>
+                        </div>
+
+                        <div className="space-y-1.5 pt-1">
+                          {r.values.map((v) => (
+                            <div
+                              key={v.name}
+                              className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-muted/40 border border-border/80 text-xs hover:bg-muted/60 transition-colors"
+                            >
+                              <span className="font-extrabold text-foreground truncate mr-2" title={v.name}>
+                                {v.name}
+                              </span>
+                              <span className="font-black text-primary font-mono text-xs shrink-0 bg-card px-2.5 py-1 rounded-lg border border-border shadow-2xs">
+                                {v.value}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-border/60 text-xs">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEditModal(r);
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground hover:text-primary transition cursor-pointer"
+                            title="Corriger une quantité saisie par erreur"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>Corriger</span>
+                          </button>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {!isRecup && (
+                              <label
+                                onClick={(e) => e.stopPropagation()}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-bold text-xs transition-all border cursor-pointer select-none ${
+                                  demande
+                                    ? 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-900/40 dark:border-amber-600 dark:text-amber-200'
+                                    : 'bg-muted/50 hover:bg-muted border-border text-muted-foreground hover:text-foreground'
+                                }`}
+                                title="Cocher lorsque la demande d'avenant est envoyée et en cours de traitement"
+                              >
+                                {isBusyDemande ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-600" />
+                                ) : (
+                                  <input
+                                    type="checkbox"
+                                    checked={demande}
+                                    disabled={isBusyDemande}
+                                    onChange={() => void toggleAvenantDemande(r)}
+                                    className="h-3.5 w-3.5 rounded accent-amber-600 cursor-pointer"
+                                  />
+                                )}
+                                <span>Avenant demandé</span>
+                              </label>
+                            )}
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void markDone(r);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs transition-all shadow-2xs cursor-pointer ${
+                                isChecked
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-primary/10 hover:bg-primary/20 text-primary'
+                              }`}
+                            >
+                              {isBusy ? (
+                                <>
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  <span>En cours...</span>
+                                </>
+                              ) : isChecked ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 stroke-[3]" />
+                                  <span>Fait !</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Check className="h-3.5 w-3.5" />
+                                  <span>Marquer fait</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-[var(--radius-md)] border border-border shadow-sm">
+                  <table className="w-full min-w-max text-center text-sm">
+                    <thead className="bg-muted/70 text-xs uppercase tracking-wide text-muted-foreground">
+                      <tr>
+                        <th className="px-3 py-2 font-semibold">Réalisé (Réf.)</th>
+                        <th className="px-3 py-2 font-semibold text-left">Site (Cliquer = Fiche)</th>
+                        <th className="px-3 py-2 font-semibold">Type</th>
+                        {data.columns.map((c) => (
+                          <th key={c} className="px-3 py-2 font-semibold">
+                            {c}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredRows.map((r) => (
+                        <tr key={r.id} className="border-t border-border hover:bg-muted/30">
+                          <td className="px-3 py-2.5">
+                            <div className="flex items-center justify-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={checkedIds.has(r.id)}
+                                disabled={busyIds.has(r.id)}
+                                onChange={(e) => {
+                                  if (e.target.checked) void markDone(r);
+                                }}
+                                aria-label={`Marquer ${r.type} réalisé pour ${r.chantier}`}
+                                className="h-5 w-5 cursor-pointer accent-[hsl(var(--primary))]"
+                              />
+                              <span
+                                className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/10 px-1.5 text-[11px] font-bold text-primary tabular-nums"
+                                title={`${r.values.length} référence(s) concernée(s)`}
+                              >
+                                {r.values.length}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 font-semibold text-left">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedActionId(r.id)}
+                              className="hover:text-primary hover:underline font-bold text-left inline-flex items-center gap-1.5 cursor-pointer text-foreground"
+                              title="Ouvrir la fiche de cette action en pop-up"
+                            >
+                              <span>{r.chantier}</span>
+                              <ExternalLink className="h-3 w-3 text-muted-foreground opacity-60 hover:opacity-100" />
+                            </button>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex flex-col items-center gap-1">
+                              <span
+                                className={`inline-flex items-center gap-1 text-xs font-bold cursor-help transition-opacity hover:opacity-90 ${
+                                  r.type === 'Avenant'
+                                    ? 'text-blue-600 dark:text-blue-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                                title={
+                                  r.type === 'Avenant'
+                                    ? 'Avenant de diminution à faire (Attention : le nombre indiqué est le nombre annuel = revoir contrat)'
+                                    : 'À récupérer sur site'
+                                }
+                              >
+                                <span>{r.type}</span>
+                                <Info className="h-3.5 w-3.5 opacity-80 shrink-0" />
+                              </span>
+                              {r.type === 'Avenant' && (
+                                <label className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={isAvenantDemande(r)}
+                                    disabled={busyDemandeIds.has(r.id)}
+                                    onChange={() => void toggleAvenantDemande(r)}
+                                    className="h-3.5 w-3.5 rounded accent-amber-600 cursor-pointer"
+                                  />
+                                  <span>Demandé</span>
+                                </label>
+                              )}
+                            </div>
+                          </td>
+                          {data.columns.map((c) => (
+                            <td key={c} className="px-3 py-2.5 tabular-nums">
+                              {r.values.find((v) => v.name === c)?.value ?? ''}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
+
+      {/* ================================================================= */}
+      {/* ONGLET 2 : HISTORIQUE DES AVENANTS & RÉCUPÉRATIONS FAITES          */}
+      {/* ================================================================= */}
+      {sectionTab === 'history' && (
+        <div className="space-y-3">
+          <div className="rounded-xl border border-primary/20 bg-primary/5 px-3.5 py-2.5 text-xs text-foreground flex items-center justify-between gap-2 flex-wrap">
+            <span className="flex items-center gap-2">
+              <Info className="h-4 w-4 text-primary shrink-0" />
+              <span>
+                Retrouvez toutes les récupérations et avenants déjà validés. En cas d&apos;erreur de coche ou de quantité, cliquez sur <strong>Modifier</strong> ou <strong>Remettre à faire</strong>.
+              </span>
+            </span>
+          </div>
+
+          {filteredHistoryRows.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border bg-muted/20 p-8 text-center text-xs text-muted-foreground">
+              Aucune action réalisée trouvée avec ces filtres.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {filteredHistoryRows.map((r) => {
+                const isRecup = r.type === 'À récupérer';
+                const isBusy = busyIds.has(r.id);
+
+                return (
+                  <div
+                    key={r.id}
+                    className="rounded-2xl border border-border bg-card p-4 shadow-2xs flex flex-col justify-between gap-3 hover:border-primary/40 transition-colors"
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`flex h-10 w-10 items-center justify-center rounded-xl shrink-0 ${
+                            isRecup ? 'bg-emerald-500/15 text-emerald-600' : 'bg-blue-500/15 text-blue-600'
                           }`}
                         >
-                          <span>{isRecup ? 'À récupérer sur site' : 'Avenant de diminution'}</span>
-                        </span>
-                        {demande && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-900/40 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300 border border-amber-300/70">
-                            <Clock className="h-2.5 w-2.5" />
-                            <span>Avenant demandé • En cours</span>
-                          </span>
-                        )}
+                          {isRecup ? <Package className="h-5 w-5" /> : <FileEdit className="h-5 w-5" />}
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="font-extrabold text-sm sm:text-base text-foreground truncate">
+                            {r.chantier}
+                          </h4>
+                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold border ${
+                                isRecup
+                                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                                  : 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/25'
+                              }`}
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              <span>{isRecup ? 'Récupération faite' : 'Avenant réalisé'}</span>
+                            </span>
+                            {r.dateFormatted && (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground font-medium">
+                                <Calendar className="h-3 w-3" />
+                                <span>{r.dateFormatted}</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
+
+                      <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-muted border border-border px-2 text-[11px] font-bold text-muted-foreground tabular-nums shrink-0">
+                        {r.values.length} réf.
+                      </span>
+                    </div>
+
+                    {/* Liste compacte des produits validés */}
+                    <div className="space-y-1.5">
+                      {r.values.map((v) => (
+                        <div
+                          key={v.name}
+                          className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-muted/35 border border-border/70 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-bold text-foreground truncate block" title={v.productName || v.name}>
+                              {v.productName || v.name}
+                            </span>
+                            {typeof v.stockReel === 'number' && (
+                              <span className="text-[10.5px] text-muted-foreground">
+                                Relevé : {v.stockReel} u.{v.contrat > 0 ? ` · Contrat : ${v.contrat}/an` : ''}
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-black text-primary font-mono text-xs shrink-0 bg-card px-2.5 py-1 rounded-lg border border-border">
+                            {v.value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Actions simples de correction */}
+                    <div className="flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-border/60">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleRevertToTodo(r)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-800 dark:text-amber-300 transition cursor-pointer disabled:opacity-50"
+                        title="Annuler la validation par erreur et remettre dans « À traiter »"
+                      >
+                        {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                        <span>Remettre à faire</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(r)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-muted/60 hover:bg-muted px-3 py-1.5 text-xs font-bold text-foreground transition cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5 text-primary" />
+                        <span>Modifier</span>
+                      </button>
                     </div>
                   </div>
-
-                  <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-muted border border-border px-2 text-xs font-extrabold text-foreground tabular-nums shrink-0">
-                    {r.values.length} réf.
-                  </span>
-                </div>
-
-                {/* Ligne 2 : Liste directe des références et quantités (Plus besoin de chercher dans 30 colonnes !) */}
-                <div className="space-y-1.5 pt-1">
-                  {r.values.map((v) => (
-                    <div
-                      key={v.name}
-                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-muted/40 border border-border/80 text-xs hover:bg-muted/60 transition-colors"
-                    >
-                      <span className="font-extrabold text-foreground truncate mr-2" title={v.name}>
-                        {v.name}
-                      </span>
-                      <span className="font-black text-primary font-mono text-xs shrink-0 bg-card px-2.5 py-1 rounded-lg border border-border shadow-2xs">
-                        {v.value}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Ligne 3 : Barre d'action rapide (Avenant demandé + Cocher comme fait OU ouvrir la fiche pop-up) */}
-                <div className="flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-border/60 text-xs">
-                  <span className="text-muted-foreground text-[11px] flex items-center gap-1 group-hover:text-foreground transition-colors">
-                    <span>Ouvrir la fiche détaillée</span>
-                    <span>→</span>
-                  </span>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {!isRecup && (
-                      <label
-                        onClick={(e) => e.stopPropagation()}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-bold text-xs transition-all border cursor-pointer select-none ${
-                          demande
-                            ? 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-900/40 dark:border-amber-600 dark:text-amber-200'
-                            : 'bg-muted/50 hover:bg-muted border-border text-muted-foreground hover:text-foreground'
-                        }`}
-                        title="Cocher lorsque la demande d'avenant est envoyée et en cours de traitement"
-                      >
-                        {isBusyDemande ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-600" />
-                        ) : (
-                          <input
-                            type="checkbox"
-                            checked={demande}
-                            disabled={isBusyDemande}
-                            onChange={() => void toggleAvenantDemande(r)}
-                            className="h-3.5 w-3.5 rounded accent-amber-600 cursor-pointer"
-                          />
-                        )}
-                        <span>Avenant demandé</span>
-                      </label>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void markDone(r);
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold text-xs transition-all shadow-2xs cursor-pointer ${
-                        isChecked
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-primary/10 hover:bg-primary/20 text-primary'
-                      }`}
-                    >
-                      {isBusy ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          <span>En cours...</span>
-                        </>
-                      ) : isChecked ? (
-                        <>
-                          <Check className="h-3.5 w-3.5 stroke-[3]" />
-                          <span>Fait !</span>
-                        </>
-                      ) : (
-                        <>
-                          <Check className="h-3.5 w-3.5" />
-                          <span>Marquer fait</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        /* 2. VUE TABLEAU BRUT HISTORIQUE AVEC LIENS VERS POP-UP */
-        <div className="overflow-x-auto rounded-[var(--radius-md)] border border-border shadow-sm">
-          <table className="w-full min-w-max text-center text-sm">
-            <thead className="bg-muted/70 text-xs uppercase tracking-wide text-muted-foreground">
-              <tr>
-                <th className="px-3 py-2 font-semibold">Réalisé (Réf.)</th>
-                <th className="px-3 py-2 font-semibold text-left">Site (Cliquer = Fiche)</th>
-                <th className="px-3 py-2 font-semibold">Type</th>
-                {data.columns.map((c) => (
-                  <th key={c} className="px-3 py-2 font-semibold">
-                    {c}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {filteredRows.map((r) => (
-                <tr key={r.id} className="border-t border-border hover:bg-muted/30">
-                  <td className="px-3 py-2.5">
-                    <div className="flex items-center justify-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={checkedIds.has(r.id)}
-                        disabled={busyIds.has(r.id)}
-                        onChange={(e) => {
-                          if (e.target.checked) void markDone(r);
-                        }}
-                        aria-label={`Marquer ${r.type} réalisé pour ${r.chantier}`}
-                        className="h-5 w-5 cursor-pointer accent-[hsl(var(--primary))]"
-                      />
-                      <span
-                        className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/10 px-1.5 text-[11px] font-bold text-primary tabular-nums"
-                        title={`${r.values.length} référence(s) concernée(s)`}
-                      >
-                        {r.values.length}
-                      </span>
-                    </div>
-                  </td>
-                  <td className="px-3 py-2.5 font-semibold text-left">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedActionId(r.id)}
-                      className="hover:text-primary hover:underline font-bold text-left inline-flex items-center gap-1.5 cursor-pointer text-foreground"
-                      title="Ouvrir la fiche de cette action en pop-up"
-                    >
-                      <span>{r.chantier}</span>
-                      <ExternalLink className="h-3 w-3 text-muted-foreground opacity-60 hover:opacity-100" />
-                    </button>
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <div className="flex flex-col items-center gap-1">
-                      <span
-                        className={`inline-flex items-center gap-1 text-xs font-bold cursor-help transition-opacity hover:opacity-90 ${
-                          r.type === 'Avenant'
-                            ? 'text-blue-600 dark:text-blue-400'
-                            : 'text-emerald-600 dark:text-emerald-400'
-                        }`}
-                        title={
-                          r.type === 'Avenant'
-                            ? 'Avenant de diminution à faire (Attention : le nombre indiqué est le nombre annuel = revoir contrat)'
-                            : 'À récupérer sur site'
-                        }
-                      >
-                        <span>{r.type}</span>
-                        <Info className="h-3.5 w-3.5 opacity-80 shrink-0" />
-                      </span>
-                      {r.type === 'Avenant' && (
-                        <label className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={isAvenantDemande(r)}
-                            disabled={busyDemandeIds.has(r.id)}
-                            onChange={() => void toggleAvenantDemande(r)}
-                            className="h-3.5 w-3.5 rounded accent-amber-600 cursor-pointer"
-                          />
-                          <span>Demandé</span>
-                        </label>
-                      )}
-                    </div>
-                  </td>
-                  {data.columns.map((c) => (
-                    <td key={c} className="px-3 py-2.5 tabular-nums">
-                      {r.values.find((v) => v.name === c)?.value ?? ''}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
-      {/* 3. MODALE POP-UP DÉDIÉE : FICHE D'ACTION DU SITE SÉLECTIONNÉ */}
+      {/* ================================================================= */}
+      {/* 3. MODALE POP-UP DÉDIÉE : FICHE D'ACTION DU SITE SÉLECTIONNÉ       */}
+      {/* ================================================================= */}
       <Dialog open={!!selectedAction} onOpenChange={(open) => !open && setSelectedActionId(null)}>
         <DialogContent className="max-w-xl w-full p-0 overflow-hidden flex flex-col max-h-[85vh]">
-          {/* En-tête de la Pop-up */}
           <div className="p-4 sm:p-5 border-b border-border bg-card/95 flex items-center justify-between gap-3 shrink-0 pr-12">
             <div className="flex items-center gap-3 min-w-0">
               <div
@@ -513,10 +898,8 @@ export default function InventoryActions({
             </div>
           </div>
 
-          {/* Corps de la Pop-up : Liste détaillée des références et explications */}
           {selectedAction && (
             <div className="p-4 sm:p-6 flex-1 overflow-y-auto space-y-4 text-xs pb-24 sm:pb-8">
-              {/* Note explicative selon le type d'action */}
               <div className="p-3 rounded-xl border border-border/80 bg-card flex items-start gap-2.5 text-xs text-foreground shadow-2xs">
                 <Info className="h-4 w-4 shrink-0 text-primary mt-0.5" />
                 <div className="leading-relaxed">
@@ -534,10 +917,23 @@ export default function InventoryActions({
                 </div>
               </div>
 
-              {/* Liste des produits avec quantités */}
               <div className="space-y-2">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Détail des références concernées :
+                <div className="flex items-center justify-between">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                    Détail des références concernées :
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedAction;
+                      setSelectedActionId(null);
+                      openEditModal(target);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline cursor-pointer"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>Corriger une quantité</span>
+                  </button>
                 </div>
 
                 <div className="divide-y divide-border/60 rounded-xl border border-border bg-card overflow-hidden shadow-2xs">
@@ -569,7 +965,6 @@ export default function InventoryActions({
             </div>
           )}
 
-          {/* Footer fixe de la Pop-up */}
           {selectedAction && (
             <div className="p-3.5 sm:p-4 border-t border-border bg-card/95 flex items-center justify-between gap-2.5 flex-wrap shrink-0">
               <DialogClose asChild>
@@ -635,6 +1030,153 @@ export default function InventoryActions({
               </div>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* ================================================================= */}
+      {/* 4. MODALE DE MODIFICATION SIMPLIFIÉE (CORRECTION D'ERREUR)         */}
+      {/* ================================================================= */}
+      <Dialog open={!!editingRow} onOpenChange={(open) => !open && !savingEdit && setEditingRow(null)}>
+        <DialogContent className="max-w-lg w-full p-0 overflow-hidden flex flex-col max-h-[85vh]">
+          <div className="p-4 sm:p-5 border-b border-border bg-card flex items-center gap-3 pr-12 shrink-0">
+            <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+              <Pencil className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <DialogTitle className="font-extrabold text-base text-foreground truncate">
+                Modifier — {editingRow?.chantier}
+              </DialogTitle>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {editingRow?.type === 'À récupérer' ? 'Récupération sur site' : 'Avenant de diminution'}
+                {editingRow?.dateFormatted ? ` • Inventaire du ${editingRow.dateFormatted}` : ''}
+              </p>
+            </div>
+          </div>
+
+          {editingRow && (
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs flex-1">
+              {/* Bloc 1 : Statut de réalisation */}
+              <div className="rounded-xl border border-border bg-muted/25 p-3.5 space-y-2.5">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Statut de l&apos;action
+                </div>
+
+                <label className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2.5 cursor-pointer select-none">
+                  <div>
+                    <div className="font-bold text-foreground">
+                      {editingRow.type === 'À récupérer' ? 'Récupération réalisée' : 'Avenant réalisé'}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Décochez pour remettre cette action dans « À traiter ».
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={editDone}
+                    onChange={(e) => setEditDone(e.target.checked)}
+                    className="h-4.5 w-4.5 accent-emerald-600 cursor-pointer"
+                  />
+                </label>
+
+                {editingRow.type === 'Avenant' && (
+                  <label className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2.5 cursor-pointer select-none">
+                    <div>
+                      <div className="font-bold text-foreground">Avenant demandé (en cours)</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Indique que la demande d&apos;avenant a été transmise.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={editAvenantDemande}
+                      onChange={(e) => setEditAvenantDemande(e.target.checked)}
+                      className="h-4.5 w-4.5 accent-amber-600 cursor-pointer"
+                    />
+                  </label>
+                )}
+              </div>
+
+              {/* Bloc 2 : Corriger les quantités inventoriées si erreur de saisie */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Corriger les quantités relevées (optionnel)
+                </div>
+
+                <div className="space-y-2">
+                  {editingRow.values.map((v) => {
+                    const invKey = v.invKey;
+                    const rawQty = invKey ? editQuantities[invKey] ?? String(v.stockReel ?? 0) : '';
+                    const parsedQty = Number(rawQty.replace(',', '.'));
+                    const validQty = Number.isFinite(parsedQty) && parsedQty >= 0 ? parsedQty : v.stockReel ?? 0;
+                    const preview = computePreviewFromQty(validQty, v.contrat || 0);
+
+                    return (
+                      <div
+                        key={v.name}
+                        className="rounded-xl border border-border bg-card p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-extrabold text-foreground text-xs">{v.productName || v.name}</div>
+                          <div className="text-[11px] text-muted-foreground mt-0.5">
+                            Contrat : <strong>{v.contrat || 0}</strong>/an · Stock mini : <strong>{preview.stockMini}</strong>
+                            {' → '}
+                            {editingRow.type === 'À récupérer' ? (
+                              <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                                À récupérer : {preview.aRecuperer}{preview.mois ? ` (${preview.mois} mois)` : ''}
+                              </span>
+                            ) : (
+                              <span className="text-blue-700 dark:text-blue-400 font-bold">
+                                Avenant : {preview.avenant}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {invKey && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[11px] font-semibold text-muted-foreground">Stock compté :</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step="1"
+                              value={rawQty}
+                              onChange={(e) =>
+                                setEditQuantities((prev) => ({
+                                  ...prev,
+                                  [invKey]: e.target.value,
+                                }))
+                              }
+                              className="w-20 h-9 rounded-lg border border-input bg-background px-2.5 text-center text-sm font-extrabold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="p-3.5 sm:p-4 border-t border-border bg-card flex items-center justify-end gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={savingEdit}
+              onClick={() => setEditingRow(null)}
+              className="rounded-xl border border-border bg-muted/60 hover:bg-muted px-4 py-2 text-xs font-bold text-foreground transition cursor-pointer"
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              disabled={savingEdit}
+              onClick={() => void handleSaveEdit()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-primary hover:bg-primary/95 px-4 py-2 text-xs font-bold text-primary-foreground shadow-sm transition cursor-pointer disabled:opacity-60"
+            >
+              {savingEdit ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              <span>Enregistrer</span>
+            </button>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

@@ -183,15 +183,27 @@ export default function InventorySpace({ firstName, onInventoryValidated }: { fi
                 if (doneId) {
                   setActionsData((prev) => {
                     if (!prev) return null;
+                    const doneRow = prev.rows.find((x) => x.id === doneId);
                     const remaining = prev.rows.filter((x) => x.id !== doneId);
+                    const nextHistory = doneRow
+                      ? [
+                          { ...doneRow, id: `${doneRow.id}-done`, done: true },
+                          ...(prev.historyRows || []).filter((h) => !(h.itemId === doneRow.itemId && h.type === doneRow.type)),
+                        ]
+                      : prev.historyRows || [];
                     return {
                       ...prev,
                       count: remaining.length,
                       rows: remaining,
+                      historyRows: nextHistory,
                     };
                   });
                 }
                 setActionsCount((n) => (typeof n === 'number' ? Math.max(0, n - 1) : n));
+                onInventoryValidated?.();
+              }}
+              onReload={() => {
+                setRefreshKey((k) => k + 1);
                 onInventoryValidated?.();
               }}
             />

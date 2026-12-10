@@ -288,34 +288,7 @@ troussesPublicRouter.post('/api/trousse/:numero/action', async (req: Request, re
     let fionaNotifText = '';
     let successMsg = '';
 
-    if (action === 'attribution') {
-      const affecte = String(body.affecte || '').trim();
-      if (!affecte) {
-        return res.status(400).json({ ok: false, error: 'Veuillez indiquer le salarié ou le véhicule.' });
-      }
-      const nextCtrl = addOneYear(date);
-      trousseCols = {
-        [COL.statut]: { label: 'Attribuée' },
-        [COL.affecte]: affecte,
-        [COL.dateAttribution]: { date },
-        [COL.prochainControle]: { date: nextCtrl },
-      };
-      if (commentaire) {
-        trousseCols[COL.commentaire] = { text: commentaire };
-      }
-      logName = `${trousse.numero} — Attribution (${affecte})`;
-      logCols = {
-        [LOG_COL.numero]: trousse.numero,
-        [LOG_COL.typeAction]: { label: 'Attribution' },
-        [LOG_COL.affecte]: affecte,
-        [LOG_COL.date]: { date },
-        [LOG_COL.commentaire]: { text: commentaire || `Attribuée à ${affecte}` },
-      };
-      subitemName = `Attribution — ${affecte}${commentaire ? ` (${commentaire})` : ''}`;
-      subitemStatus = 'Fait';
-      assignFiona = false;
-      successMsg = `Merci, l'attribution de la trousse ${trousse.numero} à ${affecte} a bien été enregistrée.`;
-    } else if (action === 'utilisation') {
+    if (action === 'utilisation') {
       if (!commentaire) {
         return res.status(400).json({
           ok: false,
@@ -342,7 +315,7 @@ troussesPublicRouter.post('/api/trousse/:numero/action', async (req: Request, re
       subitemStatus = 'En cours';
       assignFiona = true;
       fionaNotifText = `Trousse ${trousse.numero} (${trousse.affecte || 'Stock'}) utilisée${declarant ? ` par ${declarant}` : ''} : ${truncate(commentaire, 90)}. À réapprovisionner.`;
-      successMsg = `Merci, votre déclaration d'utilisation pour ${trousse.numero} a bien été enregistrée. Le service QHSE a été prévenu pour le réapprovisionnement.`;
+      successMsg = `Merci, votre déclaration d'utilisation pour ${trousse.numero} a bien été enregistrée. L'équipe dédiée a été prévenue pour le réapprovisionnement.`;
     } else if (action === 'controle') {
       const contenuComplet = Boolean(body.contenuComplet);
       const peremptionConforme = Boolean(body.peremptionConforme);
@@ -392,47 +365,9 @@ troussesPublicRouter.post('/api/trousse/:numero/action', async (req: Request, re
       }
       successMsg = allOk
         ? `Merci, le contrôle annuel conforme de ${trousse.numero} a bien été enregistré.`
-        : `Merci, le contrôle de ${trousse.numero} a bien été enregistré. Le service QHSE a été prévenu des points à reprendre.`;
-    } else if (action === 'restitution') {
-      const etat = String(body.etatRestitution || 'Restituée').trim();
-      if (!['Restituée', 'Perdue', 'Détériorée'].includes(etat)) {
-        return res.status(400).json({ ok: false, error: 'État de restitution invalide.' });
-      }
-      trousseCols = {
-        [COL.statut]: {
-          label: etat === 'Restituée' ? 'Stock' : etat === 'Perdue' ? 'Perdue' : 'Détériorée',
-        },
-        [COL.commentaire]: {
-          text: `${etat} le ${date}${declarant ? ` (${declarant})` : ''}${commentaire ? ` — ${commentaire}` : ''}`,
-        },
-      };
-      if (etat === 'Restituée') {
-        trousseCols[COL.affecte] = '';
-      }
-      if (etat === 'Détériorée') {
-        trousseCols[COL.complete] = { label: 'Incomplète' };
-      }
-      logName = `${trousse.numero} — Restitution (${etat})`;
-      logCols = {
-        [LOG_COL.numero]: trousse.numero,
-        [LOG_COL.typeAction]: { label: 'Restitution' },
-        [LOG_COL.affecte]: trousse.affecte || declarant || '',
-        [LOG_COL.date]: { date },
-        [LOG_COL.etatRestitution]: { label: etat },
-        [LOG_COL.commentaire]: { text: commentaire || etat },
-      };
-      subitemName = `Restitution (${etat})${trousse.affecte ? ` — ${trousse.affecte}` : ''}${commentaire ? ` : ${commentaire}` : ''}`;
-      subitemStatus = etat === 'Restituée' ? 'Fait' : 'Bloqué';
-      assignFiona = etat !== 'Restituée';
-      if (etat === 'Perdue' || etat === 'Détériorée') {
-        fionaNotifText = `Trousse ${trousse.numero} (${trousse.affecte || 'Stock'}) déclarée ${etat}${declarant ? ` par ${declarant}` : ''}.${commentaire ? ` ${truncate(commentaire, 80)}` : ''}`;
-      }
-      successMsg =
-        etat === 'Restituée'
-          ? `Merci, le retour en stock de ${trousse.numero} a bien été enregistré.`
-          : `Merci, le signalement (${etat}) pour ${trousse.numero} a bien été enregistré. Le service QHSE a été prévenu.`;
+        : `Merci, le contrôle de ${trousse.numero} a bien été enregistré. L'équipe dédiée a été prévenue des points à reprendre.`;
     } else {
-      return res.status(400).json({ ok: false, error: 'Type d’action non reconnu.' });
+      return res.status(400).json({ ok: false, error: 'Seules les actions « Utilisée » et « Contrôle annuel » sont autorisées sur le questionnaire salariés.' });
     }
 
     // 1. Mise à jour de la fiche trousse
@@ -861,7 +796,7 @@ function renderTroussePageHtml(initialNumero: string): string {
       <div class="brand">
         <div class="brand-icon">🩹</div>
         <div>
-          <h1>Groupe Facility — QHSE</h1>
+          <h1>Groupe Facility</h1>
           <p>Suivi des Trousses de Secours</p>
         </div>
       </div>
@@ -906,14 +841,12 @@ function renderTroussePageHtml(initialNumero: string): string {
       <div class="tabs">
         <button type="button" class="tab-btn active" data-tab="utilisation">⚠️ Utilisée</button>
         <button type="button" class="tab-btn" data-tab="controle">✅ Contrôle annuel</button>
-        <button type="button" class="tab-btn" data-tab="attribution">👤 Attribution</button>
-        <button type="button" class="tab-btn" data-tab="restitution">↩️ Restitution</button>
       </div>
 
       <section class="card" id="formContainer"></section>
     </div>
 
-    <p class="footer-note">Groupe Facility • Service QHSE</p>
+    <p class="footer-note">Groupe Facility • Trousses de Secours</p>
   </main>
 
   <script>
@@ -921,7 +854,6 @@ function renderTroussePageHtml(initialNumero: string): string {
     const TODAY = new Date().toISOString().slice(0, 10);
     let currentTrousse = null;
     let activeTab = 'utilisation';
-    let restitChoice = 'Restituée';
     let allOptions = [];
     let checks = {
       contenuComplet: true,
@@ -1091,7 +1023,7 @@ function renderTroussePageHtml(initialNumero: string): string {
       if (activeTab === 'utilisation') {
         c.innerHTML =
           '<h3 class="form-title">⚠️ Déclarer une utilisation</h3>' +
-          '<p class="form-sub">Signalez tout prélèvement dans la trousse afin que le service QHSE assure le réapprovisionnement.</p>' +
+          '<p class="form-sub">Signalez tout prélèvement dans la trousse afin d’assurer le réapprovisionnement.</p>' +
           '<form id="actionForm">' +
             '<div class="field"><label>Date d’utilisation *</label><input type="date" id="fDate" value="' + TODAY + '" required /></div>' +
             '<div class="field"><label>Votre nom (optionnel)</label>' + comboFieldHtml('fDeclarant', 'Rechercher votre nom...', '', false, false) + '</div>' +
@@ -1127,41 +1059,6 @@ function renderTroussePageHtml(initialNumero: string): string {
             renderForm();
           });
         });
-      } else if (activeTab === 'attribution') {
-        const curAff = (currentTrousse && currentTrousse.affecte) ? currentTrousse.affecte : '';
-        c.innerHTML =
-          '<h3 class="form-title">👤 Attribuer la trousse</h3>' +
-          '<p class="form-sub">Associez cette trousse à un salarié ou à un véhicule.</p>' +
-          '<form id="actionForm">' +
-            '<div class="field"><label>Salarié ou Véhicule *</label>' + comboFieldHtml('fAffecte', 'Rechercher un salarié ou un véhicule...', curAff, true, true) + '</div>' +
-            '<div class="field"><label>Date d’attribution *</label><input type="date" id="fDate" value="' + TODAY + '" required /></div>' +
-            '<div class="field"><label>Observations (optionnel)</label><textarea id="fComment" placeholder="Remarques éventuelles..."></textarea></div>' +
-            '<button type="submit" class="submit-btn" id="submitBtn">Enregistrer l’attribution</button>' +
-          '</form>';
-      } else if (activeTab === 'restitution') {
-        c.innerHTML =
-          '<h3 class="form-title">↩️ Restitution / Retour</h3>' +
-          '<p class="form-sub">Déclarez le retour en stock agence, la perte ou la détérioration de la trousse.</p>' +
-          '<form id="actionForm">' +
-            '<div class="field"><label>État de restitution *</label>' +
-              '<div class="restit-grid">' +
-                ['Restituée', 'Perdue', 'Détériorée'].map(opt => {
-                  const sel = restitChoice === opt ? (opt === 'Restituée' ? 'selected-ok' : 'selected-bad') : '';
-                  return '<button type="button" class="restit-btn ' + sel + '" data-opt="' + opt + '">' + opt + '</button>';
-                }).join('') +
-              '</div>' +
-            '</div>' +
-            '<div class="field"><label>Date *</label><input type="date" id="fDate" value="' + TODAY + '" required /></div>' +
-            '<div class="field"><label>Votre nom (optionnel)</label>' + comboFieldHtml('fDeclarant', 'Rechercher votre nom...', '', false, false) + '</div>' +
-            '<div class="field"><label>Commentaire</label><textarea id="fComment" placeholder="Précisions éventuelles..."></textarea></div>' +
-            '<button type="submit" class="submit-btn ' + (restitChoice === 'Restituée' ? 'green' : 'danger') + '" id="submitBtn">Enregistrer (' + restitChoice + ')</button>' +
-          '</form>';
-        c.querySelectorAll('.restit-btn').forEach(btn => {
-          btn.addEventListener('click', () => {
-            restitChoice = btn.getAttribute('data-opt');
-            renderForm();
-          });
-        });
       }
 
       bindComboWidgets(c);
@@ -1183,12 +1080,8 @@ function renderTroussePageHtml(initialNumero: string): string {
         commentaire: ((document.getElementById('fComment') || {}).value || '').trim(),
         declarant: ((document.getElementById('fDeclarant') || {}).value || '').trim()
       };
-      if (activeTab === 'attribution') {
-        payload.affecte = ((document.getElementById('fAffecte') || {}).value || '').trim();
-      } else if (activeTab === 'controle') {
+      if (activeTab === 'controle') {
         Object.assign(payload, checks);
-      } else if (activeTab === 'restitution') {
-        payload.etatRestitution = restitChoice;
       }
 
       try {
@@ -1266,7 +1159,7 @@ function renderTroussePageHtml(initialNumero: string): string {
 
         document.getElementById('trousseSection').style.display = 'block';
         renderTrousseHeader();
-        selectTab(currentTrousse.affecte ? 'utilisation' : 'attribution');
+        selectTab('utilisation');
       } catch (err) {
         document.getElementById('loaderCard').style.display = 'none';
         showFeedback('err', 'Erreur de chargement de la trousse ' + numero + '.');

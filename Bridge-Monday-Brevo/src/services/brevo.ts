@@ -1,7 +1,42 @@
+import dns from 'dns/promises';
 import { getSecret } from '../config/secrets';
 import { logger } from '../utils/logger';
 
 const BREVO_API_BASE = 'https://api.brevo.com/v3';
+
+const INTERNAL_TAG_RE = /^(board|item|subboard|subitem|step|parcours|camp|tpl):/i;
+
+export function parseTemplateTags(rawTag?: string): string[] {
+  if (!rawTag) return [];
+  return Array.from(
+    new Set(
+      String(rawTag)
+        .split(/[,;|]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && !INTERNAL_TAG_RE.test(s))
+    )
+  );
+}
+
+// Caches mémoire courts pour accélérer le Hub sans jamais afficher de données obsolètes
+const ACCOUNT_CACHE_TTL_MS = 120_000;
+const TEMPLATES_CACHE_TTL_MS = 120_000;
+const WEBHOOKS_CACHE_TTL_MS = 120_000;
+const INSIGHTS_CACHE_TTL_MS = 35_000;
+
+let accountCache: { ts: number; data: BrevoAccountStatus } | null = null;
+let templatesCache: { ts: number; data: BrevoTemplateSummary[] } | null = null;
+let webhooksCache: { ts: number; data: SafeBrevoWebhookSummary[] } | null = null;
+let insightsCache: { ts: number; data: BrevoInsightsResult } | null = null;
+let insightsInflight: Promise<BrevoInsightsResult> | null = null;
+
+export function invalidateBrevoInsightsCache(): void {
+  insightsCache = null;
+}
+
+export function invalidateBrevoTemplatesCache(): void {
+  templatesCache = null;
+}
 
 export interface SendBrevoTemplateEmailInput {
   toEmail: string;
@@ -10,6 +45,7 @@ export interface SendBrevoTemplateEmailInput {
   params: Record<string, string>;
   boardId: string;
   itemId: string;
+  extraTags?: string[];
 }
 
 export interface SendBrevoTemplateEmailResult {
@@ -26,6 +62,27 @@ export async function sendTransactionalTemplateEmail(
 ): Promise<SendBrevoTemplateEmailResult> {
   const apiKey = getSecret('BREVO_API_KEY');
 
+  const extraTags = (input.extraTags || [])
+    .map((t) => String(t || '').trim())
+    .filter((t) => t.length > 0);
+
+  // IMPORTANT API Brevo : passer `tags[]` sur POST /v3/smtp/email écrase le tag par défaut du template.
+  // On récupère donc le(s) tag(s) configuré(s) sur le template Brevo pour les préserver automatiquement !
+  let templateTags: string[] = [];
+  try {
+    const tpls = await listBrevoTemplates(false);
+    const tpl = tpls.find((t) => t.id === input.templateId);
+    if (tpl?.tags?.length) {
+      templateTags = tpl.tags;
+    }
+  } catch {
+    // non bloquant
+  }
+
+  const allTags = Array.from(
+    new Set([`board:${input.boardId}`, `item:${input.itemId}`, ...templateTags, ...extraTags])
+  );
+
   const payload = {
     to: [
       {
@@ -35,7 +92,7 @@ export async function sendTransactionalTemplateEmail(
     ],
     templateId: input.templateId,
     params: input.params,
-    tags: [`board:${input.boardId}`, `item:${input.itemId}`],
+    tags: allTags,
   };
 
   const response = await fetch(`${BREVO_API_BASE}/smtp/email`, {
@@ -68,6 +125,7 @@ export async function sendTransactionalTemplateEmail(
   }
 
   const data = (await response.json()) as { messageId?: string };
+  invalidateBrevoInsightsCache();
   return { messageId: data.messageId || '' };
 }
 
@@ -84,7 +142,10 @@ export interface BrevoAccountStatus {
 /**
  * Vérifie la connexion Brevo et retourne uniquement le statut et les quotas restants (zéro secret).
  */
-export async function checkBrevoAccount(): Promise<BrevoAccountStatus> {
+export async function checkBrevoAccount(forceRefresh = false): Promise<BrevoAccountStatus> {
+  if (!forceRefresh && accountCache && Date.now() - accountCache.ts < ACCOUNT_CACHE_TTL_MS) {
+    return accountCache.data;
+  }
   const apiKey = getSecret('BREVO_API_KEY');
 
   const response = await fetch(`${BREVO_API_BASE}/account`, {
@@ -109,24 +170,31 @@ export async function checkBrevoAccount(): Promise<BrevoAccountStatus> {
     credits: typeof p.credits === 'number' ? p.credits : undefined,
   }));
 
-  return { ok: true, statusCode: response.status, plans };
+  const result: BrevoAccountStatus = { ok: true, statusCode: response.status, plans };
+  accountCache = { ts: Date.now(), data: result };
+  return result;
 }
 
 export interface BrevoTemplateSummary {
   id: number;
   name: string;
   subject: string;
+  tag: string;
+  tags: string[];
   isActive: boolean;
   modifiedAt: string;
 }
 
 /**
- * Liste les templates transactionnels Brevo (lecture seule, aucun secret exposé).
+ * Liste les templates transactionnels Brevo (lecture seule, aucun secret exposé) + leurs tags Brevo.
  */
-export async function listBrevoTemplates(): Promise<BrevoTemplateSummary[]> {
+export async function listBrevoTemplates(forceRefresh = false): Promise<BrevoTemplateSummary[]> {
+  if (!forceRefresh && templatesCache && Date.now() - templatesCache.ts < TEMPLATES_CACHE_TTL_MS) {
+    return templatesCache.data;
+  }
   const apiKey = getSecret('BREVO_API_KEY');
 
-  const response = await fetch(`${BREVO_API_BASE}/smtp/templates?limit=50&sort=desc`, {
+  const response = await fetch(`${BREVO_API_BASE}/smtp/templates?limit=100&sort=desc`, {
     method: 'GET',
     headers: {
       accept: 'application/json',
@@ -143,19 +211,563 @@ export async function listBrevoTemplates(): Promise<BrevoTemplateSummary[]> {
       id?: number;
       name?: string;
       subject?: string;
+      tag?: string;
       isActive?: boolean;
       modifiedAt?: string;
     }>;
   };
 
-  return (data.templates || [])
+  const list = (data.templates || [])
     .filter((t) => typeof t.id === 'number')
-    .map((t) => ({
-      id: Number(t.id),
-      name: String(t.name || `Template #${t.id}`).trim(),
-      subject: String(t.subject || '').trim(),
-      isActive: Boolean(t.isActive),
-      modifiedAt: String(t.modifiedAt || ''),
-    }))
+    .map((t) => {
+      const rawTag = String(t.tag || '').trim();
+      return {
+        id: Number(t.id),
+        name: String(t.name || `Template #${t.id}`).trim(),
+        subject: String(t.subject || '').trim(),
+        tag: rawTag,
+        tags: parseTemplateTags(rawTag),
+        isActive: Boolean(t.isActive),
+        modifiedAt: String(t.modifiedAt || ''),
+      };
+    })
     .sort((a, b) => Number(b.isActive) - Number(a.isActive) || b.id - a.id);
+
+  templatesCache = { ts: Date.now(), data: list };
+  return list;
+}
+
+export interface BrevoContactEventItem {
+  date: string;
+  event: string;
+  subject: string;
+  tag: string;
+  link: string;
+  messageId?: string;
+}
+
+export interface BrevoContactInsight {
+  email: string;
+  openCount: number;
+  distinctOpenedCount: number;
+  clickCount: number;
+  tags: string[];
+  history: BrevoContactEventItem[];
+}
+
+export interface BrevoMessageTrackingSummary {
+  messageId: string;
+  email: string;
+  subject: string;
+  opened: boolean;
+  clicked: boolean;
+  openCount: number;
+  clickCount: number;
+  firstOpenedAt?: string;
+  lastClickedAt?: string;
+  lastLink?: string;
+}
+
+export interface BrevoInsightsResult {
+  tags: string[];
+  templateTags: string[];
+  templateTagsById: Record<number, string[]>;
+  lists: Array<{ id: number; name: string; totalSubscribers: number }>;
+  byEmail: Record<string, BrevoContactInsight>;
+  byMessageId: Record<string, BrevoMessageTrackingSummary>;
+}
+
+/**
+ * Récupère l'historique d'ouvertures/clics par email et par messageId + les tags des templates & listes Brevo
+ * (avec cache court de 35 s invalidé automatiquement à chaque envoi ou webhook).
+ */
+export async function fetchBrevoInsights(forceRefresh = false): Promise<BrevoInsightsResult> {
+  if (!forceRefresh && insightsCache && Date.now() - insightsCache.ts < INSIGHTS_CACHE_TTL_MS) {
+    return insightsCache.data;
+  }
+  if (!forceRefresh && insightsInflight) {
+    return insightsInflight;
+  }
+
+  const run = (async (): Promise<BrevoInsightsResult> => {
+    const apiKey = getSecret('BREVO_API_KEY');
+    const headers = { accept: 'application/json', 'api-key': apiKey };
+
+    const [eventsRes, listsRes, templates] = await Promise.all([
+      fetch(`${BREVO_API_BASE}/smtp/statistics/events?limit=500&sort=desc`, { method: 'GET', headers }).catch(() => null),
+      fetch(`${BREVO_API_BASE}/contacts/lists?limit=50&offset=0`, { method: 'GET', headers }).catch(() => null),
+      listBrevoTemplates(forceRefresh).catch(() => [] as BrevoTemplateSummary[]),
+    ]);
+
+    const tagSet = new Set<string>();
+    const templateTagSet = new Set<string>();
+    const templateTagsById: Record<number, string[]> = {};
+    for (const tpl of templates) {
+      if (tpl.tags.length > 0) {
+        templateTagsById[tpl.id] = tpl.tags;
+        tpl.tags.forEach((t) => {
+          templateTagSet.add(t);
+          tagSet.add(t);
+        });
+      }
+    }
+
+    const byEmail: Record<string, BrevoContactInsight> = {};
+    const distinctOpenKeysByEmail = new Map<string, Set<string>>();
+    const byMessageId: Record<string, BrevoMessageTrackingSummary> = {};
+
+    if (eventsRes && eventsRes.ok) {
+      const evData = (await eventsRes.json()) as {
+        events?: Array<{
+          email?: string;
+          date?: string;
+          subject?: string;
+          event?: string;
+          tag?: string;
+          link?: string;
+          messageId?: string;
+        }>;
+      };
+
+      for (const ev of evData.events || []) {
+        const email = String(ev.email || '').trim().toLowerCase();
+        if (!email) continue;
+
+        const cleanTags = parseTemplateTags(ev.tag);
+        const cleanTag = cleanTags.join(', ');
+        cleanTags.forEach((t) => tagSet.add(t));
+
+        if (!byEmail[email]) {
+          byEmail[email] = {
+            email,
+            openCount: 0,
+            distinctOpenedCount: 0,
+            clickCount: 0,
+            tags: [],
+            history: [],
+          };
+        }
+        if (!distinctOpenKeysByEmail.has(email)) {
+          distinctOpenKeysByEmail.set(email, new Set<string>());
+        }
+
+        const entry = byEmail[email];
+        const evType = String(ev.event || '').toLowerCase();
+        const msgId = String(ev.messageId || '').trim();
+        const subject = String(ev.subject || '').trim();
+        const dateStr = String(ev.date || '');
+        const linkStr = String(ev.link || '');
+
+        const isOpen =
+          evType === 'opened' ||
+          evType === 'unique_opened' ||
+          evType === 'first_opening' ||
+          evType === 'proxy_open' ||
+          evType === 'unique_proxy_open' ||
+          evType === 'unique_proxy_opened' ||
+          evType === 'loaded_by_proxy';
+        const isClick = evType === 'clicks' || evType === 'click';
+
+        if (isOpen) {
+          entry.openCount += 1;
+          distinctOpenKeysByEmail.get(email)!.add(msgId || `subj:${subject.toLowerCase()}` || dateStr.slice(0, 10));
+        } else if (isClick) {
+          entry.clickCount += 1;
+          // Un clic prouve aussi que le mail a été ouvert (même si les images/pixel étaient bloqués)
+          distinctOpenKeysByEmail.get(email)!.add(msgId || `subj:${subject.toLowerCase()}` || dateStr.slice(0, 10));
+        }
+
+        if (msgId) {
+          if (!byMessageId[msgId]) {
+            byMessageId[msgId] = {
+              messageId: msgId,
+              email,
+              subject,
+              opened: false,
+              clicked: false,
+              openCount: 0,
+              clickCount: 0,
+            };
+          }
+          const m = byMessageId[msgId];
+          if (subject && !m.subject) m.subject = subject;
+          if (isOpen) {
+            m.opened = true;
+            m.openCount += 1;
+            if (!m.firstOpenedAt || dateStr < m.firstOpenedAt) m.firstOpenedAt = dateStr;
+          } else if (isClick) {
+            m.clicked = true;
+            m.opened = true;
+            m.clickCount += 1;
+            if (!m.lastClickedAt || dateStr > m.lastClickedAt) m.lastClickedAt = dateStr;
+            if (linkStr && !m.lastLink) m.lastLink = linkStr;
+          }
+        }
+
+        for (const t of cleanTags) {
+          if (!entry.tags.includes(t)) entry.tags.push(t);
+        }
+        if (entry.history.length < 40) {
+          entry.history.push({
+            date: dateStr,
+            event: String(ev.event || ''),
+            subject,
+            tag: cleanTag,
+            link: linkStr,
+            ...(msgId ? { messageId: msgId } : {}),
+          });
+        }
+      }
+
+      for (const [email, keys] of distinctOpenKeysByEmail.entries()) {
+        if (byEmail[email]) {
+          byEmail[email].distinctOpenedCount = keys.size;
+        }
+      }
+    }
+
+    const lists: Array<{ id: number; name: string; totalSubscribers: number }> = [];
+    if (listsRes && listsRes.ok) {
+      const lData = (await listsRes.json()) as {
+        lists?: Array<{ id?: number; name?: string; totalSubscribers?: number }>;
+      };
+      for (const l of lData.lists || []) {
+        if (typeof l.id === 'number') {
+          const name = String(l.name || `Liste #${l.id}`).trim();
+          const subs = Number(l.totalSubscribers || 0);
+          lists.push({ id: l.id, name, totalSubscribers: subs });
+          if (name && subs > 0) tagSet.add(name);
+        }
+      }
+    }
+
+    const result: BrevoInsightsResult = {
+      tags: Array.from(tagSet).sort((a, b) => a.localeCompare(b, 'fr')),
+      templateTags: Array.from(templateTagSet).sort((a, b) => a.localeCompare(b, 'fr')),
+      templateTagsById,
+      lists,
+      byEmail,
+      byMessageId,
+    };
+    insightsCache = { ts: Date.now(), data: result };
+    return result;
+  })();
+
+  insightsInflight = run;
+  try {
+    return await run;
+  } finally {
+    if (insightsInflight === run) insightsInflight = null;
+  }
+}
+
+export interface SafeBrevoWebhookSummary {
+  id: number;
+  description: string;
+  host: string;
+  path: string;
+  events: string[];
+}
+
+/**
+ * Liste les webhooks transactionnels configurés sur Brevo sans JAMAIS exposer de secret/query string.
+ */
+export async function listBrevoWebhooksSafe(forceRefresh = false): Promise<SafeBrevoWebhookSummary[]> {
+  if (!forceRefresh && webhooksCache && Date.now() - webhooksCache.ts < WEBHOOKS_CACHE_TTL_MS) {
+    return webhooksCache.data;
+  }
+  const apiKey = getSecret('BREVO_API_KEY');
+  const response = await fetch(`${BREVO_API_BASE}/webhooks?type=transactional`, {
+    method: 'GET',
+    headers: {
+      accept: 'application/json',
+      'api-key': apiKey,
+    },
+  });
+  if (!response.ok) return [];
+  const data = (await response.json()) as {
+    webhooks?: Array<{ id?: number; description?: string; url?: string; events?: string[] }>;
+  };
+  const list = (data.webhooks || []).map((w) => {
+    let host = '';
+    let path = '';
+    try {
+      const parsed = new URL(String(w.url || ''));
+      host = parsed.hostname;
+      path = parsed.pathname;
+    } catch {
+      host = 'invalid-url';
+    }
+    return {
+      id: Number(w.id || 0),
+      description: String(w.description || ''),
+      host,
+      path,
+      events: Array.isArray(w.events) ? w.events.map(String) : [],
+    };
+  });
+  webhooksCache = { ts: Date.now(), data: list };
+  return list;
+}
+
+export interface DomainDeliverabilityStatus {
+  domain: string;
+  checkedAt: string;
+  brevoCodeOk: boolean;
+  dkim1Ok: boolean;
+  dkim2Ok: boolean;
+  dmarcOk: boolean;
+  dmarcRecord: string;
+  spfOk: boolean;
+  spfRecord: string;
+  recommendedSpfPatch: string;
+}
+
+let deliverabilityCache: { ts: number; data: DomainDeliverabilityStatus } | null = null;
+
+/**
+ * Audit DNS live (lecture seule) de groupefacility.fr : Brevo verification, DKIM (brevo1/brevo2), DMARC et SPF.
+ */
+export async function checkDomainDeliverability(
+  domain = 'groupefacility.fr',
+  forceRefresh = false
+): Promise<DomainDeliverabilityStatus> {
+  if (!forceRefresh && deliverabilityCache && Date.now() - deliverabilityCache.ts < 5 * 60_000) {
+    return deliverabilityCache.data;
+  }
+
+  const [rootTxt, dmarcTxt, dkim1Cname, dkim2Cname] = await Promise.all([
+    dns.resolveTxt(domain).catch(() => [] as string[][]),
+    dns.resolveTxt(`_dmarc.${domain}`).catch(() => [] as string[][]),
+    dns.resolveCname(`brevo1._domainkey.${domain}`).catch(() => [] as string[]),
+    dns.resolveCname(`brevo2._domainkey.${domain}`).catch(() => [] as string[]),
+  ]);
+
+  const flatRoot = rootTxt.map((parts) => parts.join(''));
+  const flatDmarc = dmarcTxt.map((parts) => parts.join(''));
+
+  const brevoCodeOk = flatRoot.some((t) => /^brevo-code:/i.test(t.trim()));
+  const spfRecord = flatRoot.find((t) => /^v=spf1\b/i.test(t.trim())) || '';
+  const spfOk = /\binclude:spf\.(brevo|sendinblue)\.com\b/i.test(spfRecord);
+  const dmarcRecord = flatDmarc.find((t) => /^v=DMARC1\b/i.test(t.trim())) || '';
+  const dmarcOk = Boolean(dmarcRecord);
+  const dkim1Ok = dkim1Cname.some((c) => /dkim\.brevo\.com/i.test(c));
+  const dkim2Ok = dkim2Cname.some((c) => /dkim\.brevo\.com/i.test(c));
+
+  const recommendedSpfPatch = spfRecord
+    ? spfOk
+      ? spfRecord
+      : spfRecord.replace(/(\s+[-~?]?all)\s*$/i, ' include:spf.brevo.com$1')
+    : 'v=spf1 include:spf.brevo.com include:spf.protection.outlook.com ~all';
+
+  const result: DomainDeliverabilityStatus = {
+    domain,
+    checkedAt: new Date().toISOString(),
+    brevoCodeOk,
+    dkim1Ok,
+    dkim2Ok,
+    dmarcOk,
+    dmarcRecord,
+    spfOk,
+    spfRecord,
+    recommendedSpfPatch,
+  };
+  deliverabilityCache = { ts: Date.now(), data: result };
+  return result;
+}
+
+export interface CreateBrandedTemplateInput {
+  templateName: string;
+  subject: string;
+  tag?: string;
+  headline: string;
+  bodyText: string;
+  ctaLabel: string;
+  ctaUrl: string;
+  signatureName?: string;
+  signatureRole?: string;
+}
+
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildFacilityBrandedHtml(input: CreateBrandedTemplateInput): string {
+  const headline = escapeHtml(input.headline.trim());
+  const paragraphs = input.bodyText
+    .trim()
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map(
+      (p) =>
+        `<p style="margin:0 0 14px 0;font-size:15px;line-height:1.6;color:#1E293B;">${escapeHtml(p).replace(/\n/g, '<br />')}</p>`
+    )
+    .join('\n');
+
+  const ctaLabel = escapeHtml(input.ctaLabel.trim() || 'Découvrir Groupe Facility');
+  const ctaUrl = escapeHtml(
+    /^https?:\/\//i.test(input.ctaUrl.trim()) ? input.ctaUrl.trim() : 'https://www.groupefacility.fr'
+  );
+  const sigName = escapeHtml((input.signatureName || 'L’équipe Groupe Facility').trim());
+  const sigRole = escapeHtml((input.signatureRole || 'Propreté & Services associés · Loire-Atlantique').trim());
+
+  return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(input.subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F1F6FA;font-family:'Segoe UI',Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#F1F6FA;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;width:100%;background-color:#FFFFFF;border-radius:14px;overflow:hidden;border:1px solid #D7EAF5;">
+          <!-- Bandeau d'en-tête Groupe Facility (lisible même si images bloquées sur Outlook) -->
+          <tr>
+            <td style="background-color:#1B4565;padding:20px 28px;border-bottom:4px solid #F7AC37;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                <tr>
+                  <td align="left" valign="middle" style="color:#FFFFFF;font-size:20px;font-weight:900;letter-spacing:0.6px;">
+                    GROUPE <span style="color:#F7AC37;">FACILITY</span>
+                  </td>
+                  <td align="right" valign="middle" style="color:#EBF6FC;font-size:11.5px;font-weight:700;letter-spacing:0.4px;">
+                    PROPRETÉ &amp; SERVICES ASSOCIÉS
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Visuel JPG compatible Outlook (incite à cliquer « Afficher le contenu » + déclenche le pixel d'ouverture) -->
+          <tr>
+            <td style="padding:0;line-height:0;font-size:0;background-color:#1B4565;">
+              <img src="https://v298446e1525d36d3d322f957b4290909.cdn2.monday.app/images/hero-banner.jpg" alt="Groupe Facility — Propreté & Services associés" width="600" style="display:block;width:100%;max-width:600px;height:145px;object-fit:cover;border:0;color:#FFFFFF;font-size:13px;" />
+            </td>
+          </tr>
+
+          <!-- Corps du message -->
+          <tr>
+            <td style="padding:30px 28px 18px 28px;">
+              <h1 style="margin:0 0 18px 0;font-size:21px;line-height:1.3;color:#1B4565;font-weight:800;">
+                ${headline}
+              </h1>
+              <p style="margin:0 0 14px 0;font-size:15px;line-height:1.6;color:#1E293B;">
+                Bonjour <strong>{{ params.INTERLOCUTEUR }}</strong>,
+              </p>
+              ${paragraphs}
+
+              <!-- Bouton CTA haute visibilité compatible Outlook (100 % tracké au clic même sans images) -->
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:24px 0 22px 0;">
+                <tr>
+                  <td align="center" bgcolor="#1B4565" style="border-radius:8px;">
+                    <a href="${ctaUrl}" target="_blank" style="display:inline-block;padding:13px 24px;font-size:14px;font-weight:800;color:#FFFFFF;text-decoration:none;border-radius:8px;border:1px solid #1B4565;">
+                      ${ctaLabel} &rarr;
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:18px 0 4px 0;font-size:14px;color:#1B4565;font-weight:800;">${sigName}</p>
+              <p style="margin:0;font-size:12.5px;color:#64748B;">${sigRole}</p>
+            </td>
+          </tr>
+
+          <!-- Pied de page & désinscription RGPD -->
+          <tr>
+            <td style="background-color:#F8FBFE;padding:16px 28px;border-top:1px solid #E2EEF6;font-size:11.5px;line-height:1.5;color:#64748B;">
+              Cet e-mail professionnel vous est adressé par <strong>Groupe Facility</strong>.<br />
+              Si vous ne souhaitez plus recevoir nos messages, vous pouvez
+              <a href="{{ unsubscribe }}" style="color:#3989B7;text-decoration:underline;">vous désinscrire en 1 clic</a>.
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+async function resolveDefaultBrevoSender(apiKey: string): Promise<{ name: string; email: string }> {
+  try {
+    const res = await fetch(`${BREVO_API_BASE}/senders`, {
+      method: 'GET',
+      headers: { accept: 'application/json', 'api-key': apiKey },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        senders?: Array<{ name?: string; email?: string; active?: boolean }>;
+      };
+      const active = (data.senders || []).filter((s) => s.active && s.email);
+      const facility =
+        active.find((s) => String(s.email).toLowerCase().endsWith('@groupefacility.fr')) || active[0];
+      if (facility?.email) {
+        return {
+          name: String(facility.name || 'GROUPE FACILITY').trim(),
+          email: String(facility.email).trim(),
+        };
+      }
+    }
+  } catch {
+    // fallback ci-dessous
+  }
+  return { name: 'GROUPE FACILITY', email: 'lguillou@groupefacility.fr' };
+}
+
+/**
+ * Crée directement un template HTML transactionnel actif aux couleurs Groupe Facility sur Brevo
+ * (en-tête logo, texte personnalisé, bouton CTA compatible Outlook, lien désinscription et tag Brevo).
+ */
+export async function createBrandedFacilityTemplate(
+  input: CreateBrandedTemplateInput
+): Promise<{ id: number; name: string; tag: string }> {
+  const apiKey = getSecret('BREVO_API_KEY');
+  const sender = await resolveDefaultBrevoSender(apiKey);
+  const htmlContent = buildFacilityBrandedHtml(input);
+  const cleanTag = String(input.tag || '').trim();
+
+  const payload: Record<string, unknown> = {
+    templateName: input.templateName.trim(),
+    subject: input.subject.trim(),
+    sender,
+    htmlContent,
+    isActive: true,
+    ...(cleanTag ? { tag: cleanTag } : {}),
+  };
+
+  const response = await fetch(`${BREVO_API_BASE}/smtp/templates`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'api-key': apiKey,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`;
+    try {
+      const err = (await response.json()) as { code?: string; message?: string };
+      if (err?.message) detail = `${response.status} (${err.code || 'brevo_error'}): ${err.message}`;
+    } catch {
+      // ignore
+    }
+    throw new Error(`Création template Brevo impossible : ${detail}`);
+  }
+
+  const created = (await response.json()) as { id?: number };
+  invalidateBrevoTemplatesCache();
+  invalidateBrevoInsightsCache();
+  return {
+    id: Number(created.id || 0),
+    name: input.templateName.trim(),
+    tag: cleanTag,
+  };
 }

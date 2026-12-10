@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AtSign, Bell, X } from 'lucide-react';
 import { MondayDirectoryUser, buildMentionHtmlBody } from '../services/inboxService';
 
@@ -62,23 +62,42 @@ export function removeMentionFromValue(value: string, user: MondayDirectoryUser)
   return next.replace(/\s{2,}/g, ' ').trimStart();
 }
 
-/** Met en valeur les @Mentions en pilules bleues Facility dans un texte affiché */
-export function renderTextWithMentionPills(
-  text: string,
-  users: MondayDirectoryUser[]
-): React.ReactNode {
-  if (!text || !text.includes('@')) return text;
+function buildMentionSplitRegex(users: MondayDirectoryUser[]): RegExp {
   const knownNames = users
     .map((u) => u.name.trim())
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
 
-  const escapedNames = knownNames.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const pattern =
-    escapedNames.length > 0
-      ? new RegExp(`(@(?:${escapedNames.join('|')})(?![A-Za-zÀ-ÿ0-9_-])|@[A-Za-zÀ-ÿ0-9._-]{3,})`, 'gi')
-      : /(@[A-Za-zÀ-ÿ0-9._-]{3,})/g;
+  // Inclut aussi les prénoms uniques (>= 3 lettres) pour surligner @Guillaume comme @Guillaume Daniel
+  const firstCounts = new Map<string, string[]>();
+  users.forEach((u) => {
+    const f = u.name.trim().split(/\s+/)[0] || '';
+    const k = normSearch(f);
+    if (k.length >= 3) {
+      const list = firstCounts.get(k) || [];
+      list.push(f);
+      firstCounts.set(k, list);
+    }
+  });
+  const uniqueFirsts: string[] = [];
+  firstCounts.forEach((arr) => {
+    if (arr.length === 1) uniqueFirsts.push(arr[0]);
+  });
 
+  const tokens = Array.from(new Set([...knownNames, ...uniqueFirsts])).sort((a, b) => b.length - a.length);
+  const escaped = tokens.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return escaped.length > 0
+    ? new RegExp(`(@(?:${escaped.join('|')})(?![A-Za-zÀ-ÿ0-9_-])|@[A-Za-zÀ-ÿ0-9._-]{3,})`, 'gi')
+    : /(@[A-Za-zÀ-ÿ0-9._-]{3,})/g;
+}
+
+/** Met en valeur les @Mentions en pilules bleues douces style Discord dans un texte affiché */
+export function renderTextWithMentionPills(
+  text: string,
+  users: MondayDirectoryUser[]
+): React.ReactNode {
+  if (!text || !text.includes('@')) return text;
+  const pattern = buildMentionSplitRegex(users);
   const parts = text.split(pattern);
   return parts.map((part, idx) => {
     if (part.startsWith('@') && part.length > 2) {
@@ -86,17 +105,15 @@ export function renderTextWithMentionPills(
         <span
           key={idx}
           style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            backgroundColor: '#EBF6FC',
+            display: 'inline',
+            backgroundColor: 'rgba(57, 169, 220, 0.11)',
             color: '#1B4565',
-            border: '1px solid #BAE6FD',
+            border: '1px solid rgba(57, 169, 220, 0.22)',
             fontWeight: 700,
-            padding: '0 6px',
-            borderRadius: '999px',
-            fontSize: '0.94em',
+            padding: '1px 5px',
+            borderRadius: '6px',
+            fontSize: '0.95em',
             lineHeight: 1.45,
-            margin: '0 1px',
           }}
         >
           {part}
@@ -106,6 +123,163 @@ export function renderTextWithMentionPills(
     return <React.Fragment key={idx}>{part}</React.Fragment>;
   });
 }
+
+interface MentionHighlightTextareaProps {
+  value: string;
+  onChange: (nextValue: string) => void;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  users: MondayDirectoryUser[];
+  placeholder?: string;
+  rows?: number;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+  minHeight?: string;
+}
+
+/**
+ * Zone de saisie avec surlignage bleu style Discord EN DIRECT sous chaque @Mention pendant la frappe.
+ * Le calque miroir possède exactement les mêmes métriques typographiques (zéro décalage de curseur).
+ */
+export const MentionHighlightTextarea: React.FC<MentionHighlightTextareaProps> = ({
+  value,
+  onChange,
+  onKeyDown,
+  users,
+  placeholder,
+  rows = 2,
+  textareaRef,
+  minHeight = '64px',
+}) => {
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const internalRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const assignRef = (el: HTMLTextAreaElement | null) => {
+    internalRef.current = el;
+    if (textareaRef) {
+      (textareaRef as React.MutableRefObject<HTMLTextAreaElement | null>).current = el;
+    }
+  };
+
+  // Auto-dimensionnement vertical contrôlé (pas de poignée de resize manuelle qui déforme la page)
+  useEffect(() => {
+    const el = internalRef.current;
+    if (!el) return;
+    const minPx = Number.parseInt(minHeight, 10) || 64;
+    const maxPx = 200;
+    el.style.height = 'auto';
+    const nextH = Math.min(maxPx, Math.max(minPx, el.scrollHeight));
+    el.style.height = `${nextH}px`;
+    if (backdropRef.current) {
+      backdropRef.current.scrollTop = el.scrollTop;
+    }
+  }, [value, minHeight]);
+
+  const syncScroll = (e: React.UIEvent<HTMLTextAreaElement>) => {
+    if (backdropRef.current) {
+      backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+      backdropRef.current.scrollLeft = e.currentTarget.scrollLeft;
+    }
+  };
+
+  const renderBackdropContent = () => {
+    if (!value) {
+      return <span style={{ color: '#94A3B8' }}>{placeholder || ''}</span>;
+    }
+    const pattern = buildMentionSplitRegex(users);
+    const parts = value.split(pattern);
+    return (
+      <>
+        {parts.map((part, idx) =>
+          part.startsWith('@') && part.length > 2 ? (
+            <mark
+              key={idx}
+              style={{
+                backgroundColor: 'rgba(57, 169, 220, 0.14)',
+                color: '#1B4565',
+                borderRadius: '5px',
+                boxShadow: '0 0 0 1px rgba(57, 169, 220, 0.22)',
+                padding: 0,
+                font: 'inherit',
+              }}
+            >
+              {part}
+            </mark>
+          ) : (
+            <React.Fragment key={idx}>{part}</React.Fragment>
+          )
+        )}
+        {value.endsWith('\n') ? '\n ' : ''}
+      </>
+    );
+  };
+
+  const sharedTypography: React.CSSProperties = {
+    fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+    fontSize: '13.5px',
+    fontWeight: 500,
+    lineHeight: 1.55,
+    letterSpacing: '0px',
+    padding: '11px 14px',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word',
+    overflowWrap: 'break-word',
+    boxSizing: 'border-box',
+  };
+
+  return (
+    <div
+      style={{
+        position: 'relative',
+        width: '100%',
+        borderRadius: '12px',
+        border: '1.5px solid #D5E6F2',
+        backgroundColor: '#FFFFFF',
+        overflow: 'hidden',
+      }}
+    >
+      <div
+        ref={backdropRef}
+        aria-hidden="true"
+        style={{
+          ...sharedTypography,
+          position: 'absolute',
+          inset: 0,
+          pointerEvents: 'none',
+          color: '#0F172A',
+          overflowY: 'auto',
+          overflowX: 'hidden',
+        }}
+      >
+        {renderBackdropContent()}
+      </div>
+      <textarea
+        ref={assignRef}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onScroll={syncScroll}
+        onKeyDown={onKeyDown}
+        rows={rows}
+        spellCheck={true}
+        style={{
+          ...sharedTypography,
+          position: 'relative',
+          zIndex: 1,
+          display: 'block',
+          width: '100%',
+          minHeight,
+          maxHeight: '200px',
+          overflowY: 'auto',
+          border: 'none',
+          outline: 'none',
+          resize: 'none',
+          backgroundColor: 'transparent',
+          color: 'transparent',
+          WebkitTextFillColor: 'transparent',
+          caretColor: '#0F172A',
+        }}
+      />
+    </div>
+  );
+};
 
 interface MentionPickerPopoverProps {
   candidates: MondayDirectoryUser[];

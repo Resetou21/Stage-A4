@@ -12,6 +12,7 @@ import {
   Check,
   Archive,
   RotateCcw,
+  Pencil,
 } from 'lucide-react';
 import type { Machine } from '../types';
 import { FacilitySelect } from './FacilitySelect';
@@ -109,11 +110,13 @@ const CleanCheckbox: React.FC<CleanCheckboxProps> = ({
 interface MaintenanceMatrixProps {
   machines: Machine[];
   onDataChanged: () => void;
+  onEditMachine?: (machineId: string) => void;
 }
 
 export const MaintenanceMatrix: React.FC<MaintenanceMatrixProps> = ({
   machines,
   onDataChanged,
+  onEditMachine,
 }) => {
   const currentCalendarYear = new Date().getFullYear();
   const [selectedYear, setSelectedYear] = useState<number>(currentCalendarYear);
@@ -287,6 +290,7 @@ export const MaintenanceMatrix: React.FC<MaintenanceMatrixProps> = ({
         name: m.name,
         type: getCol(m, 'color_mm8t2mn5') || 'Général',
         site: getCol(m, 'dropdown_mm8d4vj2') || '—',
+        serialNumber: getCol(m, 'dropdown_mm8dt337') || '',
         animateur: getCol(m, 'lookup_mm8d375q') || '—',
         isPreventive,
         frequence,
@@ -318,8 +322,9 @@ export const MaintenanceMatrix: React.FC<MaintenanceMatrixProps> = ({
         const matchName = m.name.toLowerCase().includes(q);
         const matchType = m.type.toLowerCase().includes(q);
         const matchSite = m.site.toLowerCase().includes(q);
+        const matchSerial = m.serialNumber.toLowerCase().includes(q);
         const matchResp = m.animateur.toLowerCase().includes(q);
-        if (!matchName && !matchType && !matchSite && !matchResp) return false;
+        if (!matchName && !matchType && !matchSite && !matchSerial && !matchResp) return false;
       }
 
       return true;
@@ -967,7 +972,7 @@ export const MaintenanceMatrix: React.FC<MaintenanceMatrixProps> = ({
                   boxShadow: '0 2px 8px rgba(27, 69, 101, 0.04)',
                 }}
               >
-                {/* Ligne 1 : Nom machine + Statut reste à cocher */}
+                {/* Ligne 1 : Nom machine + Statut reste à cocher + Bouton éditer */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontWeight: 800, fontSize: '14.5px', color: '#1B4565', fontFamily: "'Ruda', sans-serif" }}>
@@ -981,6 +986,12 @@ export const MaintenanceMatrix: React.FC<MaintenanceMatrixProps> = ({
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                         <MapPin size={13} /> {m.site}
                       </span>
+                      {m.serialNumber && (
+                        <>
+                          <span>•</span>
+                          <span style={{ fontWeight: 700, color: '#475569' }}>S/N {m.serialNumber}</span>
+                        </>
+                      )}
                       {m.animateur !== '—' && (
                         <>
                           <span>•</span>
@@ -992,25 +1003,47 @@ export const MaintenanceMatrix: React.FC<MaintenanceMatrixProps> = ({
                     </div>
                   </div>
 
-                  {/* Badge statut Reste à cocher */}
-                  {isPrev && (
-                    <span
-                      style={{
-                        padding: '3px 8px',
-                        borderRadius: '10px',
-                        fontSize: '11px',
-                        fontWeight: 800,
-                        fontFamily: "'Ruda', sans-serif",
-                        backgroundColor: diff === 0 ? '#E6F8F0' : diff < 0 ? '#FDECEE' : '#FFF8EC',
-                        color: diff === 0 ? '#0E7042' : diff < 0 ? '#961C2E' : '#D66927',
-                        border: `1px solid ${diff === 0 ? '#00C875' : diff < 0 ? '#E2445C' : '#F7AC37'}`,
-                        whiteSpace: 'nowrap',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {diff === 0 ? '✓ À jour' : diff < 0 ? `+${Math.abs(diff)} en trop` : `${diff} restant(s)`}
-                    </span>
-                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                    {onEditMachine && (
+                      <button
+                        type="button"
+                        onClick={() => onEditMachine(String(m.id))}
+                        title="Modifier la fiche machine"
+                        style={{
+                          width: '30px',
+                          height: '30px',
+                          borderRadius: '8px',
+                          border: '1px solid #BAE6FD',
+                          backgroundColor: '#F0F9FF',
+                          color: '#0369A1',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Pencil size={13} />
+                      </button>
+                    )}
+                    {/* Badge statut Reste à cocher */}
+                    {isPrev && (
+                      <span
+                        style={{
+                          padding: '3px 8px',
+                          borderRadius: '10px',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          fontFamily: "'Ruda', sans-serif",
+                          backgroundColor: diff === 0 ? '#E6F8F0' : diff < 0 ? '#FDECEE' : '#FFF8EC',
+                          color: diff === 0 ? '#0E7042' : diff < 0 ? '#961C2E' : '#D66927',
+                          border: `1px solid ${diff === 0 ? '#00C875' : diff < 0 ? '#E2445C' : '#F7AC37'}`,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {diff === 0 ? '✓ À jour' : diff < 0 ? `+${Math.abs(diff)} en trop` : `${diff} restant(s)`}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {/* Ligne 2 : Activation Préventive & Fréquence */}
@@ -1349,18 +1382,44 @@ export const MaintenanceMatrix: React.FC<MaintenanceMatrixProps> = ({
                     }}
                   >
                     {/* Machine info */}
-                    <td style={{ padding: '11px 16px', width: '250px', boxSizing: 'border-box', overflow: 'hidden' }}>
-                      <div
-                        style={{
-                          fontWeight: 700,
-                          color: '#1B4565',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                        title={m.name}
-                      >
-                        {m.name}
+                    <td style={{ padding: '11px 12px', width: '250px', boxSizing: 'border-box', overflow: 'hidden' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                        <div
+                          style={{
+                            fontWeight: 700,
+                            color: '#1B4565',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            minWidth: 0,
+                          }}
+                          title={m.name}
+                        >
+                          {m.name}
+                        </div>
+                        {onEditMachine && (
+                          <button
+                            type="button"
+                            onClick={() => onEditMachine(String(m.id))}
+                            title="Modifier la fiche machine"
+                            style={{
+                              width: '24px',
+                              height: '24px',
+                              borderRadius: '6px',
+                              border: '1px solid #DCEAF3',
+                              backgroundColor: '#F8FCFE',
+                              color: '#3989B7',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: 'pointer',
+                              flexShrink: 0,
+                              padding: 0,
+                            }}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                        )}
                       </div>
                       <div
                         style={{
@@ -1372,6 +1431,7 @@ export const MaintenanceMatrix: React.FC<MaintenanceMatrixProps> = ({
                         }}
                       >
                         {m.type} • {m.site}
+                        {m.serialNumber ? ` • S/N ${m.serialNumber}` : ''}
                       </div>
                     </td>
 

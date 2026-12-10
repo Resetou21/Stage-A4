@@ -1,6 +1,12 @@
 import { Router, Request, Response } from 'express';
 import { normalizeColumnTitle } from '../config/columns';
-import { getItemContext, setSendStatus } from '../services/monday';
+import {
+  createEmailTrackingSubitem,
+  createItemUpdate,
+  getItemContext,
+  recordSubitemSendResult,
+  setSendStatus,
+} from '../services/monday';
 import { sendTransactionalTemplateEmail } from '../services/brevo';
 import { logger } from '../utils/logger';
 
@@ -77,27 +83,68 @@ sendEmailRouter.post('/send-email', async (req: Request, res: Response) => {
       return res.status(200).json({ ok: false, error: 'Missing or invalid templateId' });
     }
 
-    // 4. Appel API Transactionnelle Brevo (zéro création de contact + tags board/item)
+    // 4. Création d'un sous-élément dédié à cet e-mail pour un suivi individuel multi-templates dans Monday
+    const subitem = await createEmailTrackingSubitem({
+      parentItemId: itemId,
+      templateId: ctx.templateId,
+    });
+
+    // 5. Appel API Transactionnelle Brevo (zéro création de contact + tags board/item/subboard/subitem)
     const params: Record<string, string> = {
       INTERLOCUTEUR: ctx.interlocuteur || 'Madame, Monsieur',
       SITE: ctx.site || '',
     };
+    const extraTags: string[] = [];
+    if (subitem) {
+      extraTags.push(`subboard:${subitem.subboardId}`, `subitem:${subitem.subitemId}`);
+    }
 
-    const result = await sendTransactionalTemplateEmail({
-      toEmail: ctx.email,
-      toName: ctx.interlocuteur || undefined,
-      templateId: ctx.templateId,
-      params,
-      boardId,
+    let result;
+    try {
+      result = await sendTransactionalTemplateEmail({
+        toEmail: ctx.email,
+        toName: ctx.interlocuteur || undefined,
+        templateId: ctx.templateId,
+        params,
+        boardId,
+        itemId,
+        extraTags,
+      });
+    } catch (sendErr) {
+      if (subitem) {
+        await recordSubitemSendResult({
+          subboardId: subitem.subboardId,
+          subitemId: subitem.subitemId,
+          templateId: ctx.templateId,
+          status: 'Erreur',
+          columns: subitem.columns,
+        });
+      }
+      throw sendErr;
+    }
+
+    // 6. Mise à jour Statut Envoi -> Envoyé sur le parent ET sur le sous-élément + trace horodatée
+    await Promise.all([
+      setSendStatus(boardId, itemId, 'Envoyé', ctx.columns),
+      subitem
+        ? recordSubitemSendResult({
+            subboardId: subitem.subboardId,
+            subitemId: subitem.subitemId,
+            templateId: ctx.templateId,
+            status: 'Envoyé',
+            columns: subitem.columns,
+          })
+        : Promise.resolve(),
+    ]);
+    void createItemUpdate(
       itemId,
-    });
-
-    // 5. Mise à jour Statut Envoi -> Envoyé dans Monday
-    await setSendStatus(boardId, itemId, 'Envoyé', ctx.columns);
+      `📧 E-mail envoyé via Brevo — Template #${ctx.templateId} à ${ctx.email}`
+    ).catch(() => undefined);
 
     logger.info('E-mail Brevo envoyé avec succès', {
       boardId,
       itemId,
+      subitemId: subitem?.subitemId || null,
       templateId: ctx.templateId,
       messageId: result.messageId,
     });
@@ -106,6 +153,7 @@ sendEmailRouter.post('/send-email', async (req: Request, res: Response) => {
       ok: true,
       boardId,
       itemId,
+      subitemId: subitem?.subitemId || null,
       templateId: ctx.templateId,
       messageId: result.messageId,
     });

@@ -686,6 +686,79 @@ h1, h2, h3, h4, h5, h6 {
   .hub-master-header.in-subview {
     display: none !important;
   }
+
+  .hub-unified-tabbar {
+    padding: 0 10px !important;
+    border-radius: 12px 12px 0 0 !important;
+  }
+
+  .hub-tabbar-scroll {
+    gap: 16px !important;
+  }
+
+  .hub-tabbar-btn {
+    font-size: 12.5px !important;
+    padding: 11px 2px !important;
+  }
+}
+
+.hub-tabbar-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.hub-tabbar-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.hub-tabbar-btn:hover {
+  color: #0097D7 !important;
+}
+
+.hub-tab-label-short {
+  display: none;
+}
+
+.icomm-layout {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.icomm-mobile-channels {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .icomm-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .icomm-sidebar {
+    display: none !important;
+  }
+
+  .icomm-mobile-channels {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 10px;
+    margin-bottom: 4px;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+@media (max-width: 520px) {
+  .hub-tab-label-full {
+    display: none;
+  }
+
+  .hub-tab-label-short {
+    display: inline;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

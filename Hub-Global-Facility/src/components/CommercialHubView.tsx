@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   BarChart3,
   Briefcase,
   Building2,
   Calendar,
-  Clock,
+  CheckCircle2,
   Euro,
   ExternalLink,
   Filter,
@@ -14,6 +17,7 @@ import {
   PackageCheck,
   RefreshCw,
   Search,
+  Sparkles,
   TrendingDown,
   TrendingUp,
   Users,
@@ -24,11 +28,19 @@ import {
   BOARD_RELANCE_ID,
   ChantierCommercial,
   RelanceDevisItem,
+  cleanChantierName,
   fetchCommercialDataset,
   getCachedCommercialData,
+  getUniqueLostChantiers,
+  getUniqueNewChantiers,
+  isChantierNewUnder3Months,
   isCommercialCacheFresh,
+  isExpiredNewBadgeChantier,
+  removeNewBadgeFromChantier,
 } from '../services/commercialService';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
+import HubTabBar, { HubTabItem } from './HubTabBar';
+import ProspectionCampaignsView from './ProspectionCampaignsView';
 import {
   CaDonutChart,
   GainsLossesBarChart,
@@ -40,39 +52,78 @@ interface CommercialHubViewProps {
   monday: any;
   initialSection?: string;
   sectionNonce?: number;
+  enableProspectionTab?: boolean;
+  currentUserName?: string;
 }
 
 const formatNumber = (n: number): string =>
   new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 }).format(n);
 
+const formatDateFr = (iso: string): string => {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return '—';
+  const [y, m, d] = iso.slice(0, 10).split('-');
+  return `${d}/${m}/${y}`;
+};
+
+const getCaSortOrder = (label: string): number => {
+  const l = label.toLowerCase();
+  if (!l) return 0;
+  if (l.includes('0') && l.includes('5')) return 1;
+  if (l.includes('5') && l.includes('20')) return 2;
+  if (l.includes('20') && l.includes('50')) return 3;
+  if (l.includes('50') && l.includes('100')) return 4;
+  if (l.includes('plus') || l.includes('>')) return 5;
+  return 0;
+};
+
+type SortKey = 'name' | 'ville' | 'activite' | 'ca' | 'date' | 'provenance' | 'animateur';
+
 const buildBreakdown = (
   items: ChantierCommercial[],
-  getter: (c: ChantierCommercial) => string,
-  limit = 7
+  getter: (c: ChantierCommercial) => string
 ) => {
-  const map = new Map<string, { label: string; count: number; hours: number }>();
-  let missingCount = 0;
+  const map = new Map<string, { label: string; count: number }>();
+  const missingItems: ChantierCommercial[] = [];
 
   items.forEach((c) => {
     const raw = getter(c).trim();
     if (!raw) {
-      missingCount += 1;
+      missingItems.push(c);
       return;
     }
-    const cur = map.get(raw) || { label: raw, count: 0, hours: 0 };
+    const cur = map.get(raw) || { label: raw, count: 0 };
     cur.count += 1;
-    cur.hours += c.heuresMois;
     map.set(raw, cur);
   });
 
-  const rows = Array.from(map.values())
-    .sort((a, b) => b.count - a.count)
-    .slice(0, limit);
+  const rows = Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 
-  return { rows, missingCount, knownTotal: items.length - missingCount };
+  return {
+    rows,
+    missingCount: missingItems.length,
+    missingItems,
+    knownTotal: items.length - missingItems.length,
+    total: items.length,
+  };
 };
 
-export default function CommercialHubView({ monday, initialSection, sectionNonce }: CommercialHubViewProps) {
+export default function CommercialHubView({
+  monday,
+  initialSection,
+  sectionNonce,
+  enableProspectionTab = false,
+  currentUserName,
+}: CommercialHubViewProps) {
+  const [hubMode, setHubMode] = useState<'portefeuille' | 'prospection'>(() =>
+    enableProspectionTab && initialSection === 'prospection' ? 'prospection' : 'portefeuille'
+  );
+  const [activeNavTab, setActiveNavTab] = useState<string>(() =>
+    enableProspectionTab && initialSection === 'prospection'
+      ? 'prospection'
+      : initialSection === 'graphiques' || initialSection === 'portefeuille'
+        ? initialSection
+        : 'kpis'
+  );
   const initialCache = getCachedCommercialData();
   const [items, setItems] = useState<ChantierCommercial[]>(() => initialCache?.items || []);
   const [relances, setRelances] = useState<RelanceDevisItem[]>(() => initialCache?.relances || []);
@@ -81,14 +132,23 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
   const [error, setError] = useState<string | null>(null);
   const [lastSync, setLastSync] = useState<string>(() => initialCache?.syncTime || '');
 
-  const [selectedYear, setSelectedYear] = useState<string>('all');
+  const currentYearStr = String(new Date().getFullYear());
+  const [selectedYear, setSelectedYear] = useState<string>(currentYearStr);
   const [selectedAnim, setSelectedAnim] = useState<string>('all');
   const [selectedCa, setSelectedCa] = useState<string>('all');
   const [activeTab, setActiveTab] = useState<'actifs' | 'nouveaux' | 'perdus' | 'sensibles'>('actifs');
   const [activiteSource, setActiviteSource] = useState<'chantiers' | 'relance' | 'relance_signes'>('chantiers');
-  const [provenanceSource, setProvenanceSource] = useState<'devis' | 'signes' | 'contrats' | 'chantiers'>('devis');
-  const [kpiModal, setKpiModal] = useState<'actifs' | 'heures' | 'nouveaux' | 'perdus' | 'hygiene' | null>(null);
+  const [provenanceSource, setProvenanceSource] = useState<'devis' | 'signes' | 'contrats'>('devis');
+  const [kpiModal, setKpiModal] = useState<'actifs' | 'nouveaux' | 'perdus' | 'hygiene' | null>(null);
   const [kpiModalSearch, setKpiModalSearch] = useState('');
+  const [sortKey, setSortKey] = useState<SortKey>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+
+  // Modale de nettoyage des badges « 🆕 » dépassant 3 mois sur Monday
+  const [newBadgeCleanupModal, setNewBadgeCleanupModal] = useState(false);
+  const [cleaningBadgeIds, setCleaningBadgeIds] = useState<Record<string, boolean>>({});
+  const [cleaningAllBadges, setCleaningAllBadges] = useState(false);
+  const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
 
   // Modales de vérification pour Graphiques (Gains/Pertes, Provenance Devis, Secteur, Activité, Motif)
   const [gainsPeriodModal, setGainsPeriodModal] = useState<GainsLossesPeriodDetail | null>(null);
@@ -112,9 +172,18 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
 
   useEffect(() => {
     if (!initialSection) return;
+    if (initialSection === 'prospection' && enableProspectionTab) {
+      setHubMode('prospection');
+      setActiveNavTab('prospection');
+      return;
+    }
+    setHubMode('portefeuille');
+    setActiveNavTab(
+      initialSection === 'graphiques' || initialSection === 'portefeuille' ? initialSection : 'kpis'
+    );
     const t = window.setTimeout(() => scrollToCommercialSection(initialSection), 180);
     return () => window.clearTimeout(t);
-  }, [initialSection, sectionNonce]);
+  }, [initialSection, sectionNonce, enableProspectionTab]);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const loadData = async (force = false) => {
@@ -156,17 +225,20 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
     void loadData(false);
   }, []);
 
-  // Années détectées dans les dates d'entrée/sortie
+  // Années détectées dynamiquement (Chantiers + Devis/Relances + année civile courante -> auto 2027, 2028...)
   const availableYears = useMemo(() => {
-    const yrs = new Set<string>();
+    const yrs = new Set<string>([currentYearStr]);
     items.forEach((c) => {
       if (c.dateDebut && c.dateDebut.length >= 4) yrs.add(c.dateDebut.slice(0, 4));
       if (c.dateFin && c.dateFin.length >= 4) yrs.add(c.dateFin.slice(0, 4));
     });
+    relances.forEach((r) => {
+      if (r.date && r.date.length >= 4) yrs.add(r.date.slice(0, 4));
+    });
     return Array.from(yrs)
       .filter((y) => /^\d{4}$/.test(y))
       .sort((a, b) => b.localeCompare(a));
-  }, [items]);
+  }, [items, relances, currentYearStr]);
 
   // Animatrices disponibles (inclut "Non assigné" si présent)
   const availableAnims = useMemo(() => {
@@ -199,10 +271,13 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
   // Options pour FacilitySelect
   const yearOptions: FacilitySelectOption[] = useMemo(
     () => [
+      ...availableYears.map((y) => ({
+        value: y,
+        label: y === currentYearStr ? `Année ${y} (en cours)` : `Année ${y}`,
+      })),
       { value: 'all', label: 'Toutes les années' },
-      ...availableYears.map((y) => ({ value: y, label: `Année ${y}` })),
     ],
-    [availableYears]
+    [availableYears, currentYearStr]
   );
 
   const animOptions: FacilitySelectOption[] = useMemo(
@@ -252,54 +327,85 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
     [scopedItems]
   );
 
+  // Sources uniques dédupliquées (Gains / Pertes — 100 % alignées entre KPIs et Graphiques)
+  const uniqueNewAllYears = useMemo(() => getUniqueNewChantiers(scopedItems), [scopedItems]);
+  const uniqueLostAllYears = useMemo(() => getUniqueLostChantiers(scopedItems), [scopedItems]);
+
   const nouveauxChantiers = useMemo(() => {
-    return scopedItems.filter((c) => {
-      const isNewGroup = c.groupId === 'group_mkx4kd8x' || c.groupId === 'group_mkztb435';
-      return selectedYear === 'all' ? isNewGroup : c.dateDebut.startsWith(selectedYear);
-    });
-  }, [scopedItems, selectedYear]);
+    if (selectedYear === 'all') return uniqueNewAllYears;
+    return uniqueNewAllYears.filter((c) => c.dateDebut.startsWith(selectedYear));
+  }, [uniqueNewAllYears, selectedYear]);
 
   const perdusChantiers = useMemo(() => {
-    return scopedItems.filter((c) => {
-      const isLostGroup = c.groupId === 'group_mkx4z7nh' || c.groupId === 'group_mkzbvaee';
-      if (!isLostGroup) return false;
-      if (selectedYear === 'all') return true;
-      return c.dateFin.startsWith(selectedYear);
-    });
-  }, [scopedItems, selectedYear]);
+    if (selectedYear === 'all') return uniqueLostAllYears;
+    return uniqueLostAllYears.filter((c) => c.dateFin.startsWith(selectedYear));
+  }, [uniqueLostAllYears, selectedYear]);
 
   const sensiblesChantiers = useMemo(
     () => activeChantiers.filter((c) => c.sensible),
     [activeChantiers]
   );
 
+  // Chantiers actifs ayant encore l'emoji « 🆕 » dans leur nom Monday après 3 mois
+  const expiredNewBadgeItems = useMemo(
+    () => items.filter(isExpiredNewBadgeChantier),
+    [items]
+  );
+
+  const handleCleanSingleNewBadge = async (c: ChantierCommercial) => {
+    setCleaningBadgeIds((prev) => ({ ...prev, [c.id]: true }));
+    setCleanupNotice(null);
+    try {
+      const newName = await removeNewBadgeFromChantier(monday, c.id, c.name);
+      setItems((prev) => prev.map((it) => (it.id === c.id ? { ...it, name: newName } : it)));
+      setCleanupNotice(`Badge 🆕 retiré sur Monday pour « ${newName} ».`);
+    } catch (err: any) {
+      setCleanupNotice(`Erreur : ${err?.message || 'impossible de renommer sur Monday.'}`);
+    } finally {
+      setCleaningBadgeIds((prev) => ({ ...prev, [c.id]: false }));
+    }
+  };
+
+  const handleCleanAllExpiredNewBadges = async () => {
+    if (expiredNewBadgeItems.length === 0) return;
+    setCleaningAllBadges(true);
+    setCleanupNotice(null);
+    let cleanedCount = 0;
+    try {
+      for (const c of expiredNewBadgeItems) {
+        const newName = await removeNewBadgeFromChantier(monday, c.id, c.name);
+        setItems((prev) => prev.map((it) => (it.id === c.id ? { ...it, name: newName } : it)));
+        cleanedCount += 1;
+      }
+      setCleanupNotice(`${cleanedCount} chantier${cleanedCount > 1 ? 's' : ''} mis à jour sur Monday (badge 🆕 retiré).`);
+    } catch (err: any) {
+      setCleanupNotice(`Erreur après ${cleanedCount} fiche(s) : ${err?.message || 'renommage interrompu.'}`);
+    } finally {
+      setCleaningAllBadges(false);
+    }
+  };
+
   // KPIs agrégés
   const kpis = useMemo(() => {
-    const totalHoursActive = activeChantiers.reduce((acc, c) => acc + c.heuresMois, 0);
-    const totalHoursNew = nouveauxChantiers.reduce((acc, c) => acc + c.heuresMois, 0);
     const hygieneCount = activeChantiers.filter((c) => c.hasHygiene).length;
     const hygienePct = activeChantiers.length > 0 ? Math.round((hygieneCount / activeChantiers.length) * 100) : 0;
-    const denom = activeChantiers.length + perdusChantiers.length;
-    const retentionPct = denom > 0 ? Math.round((activeChantiers.length / denom) * 100) : 100;
+    const soldeNet = nouveauxChantiers.length - perdusChantiers.length;
 
     return {
       actifs: activeChantiers.length,
       sensibles: sensiblesChantiers.length,
-      totalHoursActive,
-      totalHoursYear: totalHoursActive * 12,
       nouveaux: nouveauxChantiers.length,
-      totalHoursNew,
       perdus: perdusChantiers.length,
+      soldeNet,
       hygieneCount,
       hygienePct,
-      retentionPct,
     };
   }, [activeChantiers, nouveauxChantiers, perdusChantiers, sensiblesChantiers]);
 
-  // Provenance issue du tableau Relance (Devis — 98 % renseigné !) filtrée par année si sélectionnée
+  // Provenance issue du tableau Relance (Devis) strictement filtrée par année si sélectionnée
   const scopedRelances = useMemo(() => {
     return relances.filter((r) => {
-      if (selectedYear !== 'all' && r.date && !r.date.startsWith(selectedYear)) return false;
+      if (selectedYear !== 'all' && !(r.date && r.date.startsWith(selectedYear))) return false;
       if (provenanceSource === 'signes') return r.isSigned;
       if (provenanceSource === 'contrats') return r.type.toUpperCase() === 'CONTRAT';
       return true;
@@ -326,14 +432,14 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
       map.set(key, cur);
     });
 
-    const rows = Array.from(map.values()).sort((a, b) => b.count - a.count).slice(0, 7);
+    const rows = Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
     return { rows, missingCount, missingRows, knownTotal: scopedRelances.length - missingCount };
   }, [scopedRelances]);
 
-  // Top Secteurs d'Activité sur le tableau Relance (filtré par année si sélectionnée + option Signés)
+  // Top Secteurs d'Activité sur le tableau Relance (filtré strictement par année + option Signés)
   const scopedRelancesActivite = useMemo(() => {
     return relances.filter((r) => {
-      if (selectedYear !== 'all' && r.date && !r.date.startsWith(selectedYear)) return false;
+      if (selectedYear !== 'all' && !(r.date && r.date.startsWith(selectedYear))) return false;
       if (activiteSource === 'relance_signes') return r.isSigned;
       return true;
     });
@@ -342,11 +448,13 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
   const relanceActiviteBreakdown = useMemo(() => {
     const map = new Map<string, { label: string; count: number; signed: number; ca: number; rows: RelanceDevisItem[] }>();
     let missingCount = 0;
+    const missingRows: RelanceDevisItem[] = [];
 
     scopedRelancesActivite.forEach((r) => {
       const key = r.activite.trim();
       if (!key) {
         missingCount += 1;
+        missingRows.push(r);
         return;
       }
       const cur = map.get(key) || { label: key, count: 0, signed: 0, ca: 0, rows: [] };
@@ -357,16 +465,24 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
       map.set(key, cur);
     });
 
-    const rows = Array.from(map.values()).sort((a, b) => b.count - a.count).slice(0, 7);
-    return { rows, missingCount, knownTotal: scopedRelancesActivite.length - missingCount };
+    const rows = Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+    return { rows, missingCount, missingRows, knownTotal: scopedRelancesActivite.length - missingCount };
   }, [scopedRelancesActivite]);
 
-  // Répartitions analytiques (avec Non renseigné séparé pour ne pas écraser l'échelle)
-  const provenanceData = useMemo(() => buildBreakdown(activeChantiers, (c) => c.provenance, 7), [activeChantiers]);
-  const activiteData = useMemo(() => buildBreakdown(activeChantiers, (c) => c.activite, 7), [activeChantiers]);
-  const raisonArretData = useMemo(() => buildBreakdown(perdusChantiers, (c) => c.raisonArret, 7), [perdusChantiers]);
+  // Répartitions analytiques complètes (aucune troncature : 100 % des fiches visibles)
+  const activiteData = useMemo(() => buildBreakdown(activeChantiers, (c) => c.activite), [activeChantiers]);
+  const raisonArretData = useMemo(() => buildBreakdown(perdusChantiers, (c) => c.raisonArret), [perdusChantiers]);
 
-  // Liste affichée dans l'explorateur
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir(key === 'date' || key === 'ca' ? 'desc' : 'asc');
+    }
+  };
+
+  // Liste affichée dans l'explorateur (filtrée + triée)
   const currentTabList = useMemo(() => {
     const base =
       activeTab === 'actifs'
@@ -378,28 +494,65 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
         : sensiblesChantiers;
 
     const q = searchQuery.toLowerCase().trim();
-    if (!q) return base;
-    return base.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.ville.toLowerCase().includes(q) ||
-        c.activite.toLowerCase().includes(q) ||
-        c.provenance.toLowerCase().includes(q) ||
-        c.codeChantier.toLowerCase().includes(q) ||
-        c.animateur.toLowerCase().includes(q) ||
-        c.raisonArret.toLowerCase().includes(q)
-    );
-  }, [activeTab, activeChantiers, nouveauxChantiers, perdusChantiers, sensiblesChantiers, searchQuery]);
+    const filtered = q
+      ? base.filter(
+          (c) =>
+            c.name.toLowerCase().includes(q) ||
+            c.ville.toLowerCase().includes(q) ||
+            c.activite.toLowerCase().includes(q) ||
+            c.provenance.toLowerCase().includes(q) ||
+            c.codeChantier.toLowerCase().includes(q) ||
+            c.animateur.toLowerCase().includes(q) ||
+            c.raisonArret.toLowerCase().includes(q)
+        )
+      : [...base];
 
-  const hasActiveFilters = selectedYear !== 'all' || selectedAnim !== 'all' || selectedCa !== 'all';
+    const mult = sortDir === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+      switch (sortKey) {
+        case 'name':
+          return cleanChantierName(a.name).localeCompare(cleanChantierName(b.name), 'fr') * mult;
+        case 'ville':
+          return (a.ville || 'zzz').localeCompare(b.ville || 'zzz', 'fr') * mult;
+        case 'activite':
+          return (a.activite || 'zzz').localeCompare(b.activite || 'zzz', 'fr') * mult;
+        case 'ca':
+          return (getCaSortOrder(a.caAnnuel) - getCaSortOrder(b.caAnnuel)) * mult;
+        case 'date': {
+          const da = activeTab === 'perdus' ? a.dateFin : a.dateDebut;
+          const db = activeTab === 'perdus' ? b.dateFin : b.dateDebut;
+          return (da || '').localeCompare(db || '') * mult;
+        }
+        case 'provenance':
+          return (a.provenance || 'zzz').localeCompare(b.provenance || 'zzz', 'fr') * mult;
+        case 'animateur':
+          return (a.animateur || 'zzz').localeCompare(b.animateur || 'zzz', 'fr') * mult;
+        default:
+          return 0;
+      }
+    });
+
+    return filtered;
+  }, [activeTab, activeChantiers, nouveauxChantiers, perdusChantiers, sensiblesChantiers, searchQuery, sortKey, sortDir]);
+
+  const hasActiveFilters = selectedYear !== currentYearStr || selectedAnim !== 'all' || selectedCa !== 'all';
+  const periodLabel = selectedYear === 'all' ? 'Toutes années' : selectedYear;
 
   const renderAnalyticalCard = (
     title: string,
     subtitle: string,
-    data: { rows: Array<{ label: string; count: number; hours: number }>; missingCount: number; knownTotal: number },
+    data: {
+      rows: Array<{ label: string; count: number }>;
+      missingCount: number;
+      missingItems: ChantierCommercial[];
+      knownTotal: number;
+      total: number;
+    },
     accentColor: string,
     emptyText: string,
-    onRowClick?: (label: string) => void
+    onRowClick?: (label: string) => void,
+    onMissingClick?: () => void,
+    badgeLabel?: string
   ) => {
     const maxVal = Math.max(1, ...data.rows.map((d) => d.count));
     const denom = Math.max(1, data.knownTotal);
@@ -420,9 +573,25 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
       >
         <div>
           <div style={{ marginBottom: '12px' }}>
-            <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
-              {title}
-            </h3>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                {title}
+              </h3>
+              {badgeLabel && (
+                <span
+                  style={{
+                    fontSize: '10px',
+                    fontWeight: 800,
+                    padding: '2px 7px',
+                    borderRadius: '999px',
+                    backgroundColor: '#FFF4EB',
+                    color: '#D66927',
+                  }}
+                >
+                  {badgeLabel}
+                </span>
+              )}
+            </div>
             <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>{subtitle}</p>
           </div>
 
@@ -498,23 +667,41 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
           )}
         </div>
 
-        {data.missingCount > 0 && (
-          <div
-            style={{
-              paddingTop: '8px',
-              borderTop: '1px dashed #E2EFF7',
-              fontSize: '11px',
-              color: '#94A3B8',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
-            <span>Non renseigné sur Monday</span>
-            <strong style={{ color: '#64748B' }}>{data.missingCount} fiches</strong>
-          </div>
-        )}
+        <div
+          style={{
+            paddingTop: '8px',
+            borderTop: '1px dashed #E2EFF7',
+            fontSize: '11px',
+            color: '#64748B',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+          }}
+        >
+          <span>Total : {data.knownTotal} renseigné{data.knownTotal > 1 ? 's' : ''} / {data.total}</span>
+          {data.missingCount > 0 ? (
+            <button
+              type="button"
+              onClick={onMissingClick}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                padding: 0,
+                color: '#D66927',
+                fontWeight: 800,
+                fontSize: '11px',
+                cursor: onMissingClick ? 'pointer' : 'default',
+                textDecoration: onMissingClick ? 'underline' : 'none',
+              }}
+            >
+              {data.missingCount} non renseigné{data.missingCount > 1 ? 's' : ''}
+            </button>
+          ) : (
+            <strong style={{ color: '#0E7042' }}>100 % renseigné</strong>
+          )}
+        </div>
       </div>
     );
   };
@@ -565,7 +752,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <h1 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '21px', fontWeight: 900, color: '#FFFFFF' }}>
-                Hub Commercial &amp; Portefeuille Chantiers
+                Hub Commercial &amp; Chantiers en Cours
               </h1>
               <span
                 style={{
@@ -582,7 +769,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               </span>
             </div>
             <p style={{ margin: '4px 0 0 0', fontSize: '12.5px', color: 'rgba(255,255,255,0.86)' }}>
-              Pilotage du portefeuille actif, dynamique gains/pertes, volume horaire, tranches de CA et provenances.
+              Pilotage des chantiers en cours, dynamique gains/pertes, tranches de CA et provenances.
             </p>
           </div>
         </div>
@@ -637,45 +824,46 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
         </div>
       </div>
 
-      {/* Raccourcis rapides en haut d'écran (style Hub Animatrices) */}
-      <nav
-        aria-label="Raccourcis Hub Commercial"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          flexWrap: 'wrap',
-          backgroundColor: '#FFFFFF',
-          border: '1px solid #D7EAF5',
-          borderRadius: '14px',
-          padding: '8px 14px',
-          marginBottom: '16px',
+      {/* Barre d'onglets unifiée Groupe Facility (style Hub QHSE & Hub R. Secteur) */}
+      <HubTabBar
+        ariaLabel="Navigation Hub Commercial"
+        activeId={hubMode === 'prospection' ? 'prospection' : activeNavTab}
+        tabs={(
+          [
+            { id: 'kpis', label: 'Portefeuille & Indicateurs', shortLabel: 'Indicateurs' },
+            { id: 'graphiques', label: 'Graphiques' },
+            { id: 'portefeuille', label: 'Chantiers en cours', shortLabel: 'Chantiers', badge: kpis.actifs || undefined },
+            ...(enableProspectionTab
+              ? [
+                  {
+                    id: 'prospection',
+                    label: 'Prospection & Campagnes',
+                    shortLabel: 'Prospection',
+                  },
+                ]
+              : []),
+          ] as HubTabItem[]
+        )}
+        onSelect={(id) => {
+          setActiveNavTab(id);
+          if (id === 'prospection' && enableProspectionTab) {
+            setHubMode('prospection');
+            return;
+          }
+          const wasProspection = hubMode === 'prospection';
+          setHubMode('portefeuille');
+          if (wasProspection) {
+            window.setTimeout(() => scrollToCommercialSection(id), 80);
+          } else {
+            scrollToCommercialSection(id);
+          }
         }}
-      >
-        {[
-          { id: 'kpis', label: 'Indicateurs' },
-          { id: 'graphiques', label: 'Graphiques' },
-          { id: 'portefeuille', label: 'Portefeuille chantiers' },
-        ].map((nav) => (
-          <button
-            key={nav.id}
-            type="button"
-            onClick={() => scrollToCommercialSection(nav.id)}
-            style={{
-              padding: '6px 12px',
-              borderRadius: '999px',
-              border: '1px solid #D7EAF5',
-              backgroundColor: '#F4F9FC',
-              color: '#1B4565',
-              fontSize: '12px',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            {nav.label}
-          </button>
-        ))}
-      </nav>
+      />
+
+      {enableProspectionTab && hubMode === 'prospection' ? (
+        <ProspectionCampaignsView monday={monday} currentUserName={currentUserName} />
+      ) : (
+        <>
 
       {/* Barre de filtres custom FacilitySelect (zéro <select> natif) */}
       <div
@@ -704,7 +892,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
             options={yearOptions}
             onChange={setSelectedYear}
             icon={<Calendar size={13} color="#39A9DC" />}
-            minWidth="175px"
+            minWidth="185px"
           />
 
           <FacilitySelect
@@ -728,7 +916,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
             <button
               type="button"
               onClick={() => {
-                setSelectedYear('all');
+                setSelectedYear(currentYearStr);
                 setSelectedAnim('all');
                 setSelectedCa('all');
               }}
@@ -743,7 +931,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                 cursor: 'pointer',
               }}
             >
-              Réinitialiser
+              Réinitialiser ({currentYearStr})
             </button>
           )}
         </div>
@@ -791,7 +979,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
         </div>
       ) : (
         <>
-          {/* 5 KPIs Commerciaux */}
+          {/* 4 KPIs Commerciaux */}
           <div
             style={{
               display: 'grid',
@@ -815,9 +1003,14 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                 cursor: 'pointer',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7' }}>PORTEFEUILLE ACTIF</span>
-                <Building2 size={16} color="#39A9DC" />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '6px' }}>
+                <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7' }}>CHANTIERS EN COURS</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <span style={{ fontSize: '9.5px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#EBF6FC', color: '#3989B7' }}>
+                    Parc actuel
+                  </span>
+                  <Building2 size={16} color="#39A9DC" />
+                </span>
               </div>
               <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#1B4565', lineHeight: 1.1 }}>
                 {kpis.actifs}
@@ -825,34 +1018,6 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
                 <span>dont <strong style={{ color: '#D66927' }}>{kpis.sensibles} sensibles</strong></span>
                 <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#3989B7' }}>Détail →</span>
-              </div>
-            </div>
-
-            <div
-              className="kpi-interactive-card"
-              onClick={() => {
-                setKpiModalSearch('');
-                setKpiModal('heures');
-              }}
-              style={{
-                backgroundColor: '#FFFFFF',
-                borderRadius: '16px',
-                border: '1.5px solid #D7EAF5',
-                borderLeft: '4px solid #1B4565',
-                padding: '16px 18px',
-                cursor: 'pointer',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7' }}>VOLUME HORAIRE / MOIS</span>
-                <Clock size={16} color="#1B4565" />
-              </div>
-              <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#1B4565', lineHeight: 1.1 }}>
-                {formatNumber(kpis.totalHoursActive)} h
-              </div>
-              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                <span>soit <strong>{formatNumber(kpis.totalHoursYear)} h/an</strong></span>
-                <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#1B4565' }}>Détail →</span>
               </div>
             </div>
 
@@ -871,15 +1036,22 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                 cursor: 'pointer',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '6px' }}>
                 <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#0E7042' }}>NOUVEAUX CHANTIERS</span>
-                <TrendingUp size={16} color="#00C875" />
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <span style={{ fontSize: '9.5px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#E6F9F1', color: '#0E7042' }}>
+                    {periodLabel}
+                  </span>
+                  <TrendingUp size={16} color="#00C875" />
+                </span>
               </div>
               <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#0E7042', lineHeight: 1.1 }}>
                 +{kpis.nouveaux}
               </div>
               <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                <span>{kpis.totalHoursNew > 0 ? `+${formatNumber(kpis.totalHoursNew)} h/mois` : 'Gains enregistrés'}</span>
+                <span>
+                  {selectedYear === 'all' ? 'Toutes années (uniques)' : <>Démarrés en <strong>{selectedYear}</strong></>}
+                </span>
                 <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#0E7042' }}>Détail →</span>
               </div>
             </div>
@@ -899,15 +1071,25 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                 cursor: 'pointer',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '6px' }}>
                 <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#D66927' }}>CHANTIERS PERDUS</span>
-                <TrendingDown size={16} color="#D66927" />
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <span style={{ fontSize: '9.5px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#FFF4EB', color: '#D66927' }}>
+                    {periodLabel}
+                  </span>
+                  <TrendingDown size={16} color="#D66927" />
+                </span>
               </div>
               <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#D66927', lineHeight: 1.1 }}>
                 {kpis.perdus}
               </div>
               <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                <span>Rétention : <strong style={{ color: '#1B4565' }}>{kpis.retentionPct}%</strong></span>
+                <span>
+                  Solde net :{' '}
+                  <strong style={{ color: kpis.soldeNet >= 0 ? '#0E7042' : '#D66927' }}>
+                    {kpis.soldeNet >= 0 ? `+${kpis.soldeNet}` : kpis.soldeNet}
+                  </strong>
+                </span>
                 <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#D66927' }}>Détail →</span>
               </div>
             </div>
@@ -927,9 +1109,14 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                 cursor: 'pointer',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '6px' }}>
                 <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#B87414' }}>CONTRATS HYGIÈNE</span>
-                <PackageCheck size={16} color="#F7AC37" />
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <span style={{ fontSize: '9.5px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#FEF6E7', color: '#B87414' }}>
+                    Parc actuel
+                  </span>
+                  <PackageCheck size={16} color="#F7AC37" />
+                </span>
               </div>
               <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '28px', fontWeight: 900, color: '#1B4565', lineHeight: 1.1 }}>
                 {kpis.hygieneCount}
@@ -984,12 +1171,12 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               onSelectAnim={setSelectedAnim}
               onInspectSector={(animName, sectorItems) => {
                 setDrillSearch('');
-                const filled = sectorItems.filter((c) => c.heuresMois > 0).length;
-                const totalH = sectorItems.reduce((a, c) => a + c.heuresMois, 0);
+                const sens = sectorItems.filter((c) => c.sensible).length;
+                const hyg = sectorItems.filter((c) => c.hasHygiene).length;
                 setCustomChantiersModal({
-                  title: `Secteur ${animName} (${sectorItems.length} chantiers actifs)`,
-                  subtitle: `${formatNumber(totalH)} h/mois cumulées — colonne « H par mois » renseignée sur ${filled} / ${sectorItems.length} fiches.`,
-                  rows: [...sectorItems].sort((a, b) => b.heuresMois - a.heuresMois || a.name.localeCompare(b.name)),
+                  title: `Secteur ${animName} (${sectorItems.length} chantiers en cours)`,
+                  subtitle: `${sens} sensible${sens > 1 ? 's' : ''} • ${hyg} contrat${hyg > 1 ? 's' : ''} hygiène — Tableau complet chantier.`,
+                  rows: [...sectorItems].sort((a, b) => cleanChantierName(a.name).localeCompare(cleanChantierName(b.name), 'fr')),
                 });
               }}
             />
@@ -1009,13 +1196,27 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
             >
               <div>
                 <div style={{ marginBottom: '10px' }}>
-                  <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
-                    Top Secteurs d’Activité
-                  </h3>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                    <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                      Secteurs d’Activité
+                    </h3>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        padding: '2px 7px',
+                        borderRadius: '999px',
+                        backgroundColor: activiteSource === 'chantiers' ? '#EBF6FC' : '#E6F9F1',
+                        color: activiteSource === 'chantiers' ? '#3989B7' : '#0E7042',
+                      }}
+                    >
+                      {activiteSource === 'chantiers' ? 'Parc actuel' : periodLabel}
+                    </span>
+                  </div>
                   <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
                     {activiteSource === 'chantiers'
-                      ? 'Portefeuille chantiers en cours (cliquez pour le détail)'
-                      : 'Tableau Relance / Devis (cliquez sur un secteur)'}
+                      ? `Tous les secteurs — ${activeChantiers.length} chantiers en cours`
+                      : `Tableau Relance / Devis (${periodLabel})`}
                   </p>
                 </div>
 
@@ -1155,27 +1356,78 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                   paddingTop: '8px',
                   borderTop: '1px dashed #E2EFF7',
                   fontSize: '11px',
-                  color: '#94A3B8',
+                  color: '#64748B',
                   fontWeight: 600,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  gap: '8px',
                 }}
               >
                 <span>
                   {activiteSource === 'chantiers'
-                    ? 'Non renseigné (Chantiers)'
-                    : `Renseigné (Relance) : ${relanceActiviteBreakdown.knownTotal} / ${scopedRelancesActivite.length}`}
+                    ? `Total : ${activiteData.knownTotal} renseignés / ${activiteData.total}`
+                    : `Renseigné : ${relanceActiviteBreakdown.knownTotal} / ${scopedRelancesActivite.length}`}
                 </span>
-                <strong style={{ color: '#64748B' }}>
-                  {activiteSource === 'chantiers'
-                    ? `${activiteData.missingCount} fiches`
-                    : `${relanceActiviteBreakdown.missingCount} vide${relanceActiviteBreakdown.missingCount > 1 ? 's' : ''}`}
-                </strong>
+                {activiteSource === 'chantiers' ? (
+                  activiteData.missingCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrillSearch('');
+                        setCustomChantiersModal({
+                          title: `Secteur d’activité non renseigné (${activiteData.missingCount})`,
+                          subtitle: 'Chantiers en cours dont la colonne « Activité » est vide sur Tableau complet chantier.',
+                          rows: activiteData.missingItems,
+                        });
+                      }}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        padding: 0,
+                        color: '#D66927',
+                        fontWeight: 800,
+                        fontSize: '11px',
+                        cursor: 'pointer',
+                        textDecoration: 'underline',
+                      }}
+                    >
+                      {activiteData.missingCount} non renseigné{activiteData.missingCount > 1 ? 's' : ''}
+                    </button>
+                  ) : (
+                    <strong style={{ color: '#0E7042' }}>100 % renseigné</strong>
+                  )
+                ) : relanceActiviteBreakdown.missingCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrillSearch('');
+                      setRelanceDetailModal({
+                        title: `Devis sans secteur d’activité (${relanceActiviteBreakdown.missingCount})`,
+                        subtitle: `Tableau Relance (5093424499) — période ${periodLabel}.`,
+                        rows: relanceActiviteBreakdown.missingRows,
+                      });
+                    }}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      padding: 0,
+                      color: '#D66927',
+                      fontWeight: 800,
+                      fontSize: '11px',
+                      cursor: 'pointer',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    {relanceActiviteBreakdown.missingCount} vide{relanceActiviteBreakdown.missingCount > 1 ? 's' : ''}
+                  </button>
+                ) : (
+                  <strong style={{ color: '#0E7042' }}>100 % renseigné</strong>
+                )}
               </div>
             </div>
 
-            {/* CARTE PROVENANCE COMMERCIALE UNIFIÉE : RELANCE (DEVIS, 98 % REMPLI) + CHANTIERS */}
+            {/* CARTE PROVENANCE COMMERCIALE : RELANCE (DEVIS / SIGNÉS / CONTRATS) */}
             <div
               style={{
                 backgroundColor: '#FFFFFF',
@@ -1192,13 +1444,25 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
               <div>
                 <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
                   <div>
-                    <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
-                      Provenance Commerciale
-                    </h3>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                      <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                        Provenance Commerciale
+                      </h3>
+                      <span
+                        style={{
+                          fontSize: '10px',
+                          fontWeight: 800,
+                          padding: '2px 7px',
+                          borderRadius: '999px',
+                          backgroundColor: '#E6F9F1',
+                          color: '#0E7042',
+                        }}
+                      >
+                        {periodLabel}
+                      </span>
+                    </div>
                     <p style={{ margin: '2px 0 0 0', fontSize: '11.5px', color: '#64748B' }}>
-                      {provenanceSource === 'chantiers'
-                        ? 'Tableau complet chantier (cliquez pour le détail)'
-                        : 'Tableau Relance / Devis (98 % renseigné — cliquez sur un canal)'}
+                      Tableau Relance / Devis — cliquez sur un canal
                     </p>
                   </div>
                 </div>
@@ -1207,7 +1471,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                 <div
                   style={{
                     display: 'inline-flex',
-                    flexWrap: 'wrap',
+                    flexWrap: 'nowrap',
                     backgroundColor: '#F4F9FC',
                     border: '1px solid #D7EAF5',
                     borderRadius: '9px',
@@ -1221,7 +1485,6 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                       { id: 'devis', label: 'Devis' },
                       { id: 'signes', label: 'Signés' },
                       { id: 'contrats', label: 'Contrats' },
-                      { id: 'chantiers', label: 'Chantiers' },
                     ] as const
                   ).map((tab) => (
                     <button
@@ -1244,46 +1507,7 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                   ))}
                 </div>
 
-                {provenanceSource === 'chantiers' ? (
-                  provenanceData.rows.length === 0 ? (
-                    <div style={{ padding: '18px 0', textAlign: 'center', color: '#94A3B8', fontSize: '12px' }}>
-                      Aucune provenance renseignée sur les chantiers.
-                    </div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
-                      {provenanceData.rows.map((row) => {
-                        const maxV = Math.max(1, ...provenanceData.rows.map((d) => d.count));
-                        const pctOfMax = Math.max(8, Math.round((row.count / maxV) * 100));
-                        const share = Math.round((row.count / Math.max(1, provenanceData.knownTotal)) * 100);
-                        return (
-                          <div
-                            key={row.label}
-                            onClick={() => {
-                              setDrillSearch('');
-                              const matched = activeChantiers.filter((c) => c.provenance.trim() === row.label);
-                              setCustomChantiersModal({
-                                title: `Provenance Chantiers : ${row.label} (${matched.length})`,
-                                subtitle: 'Chantiers actifs issus du « Tableau complet chantier ».',
-                                rows: matched,
-                              });
-                            }}
-                            style={{ cursor: 'pointer' }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '4px', fontSize: '12px' }}>
-                              <span style={{ fontWeight: 700, color: '#1B4565' }}>{row.label}</span>
-                              <span style={{ fontWeight: 800, color: '#39A9DC', fontSize: '11.5px' }}>
-                                {row.count} <span style={{ color: '#94A3B8', fontWeight: 600 }}>({share}%)</span>
-                              </span>
-                            </div>
-                            <div style={{ height: '7px', borderRadius: '999px', backgroundColor: '#EBF6FC', overflow: 'hidden' }}>
-                              <div style={{ width: `${pctOfMax}%`, height: '100%', borderRadius: '999px', backgroundColor: '#39A9DC' }} />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )
-                ) : relanceProvenanceBreakdown.rows.length === 0 ? (
+                {relanceProvenanceBreakdown.rows.length === 0 ? (
                   <div style={{ padding: '18px 0', textAlign: 'center', color: '#94A3B8', fontSize: '12px' }}>
                     Aucun devis trouvé pour ce filtre.
                   </div>
@@ -1337,29 +1561,50 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                   paddingTop: '8px',
                   borderTop: '1px dashed #E2EFF7',
                   fontSize: '11px',
-                  color: '#94A3B8',
+                  color: '#64748B',
                   fontWeight: 600,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  gap: '8px',
                 }}
               >
                 <span>
-                  {provenanceSource === 'chantiers'
-                    ? 'Non renseigné (Chantiers)'
-                    : `Renseigné (Relance) : ${relanceProvenanceBreakdown.knownTotal} / ${scopedRelances.length}`}
+                  {`Renseigné (Relance) : ${relanceProvenanceBreakdown.knownTotal} / ${scopedRelances.length}`}
                 </span>
-                <strong style={{ color: '#64748B' }}>
-                  {provenanceSource === 'chantiers'
-                    ? `${provenanceData.missingCount} fiches`
-                    : `${relanceProvenanceBreakdown.missingCount} vide${relanceProvenanceBreakdown.missingCount > 1 ? 's' : ''}`}
-                </strong>
+                {relanceProvenanceBreakdown.missingCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrillSearch('');
+                      setRelanceDetailModal({
+                        title: `Devis sans provenance (${relanceProvenanceBreakdown.missingCount})`,
+                        subtitle: `Tableau Relance (5093424499) — période ${periodLabel}.`,
+                        rows: relanceProvenanceBreakdown.missingRows,
+                      });
+                    }}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      padding: 0,
+                      color: '#D66927',
+                      fontWeight: 800,
+                      fontSize: '11px',
+                      cursor: 'pointer',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    {`${relanceProvenanceBreakdown.missingCount} vide${relanceProvenanceBreakdown.missingCount > 1 ? 's' : ''}`}
+                  </button>
+                ) : (
+                  <strong style={{ color: '#0E7042' }}>100 % renseigné</strong>
+                )}
               </div>
             </div>
 
             {renderAnalyticalCard(
-              'Motifs d’Arrêt (Chantiers Perdus)',
-              `Causes de résiliation${selectedYear !== 'all' ? ` en ${selectedYear}` : ''} (cliquez pour le détail)`,
+              'Motifs d’Arrêt',
+              `Causes de résiliation — ${periodLabel} (cliquez pour le détail)`,
               raisonArretData,
               '#D66927',
               'Aucun motif d’arrêt enregistré sur cette période.',
@@ -1368,12 +1613,81 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                 const matched = perdusChantiers.filter((c) => c.raisonArret.trim() === label);
                 setCustomChantiersModal({
                   title: `Motif d’arrêt : ${label} (${matched.length})`,
-                  subtitle: 'Chantiers perdus enregistrés sous ce motif sur « Tableau complet chantier ».',
+                  subtitle: `Chantiers perdus (${periodLabel}) enregistrés sous ce motif sur « Tableau complet chantier ».`,
                   rows: matched,
                 });
-              }
+              },
+              () => {
+                setDrillSearch('');
+                setCustomChantiersModal({
+                  title: `Motif d’arrêt non renseigné (${raisonArretData.missingCount})`,
+                  subtitle: `Chantiers perdus (${periodLabel}) dont la colonne « Raison arrêt » est vide sur Monday.`,
+                  rows: raisonArretData.missingItems,
+                });
+              },
+              periodLabel
             )}
           </div>
+
+          {/* Alerte nettoyage automatique des badges « 🆕 » dépassant 3 mois sur Monday */}
+          {(expiredNewBadgeItems.length > 0 || cleanupNotice) && (
+            <div
+              style={{
+                marginBottom: '14px',
+                padding: '12px 16px',
+                borderRadius: '14px',
+                border: expiredNewBadgeItems.length > 0 ? '1.5px solid #FDBA74' : '1.5px solid #86EFAC',
+                backgroundColor: expiredNewBadgeItems.length > 0 ? '#FFF7ED' : '#F0FDF4',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 260px' }}>
+                {expiredNewBadgeItems.length > 0 ? (
+                  <Sparkles size={18} color="#D66927" style={{ flexShrink: 0 }} />
+                ) : (
+                  <CheckCircle2 size={18} color="#0E7042" style={{ flexShrink: 0 }} />
+                )}
+                <div style={{ fontSize: '12px', color: '#1B4565', lineHeight: 1.4 }}>
+                  {expiredNewBadgeItems.length > 0 ? (
+                    <>
+                      <strong>
+                        {expiredNewBadgeItems.length} chantier{expiredNewBadgeItems.length > 1 ? 's' : ''} actif{expiredNewBadgeItems.length > 1 ? 's' : ''}
+                      </strong>{' '}
+                      porte{expiredNewBadgeItems.length > 1 ? 'nt' : ''} encore l’emoji <strong>🆕</strong> dans son nom Monday alors qu’il a dépassé <strong>3 mois</strong>.
+                    </>
+                  ) : (
+                    <strong style={{ color: '#0E7042' }}>{cleanupNotice}</strong>
+                  )}
+                </div>
+              </div>
+              {expiredNewBadgeItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCleanupNotice(null);
+                    setNewBadgeCleanupModal(true);
+                  }}
+                  style={{
+                    padding: '7px 13px',
+                    borderRadius: '10px',
+                    border: 'none',
+                    backgroundColor: '#D66927',
+                    color: '#FFFFFF',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Vérifier &amp; retirer 🆕 sur Monday ({expiredNewBadgeItems.length})
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Explorateur de Portefeuille */}
           <div id="commercial-sec-portefeuille" style={{ scrollMarginTop: '20px' }} />
@@ -1400,9 +1714,9 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                 {[
-                  { id: 'actifs' as const, label: `Actifs (${activeChantiers.length})`, color: '#39A9DC' },
-                  { id: 'nouveaux' as const, label: `Nouveaux (${nouveauxChantiers.length})`, color: '#00C875' },
-                  { id: 'perdus' as const, label: `Perdus (${perdusChantiers.length})`, color: '#D66927' },
+                  { id: 'actifs' as const, label: `En cours (${activeChantiers.length})`, color: '#39A9DC' },
+                  { id: 'nouveaux' as const, label: `Nouveaux ${periodLabel} (${nouveauxChantiers.length})`, color: '#00C875' },
+                  { id: 'perdus' as const, label: `Perdus ${periodLabel} (${perdusChantiers.length})`, color: '#D66927' },
                   { id: 'sensibles' as const, label: `Sensibles (${sensiblesChantiers.length})`, color: '#F7AC37' },
                 ].map((t) => {
                   const active = activeTab === t.id;
@@ -1410,7 +1724,16 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                     <button
                       key={t.id}
                       type="button"
-                      onClick={() => setActiveTab(t.id)}
+                      onClick={() => {
+                        setActiveTab(t.id);
+                        if (t.id === 'nouveaux' || t.id === 'perdus') {
+                          setSortKey('date');
+                          setSortDir('desc');
+                        } else {
+                          setSortKey('name');
+                          setSortDir('asc');
+                        }
+                      }}
                       style={{
                         padding: '6px 12px',
                         borderRadius: '9px',
@@ -1462,138 +1785,199 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                   <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
                     <thead>
                       <tr style={{ backgroundColor: '#F8FBFD', borderBottom: '1.5px solid #D7EAF5', textAlign: 'left' }}>
-                        <th style={{ padding: '10px 14px', color: '#1B4565', fontWeight: 800 }}>Chantier</th>
-                        <th style={{ padding: '10px 10px', color: '#3989B7', fontWeight: 800 }}>Ville</th>
-                        <th style={{ padding: '10px 10px', color: '#3989B7', fontWeight: 800 }}>Activité</th>
-                        <th style={{ padding: '10px 10px', color: '#3989B7', fontWeight: 800 }}>CA Annuel</th>
-                        <th style={{ padding: '10px 10px', color: '#3989B7', fontWeight: 800, textAlign: 'right' }}>H / mois</th>
-                        <th style={{ padding: '10px 10px', color: '#3989B7', fontWeight: 800 }}>Provenance</th>
-                        <th style={{ padding: '10px 10px', color: '#3989B7', fontWeight: 800 }}>Animatrice</th>
+                        {(
+                          [
+                            { key: 'name' as SortKey, label: 'Chantier', pad: '10px 14px', color: '#1B4565' },
+                            { key: 'ville' as SortKey, label: 'Ville', pad: '10px 10px', color: '#3989B7' },
+                            { key: 'activite' as SortKey, label: 'Activité', pad: '10px 10px', color: '#3989B7' },
+                            { key: 'ca' as SortKey, label: 'CA Annuel', pad: '10px 10px', color: '#3989B7' },
+                            { key: 'date' as SortKey, label: activeTab === 'perdus' ? 'Date fin' : 'Date début', pad: '10px 10px', color: '#3989B7' },
+                            { key: 'provenance' as SortKey, label: 'Provenance', pad: '10px 10px', color: '#3989B7' },
+                            { key: 'animateur' as SortKey, label: 'Animatrice', pad: '10px 10px', color: '#3989B7' },
+                          ]
+                        ).map((col) => {
+                          const isSorted = sortKey === col.key;
+                          return (
+                            <th
+                              key={col.key}
+                              onClick={() => toggleSort(col.key)}
+                              style={{ padding: col.pad, color: isSorted ? '#1B4565' : col.color, fontWeight: 800, cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+                            >
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                {col.label}
+                                {isSorted ? (
+                                  sortDir === 'asc' ? <ArrowUp size={12} color="#39A9DC" /> : <ArrowDown size={12} color="#39A9DC" />
+                                ) : (
+                                  <ArrowUpDown size={11} color="#B7D8EA" />
+                                )}
+                              </span>
+                            </th>
+                          );
+                        })}
                         {activeTab === 'perdus' && (
                           <th style={{ padding: '10px 10px', color: '#D66927', fontWeight: 800 }}>Raison d’arrêt</th>
                         )}
                       </tr>
                     </thead>
                     <tbody>
-                      {currentTabList.slice(0, 120).map((c) => (
-                        <tr key={c.id} style={{ borderBottom: '1px solid #EBF6FC' }}>
-                          <td style={{ padding: '10px 14px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                              <span style={{ fontWeight: 800, color: '#1B4565' }}>{c.name}</span>
-                              {c.sensible && (
-                                <span
-                                  style={{
-                                    fontSize: '9.5px',
-                                    fontWeight: 800,
-                                    padding: '1px 6px',
-                                    borderRadius: '999px',
-                                    backgroundColor: '#FFF4EB',
-                                    color: '#D66927',
-                                    border: '1px solid #FDBA74',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '3px',
-                                  }}
+                      {currentTabList.slice(0, 150).map((c) => {
+                        const displayName = cleanChantierName(c.name);
+                        const isNew = activeTab !== 'perdus' && isChantierNewUnder3Months(c.dateDebut);
+                        const dateValue = activeTab === 'perdus' ? c.dateFin : c.dateDebut;
+                        return (
+                          <tr key={c.id} style={{ borderBottom: '1px solid #EBF6FC' }}>
+                            <td style={{ padding: '10px 14px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => openMondayItem(c.id)}
+                                  style={{ border: 'none', background: 'transparent', padding: 0, textAlign: 'left', fontWeight: 800, color: '#1B4565', cursor: 'pointer', fontSize: '12px' }}
                                 >
-                                  <AlertTriangle size={9} /> Sensible
-                                </span>
+                                  {displayName}
+                                </button>
+                                {isNew && (
+                                  <span
+                                    title={`Nouveau chantier (< 3 mois — début : ${formatDateFr(c.dateDebut)})`}
+                                    style={{
+                                      fontSize: '9.5px',
+                                      fontWeight: 900,
+                                      padding: '1px 6px',
+                                      borderRadius: '999px',
+                                      backgroundColor: '#DCFCE7',
+                                      color: '#0E7042',
+                                      border: '1px solid #86EFAC',
+                                    }}
+                                  >
+                                    NEW
+                                  </span>
+                                )}
+                                {c.sensible && (
+                                  <span
+                                    style={{
+                                      fontSize: '9.5px',
+                                      fontWeight: 800,
+                                      padding: '1px 6px',
+                                      borderRadius: '999px',
+                                      backgroundColor: '#FFF4EB',
+                                      color: '#D66927',
+                                      border: '1px solid #FDBA74',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '3px',
+                                    }}
+                                  >
+                                    <AlertTriangle size={9} /> Sensible
+                                  </span>
+                                )}
+                                {c.hasHygiene && (
+                                  <span
+                                    style={{
+                                      fontSize: '9.5px',
+                                      fontWeight: 800,
+                                      padding: '1px 6px',
+                                      borderRadius: '999px',
+                                      backgroundColor: '#EBF6FC',
+                                      color: '#3989B7',
+                                    }}
+                                  >
+                                    Hygiène
+                                  </span>
+                                )}
+                              </div>
+                              {c.codeChantier && (
+                                <div style={{ fontSize: '10.5px', color: '#94A3B8' }}>Code : {c.codeChantier}</div>
                               )}
-                              {c.hasHygiene && (
-                                <span
-                                  style={{
-                                    fontSize: '9.5px',
-                                    fontWeight: 800,
-                                    padding: '1px 6px',
-                                    borderRadius: '999px',
-                                    backgroundColor: '#EBF6FC',
-                                    color: '#3989B7',
-                                  }}
-                                >
-                                  Hygiène
-                                </span>
-                              )}
-                            </div>
-                            {c.codeChantier && (
-                              <div style={{ fontSize: '10.5px', color: '#94A3B8' }}>Code : {c.codeChantier}</div>
-                            )}
-                          </td>
-                          <td style={{ padding: '10px', color: '#475569' }}>{c.ville || '—'}</td>
-                          <td style={{ padding: '10px', color: '#475569' }}>{c.activite || '—'}</td>
-                          <td style={{ padding: '10px', fontWeight: 700, color: '#1B4565' }}>{c.caAnnuel || '—'}</td>
-                          <td style={{ padding: '10px', textAlign: 'right', fontWeight: 800, color: '#1B4565' }}>
-                            {c.heuresMois > 0 ? `${formatNumber(c.heuresMois)} h` : '—'}
-                          </td>
-                          <td style={{ padding: '10px', color: '#475569' }}>{c.provenance || '—'}</td>
-                          <td style={{ padding: '10px', color: '#3989B7', fontWeight: 700 }}>{c.animateur || '—'}</td>
-                          {activeTab === 'perdus' && (
-                            <td style={{ padding: '10px', color: '#D66927', fontWeight: 700 }}>
-                              {c.raisonArret || (c.dateFin ? `Arrêté le ${c.dateFin}` : '—')}
                             </td>
-                          )}
-                        </tr>
-                      ))}
+                            <td style={{ padding: '10px', color: '#475569' }}>{c.ville || '—'}</td>
+                            <td style={{ padding: '10px', color: '#475569' }}>{c.activite || '—'}</td>
+                            <td style={{ padding: '10px', fontWeight: 700, color: '#1B4565' }}>{c.caAnnuel || '—'}</td>
+                            <td style={{ padding: '10px', fontWeight: 700, color: activeTab === 'perdus' ? '#D66927' : '#475569', whiteSpace: 'nowrap' }}>
+                              {formatDateFr(dateValue)}
+                            </td>
+                            <td style={{ padding: '10px', color: '#475569' }}>{c.provenance || '—'}</td>
+                            <td style={{ padding: '10px', color: '#3989B7', fontWeight: 700 }}>{c.animateur || '—'}</td>
+                            {activeTab === 'perdus' && (
+                              <td style={{ padding: '10px', color: '#D66927', fontWeight: 700 }}>
+                                {c.raisonArret || '—'}
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
 
                 {/* Vue Mobile Cartes */}
                 <div className="mobile-cards-container" style={{ flexDirection: 'column', gap: '10px', padding: '12px' }}>
-                  {currentTabList.slice(0, 60).map((c) => (
-                    <div
-                      key={c.id}
-                      style={{
-                        backgroundColor: '#F8FBFD',
-                        borderRadius: '12px',
-                        border: '1px solid #D7EAF5',
-                        padding: '12px 14px',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '6px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                        <span style={{ fontWeight: 800, fontSize: '13px', color: '#1B4565' }}>{c.name}</span>
-                        {c.heuresMois > 0 && (
-                          <span
-                            style={{
-                              fontSize: '11px',
-                              fontWeight: 800,
-                              padding: '2px 8px',
-                              borderRadius: '999px',
-                              backgroundColor: '#EBF6FC',
-                              color: '#1B4565',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {formatNumber(c.heuresMois)} h/m
+                  {currentTabList.slice(0, 60).map((c) => {
+                    const displayName = cleanChantierName(c.name);
+                    const isNew = activeTab !== 'perdus' && isChantierNewUnder3Months(c.dateDebut);
+                    const dateValue = activeTab === 'perdus' ? c.dateFin : c.dateDebut;
+                    return (
+                      <div
+                        key={c.id}
+                        style={{
+                          backgroundColor: '#F8FBFD',
+                          borderRadius: '12px',
+                          border: '1px solid #D7EAF5',
+                          padding: '12px 14px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontWeight: 800, fontSize: '13px', color: '#1B4565' }}>
+                            {displayName}
+                            {isNew && (
+                              <span style={{ fontSize: '9.5px', fontWeight: 900, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#DCFCE7', color: '#0E7042', border: '1px solid #86EFAC' }}>
+                                NEW
+                              </span>
+                            )}
                           </span>
-                        )}
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '11.5px', color: '#64748B' }}>
-                        {c.ville && (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                            <MapPin size={11} color="#39A9DC" /> {c.ville}
-                          </span>
-                        )}
-                        {c.activite && <span>• {c.activite}</span>}
-                        {c.caAnnuel && <span style={{ fontWeight: 700, color: '#1B4565' }}>• {c.caAnnuel}</span>}
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px', color: '#3989B7', fontWeight: 700 }}>
-                        <span>{c.animateur || 'Secteur non assigné'}</span>
-                        <span>{c.provenance || ''}</span>
-                      </div>
-                      {activeTab === 'perdus' && c.raisonArret && (
-                        <div style={{ fontSize: '11px', fontWeight: 700, color: '#D66927' }}>
-                          Motif : {c.raisonArret}
+                          {dateValue && (
+                            <span
+                              style={{
+                                fontSize: '10.5px',
+                                fontWeight: 800,
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                backgroundColor: activeTab === 'perdus' ? '#FFF4EB' : '#EBF6FC',
+                                color: activeTab === 'perdus' ? '#D66927' : '#1B4565',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {formatDateFr(dateValue)}
+                            </span>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  ))}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '11.5px', color: '#64748B' }}>
+                          {c.ville && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                              <MapPin size={11} color="#39A9DC" /> {c.ville}
+                            </span>
+                          )}
+                          {c.activite && <span>• {c.activite}</span>}
+                          {c.caAnnuel && <span style={{ fontWeight: 700, color: '#1B4565' }}>• {c.caAnnuel}</span>}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px', color: '#3989B7', fontWeight: 700 }}>
+                          <span>{c.animateur || 'Secteur non assigné'}</span>
+                          <span>{c.provenance || ''}</span>
+                        </div>
+                        {activeTab === 'perdus' && c.raisonArret && (
+                          <div style={{ fontSize: '11px', fontWeight: 700, color: '#D66927' }}>
+                            Motif : {c.raisonArret}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
 
-                {currentTabList.length > 120 && (
+                {currentTabList.length > 150 && (
                   <div style={{ padding: '10px 16px', textAlign: 'center', fontSize: '11.5px', color: '#64748B', borderTop: '1px solid #EBF6FC' }}>
-                    Affichage des 120 premiers résultats sur {currentTabList.length}. Utilisez la barre de recherche pour affiner.
+                    Affichage des 150 premiers résultats sur {currentTabList.length}. Utilisez la barre de recherche ou le tri pour affiner.
                   </div>
                 )}
               </>
@@ -1607,23 +1991,24 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
         const q = kpiModalSearch.trim().toLowerCase();
         const modalConfig = {
           actifs: {
-            title: `Portefeuille Actif (${activeChantiers.length})`,
+            title: `Chantiers en Cours (${activeChantiers.length})`,
             subtitle: 'Chantiers du groupe « Liste des chantiers en cours » correspondant aux filtres actifs.',
             rows: activeChantiers,
           },
-          heures: {
-            title: `Volume Horaire / Mois (${formatNumber(kpis.totalHoursActive)} h)`,
-            subtitle: `${activeChantiers.filter((c) => c.heuresMois > 0).length} chantier(s) avec heures saisies sur ${activeChantiers.length} actifs (${activeChantiers.filter((c) => c.heuresMois <= 0).length} sans heures renseignées sur Monday).`,
-            rows: [...activeChantiers].filter((c) => c.heuresMois > 0).sort((a, b) => b.heuresMois - a.heuresMois),
-          },
           nouveaux: {
-            title: `Nouveaux Chantiers (+${nouveauxChantiers.length})`,
-            subtitle: 'Chantiers gagnés sur la période et les filtres sélectionnés.',
+            title: `Nouveaux Chantiers — ${periodLabel} (+${nouveauxChantiers.length})`,
+            subtitle:
+              selectedYear === 'all'
+                ? 'Liste unique et dédupliquée des nouveaux chantiers toutes années confondues.'
+                : `Liste unique et dédupliquée des chantiers démarrés en ${selectedYear}.`,
             rows: nouveauxChantiers,
           },
           perdus: {
-            title: `Chantiers Perdus (${perdusChantiers.length})`,
-            subtitle: 'Chantiers arrêtés avec date de fin et motif d’arrêt.',
+            title: `Chantiers Perdus — ${periodLabel} (${perdusChantiers.length})`,
+            subtitle:
+              selectedYear === 'all'
+                ? 'Liste unique et dédupliquée des chantiers perdus toutes années confondues.'
+                : `Chantiers arrêtés en ${selectedYear} (dédupliqués entre Liste et Archives).`,
             rows: perdusChantiers,
           },
           hygiene: {
@@ -1719,15 +2104,20 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                     >
                       <div style={{ minWidth: '200px', flex: 1 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{c.name}</span>
+                          <span style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{cleanChantierName(c.name)}</span>
+                          {kpiModal !== 'perdus' && isChantierNewUnder3Months(c.dateDebut) && (
+                            <span style={{ fontSize: '9.5px', fontWeight: 900, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#DCFCE7', color: '#0E7042', border: '1px solid #86EFAC' }}>
+                              NEW
+                            </span>
+                          )}
                           {c.sensible && (
                             <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#FFF4EB', color: '#D66927' }}>
                               Sensible
                             </span>
                           )}
-                          {c.heuresMois > 0 && (
-                            <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '1px 7px', borderRadius: '999px', backgroundColor: '#EBF6FC', color: '#1B4565' }}>
-                              {formatNumber(c.heuresMois)} h/mois
+                          {c.activite && (
+                            <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 7px', borderRadius: '999px', backgroundColor: '#EBF6FC', color: '#1B4565' }}>
+                              {c.activite}
                             </span>
                           )}
                         </div>
@@ -1735,8 +2125,8 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                           <span>{c.animateur || 'Non assigné'}</span>
                           {c.ville && <span>• {c.ville}</span>}
                           {c.caAnnuel && <span>• {c.caAnnuel}</span>}
-                          {kpiModal === 'nouveaux' && c.dateDebut && <span>• Début : {c.dateDebut}</span>}
-                          {kpiModal === 'perdus' && c.dateFin && <span>• Fin : {c.dateFin}</span>}
+                          {kpiModal === 'nouveaux' && c.dateDebut && <span>• Début : {formatDateFr(c.dateDebut)}</span>}
+                          {kpiModal === 'perdus' && c.dateFin && <span>• Fin : {formatDateFr(c.dateFin)}</span>}
                           {kpiModal === 'perdus' && c.raisonArret && <span style={{ color: '#D66927', fontWeight: 700 }}>• {c.raisonArret}</span>}
                         </div>
                         {kpiModal === 'hygiene' && c.hygieneProducts && c.hygieneProducts.length > 0 && (
@@ -1832,12 +2222,19 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                   filtered.map((c) => (
                     <div key={`${gainsPeriodTab}-${c.id}`} style={{ padding: '10px 14px', borderRadius: '11px', border: '1px solid #E2EEF6', backgroundColor: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
                       <div style={{ minWidth: '200px', flex: 1 }}>
-                        <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{c.name}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{cleanChantierName(c.name)}</span>
+                          {gainsPeriodTab === 'gains' && isChantierNewUnder3Months(c.dateDebut) && (
+                            <span style={{ fontSize: '9.5px', fontWeight: 900, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#DCFCE7', color: '#0E7042', border: '1px solid #86EFAC' }}>
+                              NEW
+                            </span>
+                          )}
+                        </div>
                         <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                           <span>{c.animateur || 'Non assigné'}</span>
                           <span>• Groupe : {c.groupTitle}</span>
-                          {gainsPeriodTab === 'gains' && c.dateDebut && <span style={{ color: '#0E7042', fontWeight: 700 }}>• ➕ {c.dateDebut}</span>}
-                          {gainsPeriodTab === 'losses' && c.dateFin && <span style={{ color: '#D66927', fontWeight: 700 }}>• ➖ {c.dateFin}</span>}
+                          {gainsPeriodTab === 'gains' && c.dateDebut && <span style={{ color: '#0E7042', fontWeight: 700 }}>• ➕ {formatDateFr(c.dateDebut)}</span>}
+                          {gainsPeriodTab === 'losses' && c.dateFin && <span style={{ color: '#D66927', fontWeight: 700 }}>• ➖ {formatDateFr(c.dateFin)}</span>}
                           {gainsPeriodTab === 'losses' && c.raisonArret && <span>• {c.raisonArret}</span>}
                         </div>
                       </div>
@@ -1977,14 +2374,15 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                   <div key={c.id} style={{ padding: '10px 14px', borderRadius: '11px', border: '1px solid #E2EEF6', backgroundColor: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
                     <div style={{ minWidth: '200px', flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{c.name}</span>
-                        {c.heuresMois > 0 ? (
-                          <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '1px 7px', borderRadius: '999px', backgroundColor: '#EBF6FC', color: '#1B4565' }}>
-                            {formatNumber(c.heuresMois)} h/mois
+                        <span style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{cleanChantierName(c.name)}</span>
+                        {c.activite && (
+                          <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 7px', borderRadius: '999px', backgroundColor: '#EBF6FC', color: '#1B4565' }}>
+                            {c.activite}
                           </span>
-                        ) : (
-                          <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 7px', borderRadius: '999px', backgroundColor: '#F1F5F9', color: '#94A3B8' }}>
-                            Heures non saisies
+                        )}
+                        {c.sensible && (
+                          <span style={{ fontSize: '10px', fontWeight: 800, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#FFF4EB', color: '#D66927' }}>
+                            Sensible
                           </span>
                         )}
                       </div>
@@ -1992,6 +2390,8 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
                         <span>{c.animateur || 'Non assigné'}</span>
                         {c.ville && <span>• {c.ville}</span>}
                         {c.caAnnuel && <span>• {c.caAnnuel}</span>}
+                        {c.dateFin && <span style={{ color: '#D66927', fontWeight: 700 }}>• Fin : {formatDateFr(c.dateFin)}</span>}
+                        {!c.dateFin && c.dateDebut && <span>• Début : {formatDateFr(c.dateDebut)}</span>}
                       </div>
                     </div>
                     <button
@@ -2009,6 +2409,125 @@ export default function CommercialHubView({ monday, initialSection, sectionNonce
           </div>
         );
       })()}
+
+      {/* MODALE NETTOYAGE DES BADGES « 🆕 » DÉPASSANT 3 MOIS SUR MONDAY */}
+      {newBadgeCleanupModal && (
+        <div
+          onClick={() => setNewBadgeCleanupModal(false)}
+          style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.5)', backdropFilter: 'blur(3px)', zIndex: 350, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: '100%', maxWidth: '680px', maxHeight: '84vh', backgroundColor: '#FFFFFF', borderRadius: '18px', boxShadow: '0 24px 60px rgba(15, 23, 42, 0.3)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+          >
+            <div style={{ padding: '16px 20px', backgroundColor: '#1B4565', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+              <div>
+                <div style={{ fontSize: '15.5px', fontWeight: 900 }}>
+                  Retirer l’emoji « 🆕 » après 3 mois (Chantiers en cours)
+                </div>
+                <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.82)', marginTop: '2px' }}>
+                  Modifie uniquement le nom dans « Liste des chantiers en cours » (les groupes Nouveaux &amp; Archives ne sont jamais touchés).
+                </div>
+              </div>
+              <button type="button" onClick={() => setNewBadgeCleanupModal(false)} style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {cleanupNotice && (
+                <div style={{ padding: '10px 14px', borderRadius: '10px', backgroundColor: '#F0FDF4', border: '1px solid #86EFAC', color: '#0E7042', fontSize: '12px', fontWeight: 700 }}>
+                  {cleanupNotice}
+                </div>
+              )}
+
+              {expiredNewBadgeItems.length === 0 ? (
+                <div style={{ padding: '28px 16px', textAlign: 'center', color: '#0E7042', fontSize: '13px', fontWeight: 700 }}>
+                  <CheckCircle2 size={28} color="#00C875" style={{ margin: '0 auto 8px' }} />
+                  Tous les chantiers actifs de plus de 3 mois sont propres (aucun 🆕 résiduel) !
+                </div>
+              ) : (
+                expiredNewBadgeItems.map((c) => {
+                  const busy = Boolean(cleaningBadgeIds[c.id]) || cleaningAllBadges;
+                  return (
+                    <div
+                      key={c.id}
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: '12px',
+                        border: '1px solid #E2EEF6',
+                        backgroundColor: '#F8FBFD',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ flex: '1 1 260px' }}>
+                        <div style={{ fontSize: '11px', color: '#94A3B8', fontWeight: 700 }}>
+                          Avant : <span style={{ textDecoration: 'line-through', color: '#D66927' }}>{c.name}</span>
+                        </div>
+                        <div style={{ fontSize: '13px', fontWeight: 900, color: '#1B4565', marginTop: '2px' }}>
+                          Après : {cleanChantierName(c.name)}
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#64748B', marginTop: '3px' }}>
+                          Début : <strong>{formatDateFr(c.dateDebut)}</strong> • {c.animateur || 'Non assigné'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleCleanSingleNewBadge(c)}
+                        style={{
+                          padding: '7px 12px',
+                          borderRadius: '9px',
+                          border: 'none',
+                          backgroundColor: '#1B4565',
+                          color: '#FFFFFF',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: busy ? 'wait' : 'pointer',
+                          opacity: busy ? 0.65 : 1,
+                        }}
+                      >
+                        {busy ? 'Mise à jour...' : 'Retirer 🆕'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {expiredNewBadgeItems.length > 0 && (
+              <div style={{ padding: '12px 20px', borderTop: '1px solid #E2EEF6', backgroundColor: '#F8FBFE', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '11px', color: '#64748B' }}>
+                  Les chantiers de moins de 3 mois gardent automatiquement leur 🆕.
+                </span>
+                <button
+                  type="button"
+                  disabled={cleaningAllBadges}
+                  onClick={() => void handleCleanAllExpiredNewBadges()}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '10px',
+                    border: 'none',
+                    backgroundColor: '#D66927',
+                    color: '#FFFFFF',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: cleaningAllBadges ? 'wait' : 'pointer',
+                  }}
+                >
+                  {cleaningAllBadges ? 'Nettoyage en cours...' : `Tout nettoyer (${expiredNewBadgeItems.length})`}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+        </>
+      )}
     </div>
   );
 }

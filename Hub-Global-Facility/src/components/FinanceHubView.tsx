@@ -26,6 +26,7 @@ import {
   REUNION_ASSOCIES_URL,
 } from '../services/financeService';
 import FavoriteHeartButton from './FavoriteHeartButton';
+import HubTabBar from './HubTabBar';
 
 interface FinanceHubViewProps {
   monday: any;
@@ -642,68 +643,26 @@ export default function FinanceHubView({
         </button>
       </div>
 
-      {/* Raccourcis rapides en haut d'écran (style Hub Animatrices) */}
-      <nav
-        aria-label="Raccourcis Zone Finance"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          flexWrap: 'wrap',
-          backgroundColor: '#FFFFFF',
-          border: '1px solid #D7EAF5',
-          borderRadius: '14px',
-          padding: '8px 14px',
-          marginBottom: '18px',
+      {/* Barre d'onglets unifiée Groupe Facility (style Hub QHSE & Hub R. Secteur) */}
+      <HubTabBar
+        ariaLabel="Navigation Zone Finance"
+        activeId={activePanel}
+        tabs={[
+          { id: 'losses', label: 'Coût non-qualité', shortLabel: 'Non-qualité' },
+          { id: 'gains', label: 'Gains financiers', shortLabel: 'Gains' },
+          { id: 'ca', label: 'CA vs Budget', shortLabel: 'CA' },
+          { id: 'res', label: 'Résultat vs Budget', shortLabel: 'Résultat' },
+          { id: 'reunion', label: 'Réunion d’associés', shortLabel: 'Réunion' },
+        ]}
+        onSelect={(id) => {
+          if (id === 'reunion') {
+            document.getElementById('finance-reunion-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            return;
+          }
+          setActivePanel(id as 'losses' | 'gains' | 'ca' | 'res');
+          document.getElementById('finance-detail-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }}
-      >
-        {[
-          { id: 'losses' as const, label: 'Coût non-qualité' },
-          { id: 'gains' as const, label: 'Gains financiers' },
-          { id: 'ca' as const, label: 'CA vs Budget' },
-          { id: 'res' as const, label: 'Résultat vs Budget' },
-        ].map((nav) => {
-          const active = activePanel === nav.id;
-          return (
-            <button
-              key={nav.id}
-              type="button"
-              onClick={() => {
-                setActivePanel(nav.id);
-                document.getElementById('finance-detail-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }}
-              style={{
-                padding: '6px 12px',
-                borderRadius: '999px',
-                border: active ? '1.5px solid #39A9DC' : '1px solid #D7EAF5',
-                backgroundColor: active ? '#1B4565' : '#F4F9FC',
-                color: active ? '#FFFFFF' : '#1B4565',
-                fontSize: '12px',
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              {nav.label}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => document.getElementById('finance-reunion-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-          style={{
-            padding: '6px 12px',
-            borderRadius: '999px',
-            border: '1px solid #F7AC37',
-            backgroundColor: '#FEF6E7',
-            color: '#B87414',
-            fontSize: '12px',
-            fontWeight: 700,
-            cursor: 'pointer',
-          }}
-        >
-          Réunion d’associés
-        </button>
-      </nav>
+      />
 
       {error && (
         <div

@@ -9,6 +9,7 @@ import {
   FolderOpen,
   LayoutGrid,
   SlidersHorizontal,
+  type LucideIcon,
 } from 'lucide-react';
 import { HubKey, ViewId } from '../config/hubPermissions';
 
@@ -23,12 +24,12 @@ export interface HubCardSubItem {
   badge?: string;
   badgeColor?: string;
   description: string;
-  icon: React.ComponentType<{ size?: number; color?: string; className?: string; style?: React.CSSProperties }>;
+  icon: LucideIcon;
   sections?: HubSectionShortcut[];
 }
 
 export interface HubCardData {
-  key: HubKey | 'prospection';
+  key: HubKey | 'prospection' | 'comm_interne';
   title: string;
   description: string;
   image: string;
@@ -37,7 +38,7 @@ export interface HubCardData {
   badge?: string;
   menuLabel?: string;
   defaultView: ViewId;
-  icon: React.ComponentType<{ size?: number; color?: string; className?: string; style?: React.CSSProperties }>;
+  icon: LucideIcon;
   items: HubCardSubItem[];
 }
 

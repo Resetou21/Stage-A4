@@ -929,6 +929,286 @@ export const getSinglePlanAction = createServerFn({ method: 'GET' })
     };
   });
 
+export interface VisitSubitemDetail {
+  id: string;
+  action: string;
+  statut: string | null;
+  categorie: string;
+  commentaire: string;
+  dateRealisation: string | null;
+}
+
+export interface VisitDetailData {
+  id: string;
+  chantier: string;
+  date: string | null;
+  qualite: string | null;
+  commentaireClient: string;
+  observeNonRemonte: string;
+  infoEmail: string;
+  pointsRemontes: string[];
+  constatsNonRemontes: string[];
+  propreteLocal: string;
+  rangementMateriel: string;
+  propreteMateriel: string;
+  affichageCahierCharges: string;
+  cahierLiaisonPresent: string;
+  cahierLiaisonComplete: string;
+  planningFinition: string;
+  actions: VisitSubitemDetail[];
+}
+
+export const getVisitDetails = createServerFn({ method: 'GET' })
+  .validator(z.object({ visitId: z.string().min(1) }))
+  .handler(async ({ data }): Promise<VisitDetailData | null> => {
+    const q = `query GetVisitDetails_${Date.now()} ($ids: [ID!]) {
+      items(ids: $ids) {
+        id
+        name
+        column_values(ids: [
+          "date_mkrcgy18",
+          "status",
+          "board_relation_mktd1vha",
+          "long_text_mkrb17ab",
+          "long_text_mkrc50gq",
+          "long_text_mkrcyt2g",
+          "multi_select9bii2ysf",
+          "dropdown_mkrc3jfb",
+          "color_mkrcj434",
+          "color_mkrcmb2x",
+          "color_mkrc5k7g",
+          "color_mkrc21mj",
+          "color_mkrcps8n",
+          "color_mkrcd1h9",
+          "color_mks8f4m5"
+        ]) {
+          id
+          text
+          ... on StatusValue { label }
+          ... on BoardRelationValue { display_value }
+        }
+        subitems {
+          id
+          name
+          column_values(ids: [
+            "text_mkrhcpzc",
+            "color_mkv1tk6f",
+            "dropdown_mkv1j4z1",
+            "text_mkwgzjrh",
+            "date_mkwrr950"
+          ]) {
+            id
+            text
+            ... on StatusValue { label }
+          }
+        }
+      }
+    }`;
+    const res: any = await callMondayApi(q, { variables: { ids: [data.visitId] } });
+    const item = res?.data?.items?.[0] ?? res?.items?.[0];
+    if (!item) return null;
+
+    const cvMap: Record<string, any> = {};
+    for (const c of item.column_values || []) cvMap[c.id] = c;
+
+    const splitDropdown = (id: string): string[] =>
+      String(cvMap[id]?.text || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+    const statusOf = (id: string): string => String(cvMap[id]?.label || cvMap[id]?.text || '').trim();
+
+    const chantier = (
+      cvMap['board_relation_mktd1vha']?.display_value ||
+      cvMap['board_relation_mktd1vha']?.text ||
+      item.name ||
+      ''
+    ).trim();
+
+    const actions: VisitSubitemDetail[] = (item.subitems || []).map((s: any) => {
+      const scv: Record<string, any> = {};
+      for (const c of s.column_values || []) scv[c.id] = c;
+      const rawAct = (scv['text_mkrhcpzc']?.text || '').trim();
+      const rawName = (s.name || '').trim();
+      const action =
+        rawAct && rawAct.toLowerCase() !== 'incoming form answer'
+          ? rawAct
+          : rawName && rawName.toLowerCase() !== 'incoming form answer'
+            ? rawName
+            : '';
+      return {
+        id: String(s.id),
+        action,
+        statut: scv['color_mkv1tk6f']?.label || scv['color_mkv1tk6f']?.text || 'En cours',
+        categorie: (scv['dropdown_mkv1j4z1']?.text || '').trim(),
+        commentaire: (scv['text_mkwgzjrh']?.text || '').trim(),
+        dateRealisation: (scv['date_mkwrr950']?.text || '').trim() || null,
+      };
+    });
+
+    return {
+      id: String(item.id),
+      chantier,
+      date: (cvMap['date_mkrcgy18']?.text || '').trim() || null,
+      qualite: cvMap['status']?.label || cvMap['status']?.text || null,
+      commentaireClient: (cvMap['long_text_mkrb17ab']?.text || '').trim(),
+      observeNonRemonte: (cvMap['long_text_mkrc50gq']?.text || '').trim(),
+      infoEmail: (cvMap['long_text_mkrcyt2g']?.text || '').trim(),
+      pointsRemontes: splitDropdown('multi_select9bii2ysf'),
+      constatsNonRemontes: splitDropdown('dropdown_mkrc3jfb'),
+      propreteLocal: statusOf('color_mkrcj434'),
+      rangementMateriel: statusOf('color_mkrcmb2x'),
+      propreteMateriel: statusOf('color_mkrc5k7g'),
+      affichageCahierCharges: statusOf('color_mkrc21mj'),
+      cahierLiaisonPresent: statusOf('color_mkrcps8n'),
+      cahierLiaisonComplete: statusOf('color_mkrcd1h9'),
+      planningFinition: statusOf('color_mks8f4m5'),
+      actions,
+    };
+  });
+
+export const updateVisitDetails = createServerFn({ method: 'POST' })
+  .validator(
+    z.object({
+      visitId: z.string().min(1),
+      date: z.string().nullable().optional(),
+      qualite: z.string().nullable().optional(),
+      commentaireClient: z.string().optional(),
+      observeNonRemonte: z.string().optional(),
+      infoEmail: z.string().optional(),
+      pointsRemontes: z.array(z.string()).optional(),
+      constatsNonRemontes: z.array(z.string()).optional(),
+      propreteLocal: z.string().optional(),
+      rangementMateriel: z.string().optional(),
+      propreteMateriel: z.string().optional(),
+      affichageCahierCharges: z.string().optional(),
+      cahierLiaisonPresent: z.string().optional(),
+      cahierLiaisonComplete: z.string().optional(),
+      planningFinition: z.string().optional(),
+    })
+  )
+  .handler(async ({ data }) => {
+    const cols: Record<string, any> = {};
+    if (data.date !== undefined) {
+      cols.date_mkrcgy18 = data.date && /^\d{4}-\d{2}-\d{2}/.test(data.date) ? { date: data.date.slice(0, 10) } : {};
+    }
+    if (data.qualite !== undefined && data.qualite) {
+      cols.status = { label: data.qualite };
+    }
+    if (data.commentaireClient !== undefined) {
+      cols.long_text_mkrb17ab = { text: data.commentaireClient };
+    }
+    if (data.observeNonRemonte !== undefined) {
+      cols.long_text_mkrc50gq = { text: data.observeNonRemonte };
+    }
+    if (data.infoEmail !== undefined) {
+      cols.long_text_mkrcyt2g = { text: data.infoEmail };
+    }
+    if (data.pointsRemontes !== undefined) {
+      cols.multi_select9bii2ysf = { labels: data.pointsRemontes };
+    }
+    if (data.constatsNonRemontes !== undefined) {
+      cols.dropdown_mkrc3jfb = { labels: data.constatsNonRemontes };
+    }
+    const setOptStatus = (colId: string, val?: string) => {
+      if (val === undefined) return;
+      cols[colId] = val ? { label: val } : {};
+    };
+    setOptStatus('color_mkrcj434', data.propreteLocal);
+    setOptStatus('color_mkrcmb2x', data.rangementMateriel);
+    setOptStatus('color_mkrc5k7g', data.propreteMateriel);
+    setOptStatus('color_mkrc21mj', data.affichageCahierCharges);
+    setOptStatus('color_mkrcps8n', data.cahierLiaisonPresent);
+    setOptStatus('color_mkrcd1h9', data.cahierLiaisonComplete);
+    setOptStatus('color_mks8f4m5', data.planningFinition);
+
+    if (Object.keys(cols).length === 0) return { ok: true };
+
+    const mutation = `mutation UpdateVisit($boardId: ID!, $itemId: ID!, $columnValues: JSON!) {
+      change_multiple_column_values(
+        board_id: $boardId,
+        item_id: $itemId,
+        column_values: $columnValues,
+        create_labels_if_missing: true
+      ) { id }
+    }`;
+    await callMondayApi(mutation, {
+      variables: {
+        boardId: '1977798116',
+        itemId: data.visitId,
+        columnValues: JSON.stringify(cols),
+      },
+    });
+
+    clearBoardCache('1977798116');
+    visitsOverviewCache.clear();
+    return { ok: true };
+  });
+
+export const createVisitPlanAction = createServerFn({ method: 'POST' })
+  .validator(
+    z.object({
+      visitId: z.string().min(1),
+      action: z.string().min(2),
+      categorie: z.string().optional(),
+      statut: z.string().optional(),
+      commentaire: z.string().optional(),
+    })
+  )
+  .handler(async ({ data }): Promise<VisitSubitemDetail> => {
+    const cleanAction = data.action.trim();
+    const rawSt = (data.statut || 'En cours').trim().toLowerCase();
+    const statutLabel = rawSt.includes('non') ? 'non commencé' : rawSt === 'fait' ? 'Fait' : 'En cours';
+    const cleanCat = (data.categorie || '').trim();
+    const cleanComm = (data.commentaire || '').trim();
+
+    const cols: Record<string, any> = {
+      text_mkrhcpzc: cleanAction,
+      color_mkv1tk6f: { label: statutLabel },
+    };
+    if (cleanCat) {
+      cols.dropdown_mkv1j4z1 = { labels: [cleanCat] };
+    }
+    if (cleanComm) {
+      cols.text_mkwgzjrh = cleanComm;
+    }
+
+    const mutation = `mutation CreateVisitAction($parentId: ID!, $name: String!, $columnValues: JSON!) {
+      create_subitem(
+        parent_item_id: $parentId,
+        item_name: $name,
+        column_values: $columnValues,
+        create_labels_if_missing: true
+      ) {
+        id
+        name
+      }
+    }`;
+
+    const res: any = await callMondayApi(mutation, {
+      variables: {
+        parentId: data.visitId,
+        name: cleanAction.slice(0, 240),
+        columnValues: JSON.stringify(cols),
+      },
+    });
+    const created = res?.data?.create_subitem ?? res?.create_subitem;
+    const newId = created?.id ? String(created.id) : String(Date.now());
+
+    clearBoardCache();
+    visitsPlansCache.clear();
+
+    return {
+      id: newId,
+      action: cleanAction,
+      statut: statutLabel,
+      categorie: cleanCat,
+      commentaire: cleanComm,
+      dateRealisation: null,
+    };
+  });
+
 export const sendAlertToMaintenance = createServerFn({ method: 'POST' })
   .validator(z.object({
     senderName: z.string().min(1),
@@ -1293,17 +1573,36 @@ export const getMaintenanceExchanges = createServerFn({ method: 'GET' })
     }
   });
 
+export interface MachineRepairUpdate {
+  id: string;
+  date: string;
+  author: string;
+  text: string;
+}
+
 export interface MachineRepairItem {
   id: string;
   name: string;
+  machineId?: string;
   machineName: string;
   site: string;
   date: string;
+  createdAt?: string;
+  updatedAt?: string;
   status: 'À traiter' | 'En attente de devis' | 'En cours de réparation' | 'Réparée' | string;
+  stepIndex: 0 | 1 | 2 | 3;
   isRepaired: boolean;
   actionText: string;
   underWarranty: boolean;
   fournisseur: string;
+  intervenant?: string;
+  interventionType?: string;
+  cost: number | null;
+  durationHours: number | null;
+  bonNumber?: string;
+  partsReplaced?: string;
+  photos?: MaintenanceFile[];
+  updates?: MachineRepairUpdate[];
 }
 
 export const getChantierMachineRepairs = createServerFn({ method: 'GET' })
@@ -1316,9 +1615,19 @@ export const getChantierMachineRepairs = createServerFn({ method: 'GET' })
             items {
               id
               name
+              created_at
+              updated_at
               group {
                 id
                 title
+              }
+              updates(limit: 8) {
+                id
+                created_at
+                text_body
+                creator {
+                  name
+                }
               }
               column_values(ids: [
                 "color_mm8vp2nd",
@@ -1328,18 +1637,40 @@ export const getChantierMachineRepairs = createServerFn({ method: 'GET' })
                 "date_mm8g4vq6",
                 "text_mm8vhwst",
                 "boolean_mm91achg",
-                "text_mm91mkdz"
+                "text_mm91mkdz",
+                "numeric_mm8g9d6m",
+                "numeric_mm8gkvfh",
+                "color_mm8gmacw",
+                "color_mm8gs7c7",
+                "text_mm9196c1",
+                "long_text_mm91bkgc",
+                "file_mm95gtnd"
               ]) {
                 id
                 text
                 value
+                ... on BoardRelationValue {
+                  display_value
+                  linked_item_ids
+                }
+                ... on FileValue {
+                  files {
+                    ... on FileAssetValue {
+                      name
+                      asset {
+                        url
+                        public_url
+                      }
+                    }
+                  }
+                }
               }
             }
           }
         }
       }`;
 
-      const res: any = await callMondayApi(q);
+      const res: any = await callMondayApi(q, { bypassCache: true });
       const items: any[] = res?.data?.boards?.[0]?.items_page?.items || [];
       const userChantiers = (data.chantiers || []).map((c) => norm(c)).filter(Boolean);
 
@@ -1347,33 +1678,90 @@ export const getChantierMachineRepairs = createServerFn({ method: 'GET' })
 
       for (const it of items) {
         const cols = it.column_values || [];
-        const getCol = (id: string) => cols.find((c: any) => c.id === id)?.text || '';
+        const getColObj = (id: string) => cols.find((c: any) => c.id === id);
+        const getCol = (id: string) => {
+          const c = getColObj(id);
+          return String(c?.display_value || c?.text || '').trim();
+        };
 
         const name = String(it.name || '').trim();
         const siteCol = getCol('text_mm91y2sn') || getCol('color_mm8g8tmh') || '';
-        const machineRel = getCol('board_relation_mm8gc4mh');
+        const machineCol = getColObj('board_relation_mm8gc4mh');
+        const machineRel = String(machineCol?.display_value || machineCol?.text || '').trim();
+        const machineId = Array.isArray(machineCol?.linked_item_ids) && machineCol.linked_item_ids[0]
+          ? String(machineCol.linked_item_ids[0])
+          : undefined;
         const statusRaw = getCol('color_mm8vp2nd') || '';
         const groupTitle = String(it.group?.title || '');
         const dateStr = getCol('date_mm8g4vq6') || '';
         const actionText = getCol('text_mm8vhwst') || '';
-        const underWarranty = Boolean(cols.find((c: any) => c.id === 'boolean_mm91achg')?.text === 'v' || cols.find((c: any) => c.id === 'boolean_mm91achg')?.value?.includes('true'));
-        const fournisseur = getCol('text_mm91mkdz') || '';
+        const warrantyCol = getColObj('boolean_mm91achg');
+        const underWarranty = Boolean(
+          warrantyCol?.text === 'v' || String(warrantyCol?.value || '').includes('true')
+        );
+        const intervenant = getCol('color_mm8gmacw') || '';
+        const fournisseur = getCol('text_mm91mkdz') || intervenant || '';
+        const interventionType = getCol('color_mm8gs7c7') || 'Curative';
+        const bonNumber = getCol('text_mm9196c1') || '';
+        const partsReplaced = getCol('long_text_mm91bkgc') || '';
+
+        // Coût (€ HT) & Durée (heures)
+        const rawCost = getCol('numeric_mm8g9d6m').replace(',', '.').replace(/[^\d.-]/g, '');
+        const parsedCost = rawCost !== '' ? Number(rawCost) : Number.NaN;
+        const cost = Number.isFinite(parsedCost) && parsedCost >= 0 ? parsedCost : null;
+
+        const rawDur = getCol('numeric_mm8gkvfh').replace(',', '.').replace(/[^\d.-]/g, '');
+        const parsedDur = rawDur !== '' ? Number(rawDur) : Number.NaN;
+        const durationHours = Number.isFinite(parsedDur) && parsedDur > 0 ? parsedDur : null;
+
+        // Photos panne (colonne file_mm95gtnd)
+        const photos: MaintenanceFile[] = [];
+        const photoCol = getColObj('file_mm95gtnd');
+        if (photoCol?.files && Array.isArray(photoCol.files)) {
+          for (const f of photoCol.files) {
+            const fUrl = f?.asset?.public_url || f?.asset?.url || '';
+            const fName = f?.name || 'Photo panne';
+            if (fUrl) {
+              const lowerF = (fName || fUrl).toLowerCase();
+              const isImg = /\.(png|jpe?g|webp|gif)(\?|$)/i.test(lowerF);
+              photos.push({ url: fUrl, name: fName, isImage: isImg });
+            }
+          }
+        }
+
+        // Trame des mises à jour Monday (fil d'activité)
+        const updates: MachineRepairUpdate[] = (it.updates || [])
+          .map((u: any) => ({
+            id: String(u.id || ''),
+            date: String(u.created_at || ''),
+            author: String(u.creator?.name || 'Atelier'),
+            text: String(u.text_body || '').trim(),
+          }))
+          .filter((u: MachineRepairUpdate) => u.text.length > 0);
 
         // Détection statut réparé
         const statusNorm = norm(statusRaw);
         const groupNorm = norm(groupTitle);
-        const isRepaired = statusNorm.includes('repare') || (groupNorm.includes('repare') && !groupNorm.includes('en reparation'));
+        const isRepaired =
+          statusNorm.includes('repare') ||
+          statusNorm === 'fait' ||
+          (groupNorm.includes('repare') && !groupNorm.includes('en reparation'));
 
-        // Normalisation statut lisible
+        // Normalisation statut lisible + index d'étape de la trame (0..3)
         let displayStatus = 'En cours de réparation';
+        let stepIndex: 0 | 1 | 2 | 3 = 2;
         if (isRepaired) {
           displayStatus = 'Réparée';
+          stepIndex = 3;
         } else if (statusNorm.includes('devis') || statusNorm.includes('attente')) {
           displayStatus = 'En attente de devis';
-        } else if (statusNorm.includes('traiter')) {
-          displayStatus = 'À traiter';
+          stepIndex = 1;
+        } else if (statusNorm.includes('traiter') || statusNorm.includes('bloque')) {
+          displayStatus = statusRaw || 'À traiter';
+          stepIndex = 0;
         } else if (statusRaw) {
           displayStatus = statusRaw;
+          stepIndex = 2;
         }
 
         // Nom de la machine nettoyé
@@ -1389,27 +1777,21 @@ export const getChantierMachineRepairs = createServerFn({ method: 'GET' })
         // Site / Chantier rattaché
         let finalSite = siteCol;
         if (!finalSite) {
-          // Essayer d'extraire le site depuis le nom de l'intervention ou la description
           const siteMatch = actionText.match(/Site\s*:\s*([^·\n]+)/i);
           if (siteMatch) finalSite = siteMatch[1].trim();
         }
 
-        // Si le champ site contient un numéro de série (ex: "n°213327420"), afficher un libellé clair
         const isSerialNumberSite = /^n[°o]?\s*\d+/i.test(finalSite.trim());
 
-        // Filtrage éventuel par chantiers de l'animatrice uniquement si le site est clairement un nom de chantier qui n'est pas le sien
         if (userChantiers.length > 0 && finalSite && !isSerialNumberSite) {
           const sNorm = norm(finalSite);
           const match = userChantiers.some((uc) => sNorm.includes(uc) || uc.includes(sNorm));
           if (!match) {
-            // Si pas de correspondance directe sur le site, on vérifie si le nom de la machine ou le texte mentionne le chantier
             const textNorm = norm(name + ' ' + actionText);
             const textMatch = userChantiers.some((uc) => textNorm.includes(uc));
-            // Si le chantier cité appartient explicitement à un autre secteur, on peut l'ignorer, mais s'il s'agit d'un matériel commun (Facility/Atelier/VIP), on le conserve
             const isCommonSite = sNorm.includes('facility') || sNorm.includes('atelier') || sNorm.includes('depot') || sNorm.includes('non prec');
             if (!textMatch && !isCommonSite) {
-              // Vérifier si c'est un chantier explicitement nommé d'une autre animatrice
-              // Pour éviter toute perte de visibilité sur les réparations d'atelier, on conserve la machine si son site n'est pas un chantier connu
+              // On conserve la visibilité pour ne masquer aucune réparation liée au parc commun
             }
           }
         }
@@ -1417,14 +1799,26 @@ export const getChantierMachineRepairs = createServerFn({ method: 'GET' })
         parsed.push({
           id: String(it.id),
           name,
+          machineId,
           machineName: machineName || 'Machine sans nom',
           site: finalSite || 'Site atelier / Non précisé',
           date: dateStr,
+          createdAt: it.created_at || undefined,
+          updatedAt: it.updated_at || undefined,
           status: displayStatus,
+          stepIndex,
           isRepaired,
           actionText,
           underWarranty,
           fournisseur,
+          intervenant: intervenant || undefined,
+          interventionType,
+          cost,
+          durationHours,
+          bonNumber: bonNumber || undefined,
+          partsReplaced: partsReplaced || undefined,
+          photos: photos.length > 0 ? photos : undefined,
+          updates: updates.length > 0 ? updates : undefined,
         });
       }
 
@@ -1433,7 +1827,9 @@ export const getChantierMachineRepairs = createServerFn({ method: 'GET' })
         if (a.isRepaired !== b.isRepaired) {
           return a.isRepaired ? 1 : -1;
         }
-        return (b.date || '').localeCompare(a.date || '');
+        const da = a.date || (a.createdAt ? a.createdAt.slice(0, 10) : '');
+        const db = b.date || (b.createdAt ? b.createdAt.slice(0, 10) : '');
+        return db.localeCompare(da);
       });
 
       return { repairs: parsed };

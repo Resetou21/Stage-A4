@@ -1,10 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, ExternalLink, Pencil, Search, X } from 'lucide-react';
+import { Check, ChevronDown, ClipboardPlus, ExternalLink, Loader2, Pencil, Plus, Save, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { getSinglePlanAction, getVisitsDashboard, updatePlanActionStatus, updatePlanActionText } from '@generated/server/visits';
+import {
+  createVisitPlanAction,
+  getSinglePlanAction,
+  getVisitDetails,
+  getVisitsDashboard,
+  updatePlanActionStatus,
+  updatePlanActionText,
+  updateVisitDetails,
+  type VisitDetailData,
+} from '@generated/server/visits';
 import { monday } from '@api/BoardSDK';
 import { cn } from '@lib/utils';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@components/ui/dialog';
 
 type Dash = Awaited<ReturnType<typeof getVisitsDashboard>>;
 type Visit = Dash['recent'][number];
@@ -20,8 +30,258 @@ const qualTone = (q: string | null) =>
 const Skel = () => <div className="space-y-2">{['a', 'b', 'c'].map((k) => <div key={k} className="h-8 animate-pulse rounded bg-muted" />)}</div>;
 const Empty = ({ text }: { text: string }) => <p className="py-6 text-center text-sm text-muted-foreground">{text}</p>;
 
-export default function VisitsTable({ visits, dateLabel = 'Date', qualLabel = 'Qualité', emptyText = 'Aucune visite.' }: { visits: Visit[] | null; dateLabel?: string; qualLabel?: string; emptyText?: string }) {
+const ACTION_CATEGORIES = ['Finitions', 'Matériel', 'Consommables', 'Produits', 'Documents', 'Salariés'] as const;
+const QUALITE_OPTIONS = ['Globalement bon', 'Bases non respectées', "Plan d'action urgent"] as const;
+const POINTS_REMONTES_OPTIONS = [
+  'Aspiration des sols',
+  'Lavage des sols',
+  'Finitions',
+  'Vidage des corbeilles',
+  'Remplissage des distributeurs hygiène',
+  'Nettoyage lavabos',
+  'Nettoyage des sanitaires',
+  "Toiles d'araignées présentes",
+  'Trâces sur les portes',
+  'Dépoussiérage mobilier',
+  'Nettoyage des vestiaires',
+  'Nettoyage des douches',
+] as const;
+const CONSTATS_OPTIONS = ['Prestations non réalisées', 'Travaux chez le client', 'Sols encrassés'] as const;
+
+const LOCAL_DOC_FIELDS = [
+  { key: 'propreteLocal', label: 'Propreté du local', options: ['Oui', 'Non', 'Binôme'] },
+  { key: 'rangementMateriel', label: 'Rangement du matériel', options: ['Oui', 'Non', 'Binôme'] },
+  { key: 'propreteMateriel', label: 'Propreté du matériel', options: ['Oui', 'Non'] },
+  { key: 'affichageCahierCharges', label: 'Affichage cahier des charges', options: ['Oui', 'Non', 'Binôme'] },
+  { key: 'cahierLiaisonPresent', label: 'Cahier de liaison présent', options: ['Oui', 'Non', 'Pas besoin'] },
+  { key: 'cahierLiaisonComplete', label: 'Cahier de liaison complété', options: ['Oui', 'Non'] },
+  { key: 'planningFinition', label: 'Planning finition', options: ['Oui', 'Non'] },
+] as const;
+
+type LocalDocKey = (typeof LOCAL_DOC_FIELDS)[number]['key'];
+
+export interface VisitChangePatch {
+  id: string;
+  date?: string | null;
+  qualite?: string | null;
+  actionAdded?: boolean;
+}
+
+export default function VisitsTable({
+  visits,
+  dateLabel = 'Date',
+  qualLabel = 'Qualité',
+  emptyText = 'Aucune visite.',
+  editable = false,
+  onVisitChanged,
+}: {
+  visits: Visit[] | null;
+  dateLabel?: string;
+  qualLabel?: string;
+  emptyText?: string;
+  editable?: boolean;
+  onVisitChanged?: (patch: VisitChangePatch) => void;
+}) {
   const [query, setQuery] = useState('');
+  const [selectedVisit, setSelectedVisit] = useState<Visit | null>(null);
+  const [detail, setDetail] = useState<VisitDetailData | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
+  // Champs édition fiche visite (pré-remplis avec la 1re saisie)
+  const [editDate, setEditDate] = useState('');
+  const [editQualite, setEditQualite] = useState('');
+  const [editCommentClient, setEditCommentClient] = useState('');
+  const [editObserve, setEditObserve] = useState('');
+  const [editInfoEmail, setEditInfoEmail] = useState('');
+  const [editPointsRemontes, setEditPointsRemontes] = useState<string[]>([]);
+  const [editConstats, setEditConstats] = useState<string[]>([]);
+  const [editLocalDoc, setEditLocalDoc] = useState<Record<LocalDocKey, string>>({
+    propreteLocal: '',
+    rangementMateriel: '',
+    propreteMateriel: '',
+    affichageCahierCharges: '',
+    cahierLiaisonPresent: '',
+    cahierLiaisonComplete: '',
+    planningFinition: '',
+  });
+  const [showLocalDocChecks, setShowLocalDocChecks] = useState(false);
+  const [showPointsSection, setShowPointsSection] = useState(false);
+  const [savingVisit, setSavingVisit] = useState(false);
+
+  // Formulaire ajout action à mener
+  const [newActionText, setNewActionText] = useState('');
+  const [newActionCat, setNewActionCat] = useState<string>('Finitions');
+  const [newActionStatut, setNewActionStatut] = useState<'En cours' | 'Non commencé'>('En cours');
+  const [newActionComm, setNewActionComm] = useState('');
+  const [creatingAction, setCreatingAction] = useState(false);
+
+  const openVisitEditor = async (v: Visit) => {
+    setSelectedVisit(v);
+    setDetail(null);
+    setEditDate(v.date ? v.date.slice(0, 10) : '');
+    setEditQualite(v.qualite || '');
+    setEditCommentClient('');
+    setEditObserve('');
+    setEditInfoEmail('');
+    setEditPointsRemontes([]);
+    setEditConstats([]);
+    setEditLocalDoc({
+      propreteLocal: '',
+      rangementMateriel: '',
+      propreteMateriel: '',
+      affichageCahierCharges: '',
+      cahierLiaisonPresent: '',
+      cahierLiaisonComplete: '',
+      planningFinition: '',
+    });
+    setShowLocalDocChecks(false);
+    setShowPointsSection(false);
+    setNewActionText('');
+    setNewActionComm('');
+    setNewActionStatut('En cours');
+    setLoadingDetail(true);
+    try {
+      const d = await getVisitDetails({ data: { visitId: v.id } });
+      if (d) {
+        setDetail(d);
+        setEditDate(d.date ? d.date.slice(0, 10) : '');
+        setEditQualite(d.qualite || '');
+        setEditCommentClient(d.commentaireClient || '');
+        setEditObserve(d.observeNonRemonte || '');
+        setEditInfoEmail(d.infoEmail || '');
+        setEditPointsRemontes(d.pointsRemontes || []);
+        setEditConstats(d.constatsNonRemontes || []);
+        const localDocValues: Record<LocalDocKey, string> = {
+          propreteLocal: d.propreteLocal || '',
+          rangementMateriel: d.rangementMateriel || '',
+          propreteMateriel: d.propreteMateriel || '',
+          affichageCahierCharges: d.affichageCahierCharges || '',
+          cahierLiaisonPresent: d.cahierLiaisonPresent || '',
+          cahierLiaisonComplete: d.cahierLiaisonComplete || '',
+          planningFinition: d.planningFinition || '',
+        };
+        setEditLocalDoc(localDocValues);
+        setShowLocalDocChecks(Object.values(localDocValues).some(Boolean));
+        setShowPointsSection((d.pointsRemontes || []).length > 0 || (d.constatsNonRemontes || []).length > 0);
+      }
+    } catch (err) {
+      console.error('Erreur chargement détail visite:', err);
+      toast.error('Impossible de charger le détail complet de la visite.');
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const handleSaveVisit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedVisit) return;
+    setSavingVisit(true);
+    try {
+      await updateVisitDetails({
+        data: {
+          visitId: selectedVisit.id,
+          date: editDate || null,
+          qualite: editQualite || null,
+          commentaireClient: editCommentClient,
+          observeNonRemonte: editObserve,
+          infoEmail: editInfoEmail,
+          pointsRemontes: editPointsRemontes,
+          constatsNonRemontes: editConstats,
+          ...editLocalDoc,
+        },
+      });
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              date: editDate || null,
+              qualite: editQualite || null,
+              commentaireClient: editCommentClient,
+              observeNonRemonte: editObserve,
+              infoEmail: editInfoEmail,
+              pointsRemontes: editPointsRemontes,
+              constatsNonRemontes: editConstats,
+              ...editLocalDoc,
+            }
+          : prev
+      );
+      setSelectedVisit((prev) => (prev ? { ...prev, date: editDate || null, qualite: editQualite || null } : prev));
+      onVisitChanged?.({ id: selectedVisit.id, date: editDate || null, qualite: editQualite || null });
+      toast.success('Fiche visite mise à jour sur Monday');
+    } catch (err) {
+      console.error(err);
+      toast.error("Erreur lors de l'enregistrement de la fiche visite.");
+    } finally {
+      setSavingVisit(false);
+    }
+  };
+
+  const handleCreateAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedVisit) return;
+    const trimmed = newActionText.trim();
+    if (trimmed.length < 2) {
+      toast.error("Saisissez le libellé de l'action à mener.");
+      return;
+    }
+    setCreatingAction(true);
+    try {
+      const created = await createVisitPlanAction({
+        data: {
+          visitId: selectedVisit.id,
+          action: trimmed,
+          categorie: newActionCat,
+          statut: newActionStatut,
+          commentaire: newActionComm.trim() || undefined,
+        },
+      });
+      setDetail((prev) => (prev ? { ...prev, actions: [...prev.actions, created] } : prev));
+      setNewActionText('');
+      setNewActionComm('');
+      onVisitChanged?.({ id: selectedVisit.id, actionAdded: true });
+      toast.success('Action à mener ajoutée au plan d’actions');
+    } catch (err) {
+      console.error(err);
+      toast.error("Impossible d'ajouter cette action sur Monday.");
+    } finally {
+      setCreatingAction(false);
+    }
+  };
+
+  const handleInlineSubStatus = async (subId: string, nextStatut: string) => {
+    const prevActions = detail?.actions || [];
+    setDetail((cur) =>
+      cur
+        ? { ...cur, actions: cur.actions.map((a) => (a.id === subId ? { ...a, statut: nextStatut } : a)) }
+        : cur
+    );
+    try {
+      await updatePlanActionStatus({ data: { subitemId: subId, statut: nextStatut } });
+      onVisitChanged?.({ id: selectedVisit?.id || '', actionAdded: true });
+      toast.success(`Statut mis à jour : ${nextStatut}`);
+    } catch {
+      setDetail((cur) => (cur ? { ...cur, actions: prevActions } : cur));
+      toast.error('Échec de la mise à jour du statut');
+    }
+  };
+
+  const handleInlineSubText = async (subId: string, nextText: string) => {
+    const prevActions = detail?.actions || [];
+    setDetail((cur) =>
+      cur
+        ? { ...cur, actions: cur.actions.map((a) => (a.id === subId ? { ...a, action: nextText } : a)) }
+        : cur
+    );
+    try {
+      await updatePlanActionText({ data: { subitemId: subId, action: nextText } });
+      onVisitChanged?.({ id: selectedVisit?.id || '', actionAdded: true });
+      toast.success('Action mise à jour');
+    } catch {
+      setDetail((cur) => (cur ? { ...cur, actions: prevActions } : cur));
+      toast.error("Échec de l'enregistrement");
+    }
+  };
+
   if (!visits) return <Skel />;
   if (visits.length === 0) return <Empty text={emptyText} />;
 
@@ -59,29 +319,470 @@ export default function VisitsTable({ visits, dateLabel = 'Date', qualLabel = 'Q
         </div>
       )}
       <div className="max-h-80 overflow-auto rounded-[var(--radius-sm)] border border-border">
-        <table className="w-full min-w-[420px] text-sm">
+        <table className="w-full min-w-[440px] text-sm">
           <thead className="sticky top-0 bg-muted text-left text-xs uppercase tracking-wide text-muted-foreground">
-            <tr><th className="px-3 py-2">Chantier</th><th className="px-3 py-2">{dateLabel}</th><th className="px-3 py-2">{qualLabel}</th></tr>
+            <tr>
+              <th className="px-3 py-2">Chantier</th>
+              <th className="px-3 py-2">{dateLabel}</th>
+              <th className="px-3 py-2">{qualLabel}</th>
+              {editable && <th className="px-3 py-2 text-right">Fiche &amp; Action</th>}
+            </tr>
           </thead>
           <tbody className="divide-y divide-border">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={3} className="px-3 py-6 text-center text-xs text-muted-foreground">
+                <td colSpan={editable ? 4 : 3} className="px-3 py-6 text-center text-xs text-muted-foreground">
                   Aucun résultat pour « {query} »
                 </td>
               </tr>
             ) : (
               filtered.map((v) => (
-                <tr key={v.id}>
+                <tr
+                  key={v.id}
+                  onClick={editable ? () => void openVisitEditor(v) : undefined}
+                  className={cn(editable && 'cursor-pointer transition-colors hover:bg-primary/5')}
+                >
                   <td className="px-3 py-2 font-medium">{v.chantier}</td>
                   <td className="whitespace-nowrap px-3 py-2 tabular-nums">{fmt(v.date)}</td>
-                  <td className="px-3 py-2"><span className={cn('rounded-full px-2 py-0.5 text-xs font-semibold', qualTone(v.qualite))}>{v.qualite ?? '—'}</span></td>
+                  <td className="px-3 py-2">
+                    <span className={cn('rounded-full px-2 py-0.5 text-xs font-semibold', qualTone(v.qualite))}>
+                      {v.qualite ?? '—'}
+                    </span>
+                  </td>
+                  {editable && (
+                    <td className="px-3 py-2 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void openVisitEditor(v);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2.5 py-1 text-[11px] font-bold text-primary transition-colors hover:bg-primary hover:text-primary-foreground cursor-pointer"
+                        title="Modifier la fiche visite ou ajouter une action à mener"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>Modifier / + Action</span>
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))
             )}
           </tbody>
         </table>
       </div>
+
+      {/* Modale complète : Modifier la fiche visite & Ajouter une action à mener */}
+      {editable && (
+        <Dialog open={selectedVisit !== null} onOpenChange={(o) => { if (!o) setSelectedVisit(null); }}>
+          <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto">
+            {selectedVisit && (
+              <>
+                <DialogHeader>
+                  <div className="flex flex-wrap items-start justify-between gap-2 pr-6">
+                    <div>
+                      <DialogTitle className="text-lg font-extrabold text-primary">
+                        {detail?.chantier || selectedVisit.chantier}
+                      </DialogTitle>
+                      <DialogDescription className="mt-0.5">
+                        Visite du {fmt(detail?.date ?? selectedVisit.date)} — modifiez la fiche ou ajoutez une action à mener directement sur Monday.
+                      </DialogDescription>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          monday.execute('openItemCard', { itemId: Number(selectedVisit.id) });
+                        } catch {
+                          window.open(
+                            `https://groupefacility.monday.com/boards/1977798116/pulses/${selectedVisit.id}`,
+                            '_blank',
+                            'noopener,noreferrer'
+                          );
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/60 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                    >
+                      <span>Fiche Monday</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                  </div>
+                </DialogHeader>
+
+                {loadingDetail ? (
+                  <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+                    <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                    <span>Chargement de la fiche visite et des actions…</span>
+                  </div>
+                ) : (
+                  <div className="space-y-5 pt-1">
+                    {/* BLOC 1 (EN PREMIER) : MODIFIER LA FICHE VISITE (pré-remplie avec toute la 1re saisie) */}
+                    <form onSubmit={(e) => void handleSaveVisit(e)} className="rounded-xl border border-border bg-card p-4 space-y-3.5">
+                      <h4 className="flex items-center gap-1.5 text-sm font-extrabold text-foreground">
+                        <Pencil className="h-3.5 w-3.5 text-primary" />
+                        <span>Modifier la fiche visite</span>
+                      </h4>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-xs font-bold text-muted-foreground">Date de la visite</label>
+                          <input
+                            type="date"
+                            value={editDate}
+                            onChange={(e) => setEditDate(e.target.value)}
+                            className="w-full rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-xs font-bold text-muted-foreground">Qualité de la prestation</label>
+                          <div className="flex flex-wrap gap-1.5">
+                            {QUALITE_OPTIONS.map((opt) => {
+                              const active = editQualite === opt;
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  onClick={() => setEditQualite(opt)}
+                                  className={cn(
+                                    'rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer',
+                                    active
+                                      ? opt === 'Globalement bon'
+                                        ? 'border-primary bg-primary text-primary-foreground'
+                                        : opt === "Plan d'action urgent"
+                                          ? 'border-destructive bg-destructive text-white'
+                                          : 'border-amber-500 bg-amber-500 text-white'
+                                      : 'border-border bg-background text-muted-foreground hover:bg-muted'
+                                  )}
+                                >
+                                  {opt}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-muted-foreground">Commentaire clients</label>
+                        <textarea
+                          rows={2}
+                          value={editCommentClient}
+                          onChange={(e) => setEditCommentClient(e.target.value)}
+                          placeholder="Retours du client lors de la visite..."
+                          className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-muted-foreground">Ce que j&apos;ai vu et non remonté des équipes</label>
+                        <textarea
+                          rows={2}
+                          value={editObserve}
+                          onChange={(e) => setEditObserve(e.target.value)}
+                          placeholder="Points observés sur le chantier..."
+                          className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-bold text-muted-foreground">Informations à intégrer à l&apos;email client</label>
+                        <textarea
+                          rows={2}
+                          value={editInfoEmail}
+                          onChange={(e) => setEditInfoEmail(e.target.value)}
+                          placeholder="Éléments complémentaires pour l'email..."
+                          className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                        />
+                      </div>
+
+                      {/* Contrôle local & documentation (ouvert automatiquement si déjà saisi lors de la 1re visite) */}
+                      <div className="rounded-lg border border-border/80 bg-muted/25 p-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowLocalDocChecks((v) => !v)}
+                          className="flex w-full items-center justify-between text-xs font-extrabold text-foreground cursor-pointer"
+                        >
+                          <span>
+                            Contrôle local &amp; documentation
+                            {Object.values(editLocalDoc).filter(Boolean).length > 0
+                              ? ` (${Object.values(editLocalDoc).filter(Boolean).length} renseigné${Object.values(editLocalDoc).filter(Boolean).length > 1 ? 's' : ''})`
+                              : ''}
+                          </span>
+                          <ChevronDown className={cn('h-3.5 w-3.5 text-muted-foreground transition-transform', showLocalDocChecks && 'rotate-180')} />
+                        </button>
+                        {showLocalDocChecks && (
+                          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {LOCAL_DOC_FIELDS.map((field) => {
+                              const curVal = editLocalDoc[field.key];
+                              return (
+                                <div key={field.key} className="flex flex-col gap-1 rounded-lg border border-border/70 bg-card px-2.5 py-2">
+                                  <span className="text-[11px] font-bold text-muted-foreground">{field.label}</span>
+                                  <div className="flex flex-wrap gap-1">
+                                    {field.options.map((opt) => {
+                                      const active = curVal === opt;
+                                      return (
+                                        <button
+                                          key={opt}
+                                          type="button"
+                                          onClick={() =>
+                                            setEditLocalDoc((prev) => ({
+                                              ...prev,
+                                              [field.key]: active ? '' : opt,
+                                            }))
+                                          }
+                                          className={cn(
+                                            'rounded-full border px-2 py-0.5 text-[10.5px] font-bold transition-colors cursor-pointer',
+                                            active
+                                              ? opt === 'Oui'
+                                                ? 'border-emerald-600 bg-emerald-600 text-white'
+                                                : opt === 'Non'
+                                                  ? 'border-destructive bg-destructive text-white'
+                                                  : 'border-primary bg-primary text-primary-foreground'
+                                              : 'border-border bg-background text-muted-foreground hover:bg-muted'
+                                          )}
+                                        >
+                                          {opt}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Points remontés & constats (ouvert automatiquement si déjà saisi lors de la 1re visite) */}
+                      <div className="rounded-lg border border-border/80 bg-muted/25 p-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowPointsSection((v) => !v)}
+                          className="flex w-full items-center justify-between text-xs font-extrabold text-foreground cursor-pointer"
+                        >
+                          <span>
+                            Points remontés &amp; constats
+                            {editPointsRemontes.length + editConstats.length > 0
+                              ? ` (${editPointsRemontes.length + editConstats.length})`
+                              : ''}
+                          </span>
+                          <ChevronDown className={cn('h-3.5 w-3.5 text-muted-foreground transition-transform', showPointsSection && 'rotate-180')} />
+                        </button>
+                        {showPointsSection && (
+                          <div className="mt-2.5 space-y-2.5">
+                            <div>
+                              <span className="mb-1 block text-[11px] font-bold text-muted-foreground">Points remontés lors de la visite</span>
+                              <div className="flex flex-wrap gap-1.5">
+                                {POINTS_REMONTES_OPTIONS.map((pt) => {
+                                  const active = editPointsRemontes.includes(pt);
+                                  return (
+                                    <button
+                                      key={pt}
+                                      type="button"
+                                      onClick={() =>
+                                        setEditPointsRemontes((prev) =>
+                                          active ? prev.filter((x) => x !== pt) : [...prev, pt]
+                                        )
+                                      }
+                                      className={cn(
+                                        'rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold transition-colors cursor-pointer',
+                                        active
+                                          ? 'border-primary bg-primary text-primary-foreground'
+                                          : 'border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground'
+                                      )}
+                                    >
+                                      {pt}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                            <div>
+                              <span className="mb-1 block text-[11px] font-bold text-muted-foreground">Constats non remontés</span>
+                              <div className="flex flex-wrap gap-1.5">
+                                {CONSTATS_OPTIONS.map((cs) => {
+                                  const active = editConstats.includes(cs);
+                                  return (
+                                    <button
+                                      key={cs}
+                                      type="button"
+                                      onClick={() =>
+                                        setEditConstats((prev) =>
+                                          active ? prev.filter((x) => x !== cs) : [...prev, cs]
+                                        )
+                                      }
+                                      className={cn(
+                                        'rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold transition-colors cursor-pointer',
+                                        active
+                                          ? 'border-amber-500 bg-amber-500 text-white'
+                                          : 'border-border bg-card text-muted-foreground hover:bg-muted'
+                                      )}
+                                    >
+                                      {cs}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button
+                          type="submit"
+                          disabled={savingVisit}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-1.5 text-xs font-bold text-primary-foreground shadow-xs hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                        >
+                          {savingVisit ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                          <span>{savingVisit ? 'Enregistrement…' : 'Enregistrer la fiche'}</span>
+                        </button>
+                      </div>
+                    </form>
+
+                    {/* BLOC 2 (EN SECOND) : ACTIONS À MENER (AJOUT + SUIVI DIRECT) */}
+                    <div className="rounded-xl border border-primary/20 bg-primary/[0.03] p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="flex items-center gap-1.5 text-sm font-extrabold text-foreground">
+                          <ClipboardPlus className="h-4 w-4 text-primary" />
+                          <span>Actions à mener ({detail?.actions.length ?? 0})</span>
+                        </h4>
+                      </div>
+
+                      {detail && detail.actions.length > 0 ? (
+                        <div className="space-y-2">
+                          {detail.actions.map((act) => (
+                            <div
+                              key={act.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2"
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <EditableActionText
+                                  actionId={act.id}
+                                  initialText={act.action}
+                                  onSave={(id, txt) => void handleInlineSubText(id, txt)}
+                                  onOpenCard={(id) => {
+                                    try {
+                                      monday.execute('openItemCard', { itemId: Number(id) });
+                                    } catch {}
+                                  }}
+                                />
+                                {(act.categorie || act.commentaire) && (
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                                    {act.categorie && (
+                                      <span className="rounded-full bg-muted px-2 py-0.5 font-semibold text-foreground/80">
+                                        {act.categorie}
+                                      </span>
+                                    )}
+                                    {act.commentaire && <span>{act.commentaire}</span>}
+                                  </div>
+                                )}
+                              </div>
+                              <StatutBadge
+                                statut={act.statut}
+                                onChange={(next) => void handleInlineSubStatus(act.id, next)}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-muted-foreground italic">
+                          Aucune action à mener enregistrée sur cette visite pour le moment.
+                        </p>
+                      )}
+
+                      {/* Formulaire rapide d'ajout d'une action à mener */}
+                      <form onSubmit={(e) => void handleCreateAction(e)} className="space-y-2.5 rounded-lg border border-dashed border-primary/35 bg-card p-3">
+                        <p className="text-xs font-extrabold text-primary">+ Ajouter une action à mener</p>
+                        <input
+                          type="text"
+                          value={newActionText}
+                          onChange={(e) => setNewActionText(e.target.value)}
+                          placeholder="Décrivez l'action à mener (ex : reprendre les plinthes du couloir, remplacer distributeur...)"
+                          className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                          required
+                        />
+                        <div className="space-y-1.5">
+                          <span className="block text-[11px] font-bold text-muted-foreground">Catégorie</span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {ACTION_CATEGORIES.map((cat) => {
+                              const active = newActionCat === cat;
+                              return (
+                                <button
+                                  key={cat}
+                                  type="button"
+                                  onClick={() => setNewActionCat(cat)}
+                                  className={cn(
+                                    'rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer',
+                                    active
+                                      ? 'border-primary bg-primary text-primary-foreground'
+                                      : 'border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground'
+                                  )}
+                                >
+                                  {cat}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <div>
+                            <span className="mb-1 block text-[11px] font-bold text-muted-foreground">Statut initial</span>
+                            <div className="flex items-center gap-1.5">
+                              {(['En cours', 'Non commencé'] as const).map((st) => (
+                                <button
+                                  key={st}
+                                  type="button"
+                                  onClick={() => setNewActionStatut(st)}
+                                  className={cn(
+                                    'rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer',
+                                    newActionStatut === st
+                                      ? 'border-amber-500 bg-amber-500/15 text-amber-700'
+                                      : 'border-border bg-background text-muted-foreground hover:bg-muted'
+                                  )}
+                                >
+                                  {st}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div>
+                            <span className="mb-1 block text-[11px] font-bold text-muted-foreground">Commentaire (optionnel)</span>
+                            <input
+                              type="text"
+                              value={newActionComm}
+                              onChange={(e) => setNewActionComm(e.target.value)}
+                              placeholder="Précision utile..."
+                              className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedVisit(null)}
+                            className="rounded-lg border border-border bg-background px-3.5 py-1.5 text-xs font-bold text-muted-foreground hover:bg-muted cursor-pointer"
+                          >
+                            Fermer
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={creatingAction || newActionText.trim().length < 2}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-bold text-primary-foreground shadow-xs hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                          >
+                            {creatingAction ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                            <span>{creatingAction ? 'Ajout en cours…' : "Ajouter l'action à mener"}</span>
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

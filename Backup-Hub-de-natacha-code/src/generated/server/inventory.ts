@@ -272,15 +272,36 @@ export const getInventoryActions = createServerFn({ method: 'GET' })
     if (inFlight) return inFlight;
 
     const promise = (async () => {
-      type Row = { id: string; itemId: string; itemIds: string[]; chantier: string; type: 'À récupérer' | 'Avenant'; avenantDemande?: boolean; values: { name: string; value: string }[] };
+      type ActionValueItem = {
+        name: string;
+        value: string;
+        productName: string;
+        invKey: InvKey;
+        stockReel: number;
+        contrat: number;
+      };
+      type Row = {
+        id: string;
+        itemId: string;
+        itemIds: string[];
+        chantier: string;
+        type: 'À récupérer' | 'Avenant';
+        avenantDemande?: boolean;
+        date?: string | null;
+        dateFormatted?: string;
+        done?: boolean;
+        values: ActionValueItem[];
+      };
       let columns: string[] = [];
       const label = ANIMATEURS.find((a) => a.toLowerCase().startsWith(data.firstName.toLowerCase()));
-      if (!label) return { count: 0, columns, rows: [] as Row[] };
+      if (!label) return { count: 0, columns, rows: [] as Row[], historyRows: [] as Row[] };
       const { ids } = await getChantierIdsForAnimateur(label);
 
       const board = new InventairesConsommablesBoard();
       const rows: Row[] = [];
+      const historyRows: Row[] = [];
       const latest = new Map<string, { t: number; it: Record<string, unknown> }>();
+      const bySiteDate = new Map<string, { t: number; it: Record<string, unknown> }>();
       let cur: string | null | undefined = undefined;
       const invWhere = ids.length > 0
         ? { tableauCompletChantier: { itemIds: ids }, group: 'group_mm8adwxm' }
@@ -317,8 +338,9 @@ export const getInventoryActions = createServerFn({ method: 'GET' })
           const raw = it.dateInventaireActuel;
           const createdRaw = (it as any).createdAt;
           const createdT = createdRaw ? new Date(createdRaw).getTime() : 0;
-          const dateInvT = raw ? new Date(raw as string | Date).getTime() : 0;
-          const t = createdT > 0 ? createdT : (Number.isNaN(dateInvT) ? 0 : dateInvT);
+          const dateInvObj = raw ? new Date(raw as string | Date) : null;
+          const dateInvT = dateInvObj && !Number.isNaN(dateInvObj.getTime()) ? dateInvObj.getTime() : 0;
+          const t = createdT > 0 ? createdT : dateInvT;
           const prev = latest.get(key);
           if (!prev) {
             latest.set(key, { t, it: it as unknown as Record<string, unknown> });
@@ -326,18 +348,35 @@ export const getInventoryActions = createServerFn({ method: 'GET' })
             prev.t = t;
             prev.it = it as unknown as Record<string, unknown>;
           }
+
+          // Déduplication par site + date calendaire pour l'historique complet des actions réalisées
+          const dateKey = dateInvObj && !Number.isNaN(dateInvObj.getTime())
+            ? dateInvObj.toISOString().slice(0, 10)
+            : `item-${it.id}`;
+          const siteDateKey = `${key}__${dateKey}`;
+          const prevHist = bySiteDate.get(siteDateKey);
+          if (!prevHist || Number(it.id) > Number((prevHist.it as any).id)) {
+            bySiteDate.set(siteDateKey, { t: dateInvT > 0 ? dateInvT : t, it: it as unknown as Record<string, unknown> });
+          }
         }
         cur = res.cursor;
       } while (cur);
 
-      for (const { it } of latest.values()) {
-        const rec = it as unknown as Record<string, unknown>;
+      const computeRecordActionValues = (rec: Record<string, unknown>) => {
         const link = rec.tableauCompletChantier as { linkedItems?: { name: string }[] } | null | undefined;
         const chantier = link?.linkedItems?.map((l) => l.name).join(', ') || String(rec.name ?? '').replace(/^🆕\s*/i, '');
-        const num = (v: unknown) => { const n = Number(String(v ?? "").replace(",", ".")); return Number.isFinite(n) ? n : 0; };
+        const num = (v: unknown) => { const n = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(n) ? n : 0; };
+        const rawDate = rec.dateInventaireActuel;
+        const d = rawDate ? new Date(rawDate as string | Date) : null;
+        const validDate = d && !Number.isNaN(d.getTime()) ? d : null;
+        const dateIso = validDate ? validDate.toISOString() : null;
+        const dateFormatted = validDate
+          ? validDate.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' })
+          : 'Date non renseignée';
+
         // Quantité (nb de mois) : À récupérer / (contrat annuel / 12)
         const rec_ = ACTION_COLS.map(([name, r], i) => {
-          const raw = String(rec[r] ?? "").trim();
+          const raw = String(rec[r] ?? '').trim();
           const contratKey = CONTRATS[i]?.[0];
           const contrat = contratKey ? num((rec[contratKey] as { displayValue?: string | null } | null)?.displayValue) : 0;
           const invKey = INVENTAIRES[i];
@@ -347,8 +386,19 @@ export const getInventoryActions = createServerFn({ method: 'GET' })
           const recupFinal = recupMonday > 0 ? recupMonday : (stockMini > 0 && inv > stockMini ? Math.round(inv - stockMini) : 0);
           const mois = contrat > 0 && recupFinal > 0 ? Math.round((recupFinal * 12 / contrat) * 10) / 10 : null;
           const value = mois !== null ? `${recupFinal} (${mois} mois)` : String(recupFinal);
-          return { name: `${name} - À récupérer`, value, recup: recupFinal };
-        }).filter((v) => v.recup > 0).map(({ name, value }) => ({ name, value }));
+          return {
+            name: `${name} - À récupérer`,
+            productName: name,
+            invKey,
+            stockReel: inv,
+            contrat,
+            value,
+            recup: recupFinal,
+          };
+        })
+          .filter((v) => v.recup > 0)
+          .map(({ recup: _r, ...rest }) => rest);
+
         // Avenant calculé : min(À récupérer, 25 % du contrat arrondi à l'entier)
         const ave = ACTION_COLS.map(([name, r], i) => {
           const contratKey = CONTRATS[i]?.[0];
@@ -359,17 +409,96 @@ export const getInventoryActions = createServerFn({ method: 'GET' })
           const recupMonday = num(rec[r]);
           const recupFinal = recupMonday > 0 ? recupMonday : (stockMini > 0 && inv > stockMini ? Math.round(inv - stockMini) : 0);
           const cap = Math.round(contrat * 0.25);
-          const value = recupFinal > contrat * 0.25 ? cap : recupFinal;
-          return { name: `${name} - Avenant`, value: String(value) };
-        }).filter((v) => Number(v.value) > 0);
+          const valueNum = recupFinal > contrat * 0.25 ? cap : recupFinal;
+          return {
+            name: `${name} - Avenant`,
+            productName: name,
+            invKey,
+            stockReel: inv,
+            contrat,
+            value: String(valueNum),
+            valueNum,
+          };
+        })
+          .filter((v) => v.valueNum > 0)
+          .map(({ valueNum: _vn, ...rest }) => rest);
+
+        return { chantier, dateIso, dateFormatted, rec_, ave };
+      };
+
+      // 1. Actions en attente (dernier passage par chantier — logique strictement identique)
+      for (const { it } of latest.values()) {
+        const rec = it as unknown as Record<string, unknown>;
+        const { chantier, dateIso, dateFormatted, rec_, ave } = computeRecordActionValues(rec);
         const itId = String(rec.id);
-        if (rec_.length && rec.rcuprationRalise !== true) rows.push({ id: `${itId}-r`, itemId: itId, itemIds: [itId], chantier, type: 'À récupérer', values: rec_ });
-        if (ave.length && rec.avenantRalis !== true) rows.push({ id: `${itId}-a`, itemId: itId, itemIds: [itId], chantier, type: 'Avenant', avenantDemande: rec.avenantDemande === true, values: ave });
+        if (rec_.length && rec.rcuprationRalise !== true) {
+          rows.push({
+            id: `${itId}-r`,
+            itemId: itId,
+            itemIds: [itId],
+            chantier,
+            type: 'À récupérer',
+            date: dateIso,
+            dateFormatted,
+            done: false,
+            values: rec_,
+          });
+        }
+        if (ave.length && rec.avenantRalis !== true) {
+          rows.push({
+            id: `${itId}-a`,
+            itemId: itId,
+            itemIds: [itId],
+            chantier,
+            type: 'Avenant',
+            avenantDemande: rec.avenantDemande === true,
+            date: dateIso,
+            dateFormatted,
+            done: false,
+            values: ave,
+          });
+        }
       }
+
+      // 2. Historique des actions déjà réalisées (tous les passages validés, du plus récent au plus ancien)
+      const sortedHistoryItems = Array.from(bySiteDate.values()).sort((a, b) => b.t - a.t);
+      for (const { it } of sortedHistoryItems) {
+        const rec = it as unknown as Record<string, unknown>;
+        const { chantier, dateIso, dateFormatted, rec_, ave } = computeRecordActionValues(rec);
+        const itId = String(rec.id);
+        if (rec.rcuprationRalise === true && rec_.length > 0) {
+          historyRows.push({
+            id: `${itId}-r-done`,
+            itemId: itId,
+            itemIds: [itId],
+            chantier,
+            type: 'À récupérer',
+            date: dateIso,
+            dateFormatted,
+            done: true,
+            values: rec_,
+          });
+        }
+        if (rec.avenantRalis === true && ave.length > 0) {
+          historyRows.push({
+            id: `${itId}-a-done`,
+            itemId: itId,
+            itemIds: [itId],
+            chantier,
+            type: 'Avenant',
+            avenantDemande: rec.avenantDemande === true,
+            date: dateIso,
+            dateFormatted,
+            done: true,
+            values: ave,
+          });
+        }
+      }
+
       // Par produit : À récupérer puis Avenant
       const all = ACTION_COLS.flatMap(([n]) => [`${n} - À récupérer`, `${n} - Avenant`]);
       columns = all.filter((n) => rows.some((r) => r.values.some((v) => v.name === n)));
-      const result = { count: rows.length, columns, rows };
+      const result = { count: rows.length, columns, rows, historyRows };
       actionsCache.set(k, { timestamp: Date.now(), data: result });
       return result;
     })();
@@ -834,6 +963,50 @@ export const markAvenantDemande = createServerFn({ method: 'POST' })
     );
     clearBoardCache(BOARD_IDS.INVENTAIRES_CONSOMMABLES);
     actionsCache.clear();
+    return { ok: true };
+  });
+
+export const updateInventoryActionRecord = createServerFn({ method: 'POST' })
+  .validator(z.object({
+    itemId: z.string().min(1),
+    itemIds: z.array(z.string()).optional(),
+    type: z.enum(['À récupérer', 'Avenant']),
+    done: z.boolean().optional(),
+    avenantDemande: z.boolean().optional(),
+    quantities: z.record(z.string(), z.number().finite()).optional(),
+  }))
+  .handler(async ({ data }) => {
+    const patch: Record<string, unknown> = {};
+    if (typeof data.done === 'boolean') {
+      if (data.type === 'Avenant') {
+        patch.avenantRalis = data.done;
+      } else {
+        patch.rcuprationRalise = data.done;
+      }
+    }
+    if (data.type === 'Avenant' && typeof data.avenantDemande === 'boolean') {
+      patch.avenantDemande = data.avenantDemande;
+    }
+    if (data.quantities) {
+      for (const [k, val] of Object.entries(data.quantities)) {
+        if ((INVENTAIRES as readonly string[]).includes(k) && typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+          patch[k] = val;
+        }
+      }
+    }
+    if (Object.keys(patch).length === 0) return { ok: true };
+
+    const board = new InventairesConsommablesBoard();
+    const ids = Array.from(new Set([data.itemId, ...(data.itemIds || [])]));
+    await Promise.all(
+      ids.map((id) =>
+        board.item(id).update(patch as any).execute().catch((err) => {
+          console.warn(`[updateInventoryActionRecord] Update skipped for item ${id}:`, err?.message || err);
+        })
+      )
+    );
+    clearBoardCache(BOARD_IDS.INVENTAIRES_CONSOMMABLES);
+    clearInventoryCaches();
     return { ok: true };
   });
 

@@ -1873,6 +1873,29 @@ export async function updateMachineStatus(
       },
     });
     if (res?.data?.change_multiple_column_values?.id) {
+      // Synchronise automatiquement le groupe Monday avec le statut :
+      // - "Sortie" ➔ groupe "Machines sortie" (group_mm91aq02)
+      // - "En service" / "En réparation" / "À vérifier" ➔ groupe actif "Liste des machines en cours d'utilisation" (topics)
+      const isSortie = newStatus.toLowerCase().includes('sortie');
+      const targetGroupId = isSortie ? 'group_mm91aq02' : 'topics';
+      try {
+        await (monday as any).api(
+          `mutation MoveMachineGroup($itemId: ID!, $groupId: String!) {
+            move_item_to_group(item_id: $itemId, group_id: $groupId) {
+              id
+            }
+          }`,
+          {
+            variables: {
+              itemId: machineId,
+              groupId: targetGroupId,
+            },
+          }
+        );
+      } catch (moveErr) {
+        console.warn('Erreur déplacement de groupe machine:', moveErr);
+      }
+      clearErpApiCache();
       return { success: true };
     }
     return { success: false, error: formatMondayError(res) };
@@ -3868,17 +3891,286 @@ export async function reassignMachineNumber(
   }
 }
 
+export const MACHINE_TYPE_OPTIONS = [
+  'Autolaveuse',
+  'Petite autolaveuse',
+  'Monobrosse',
+  'Aspirateur',
+  'Balayeuse',
+  'Nettoyeur haute pression',
+  'Injecteur-extracteur / moquette',
+  'Eau pure',
+  'Souffleur / espaces verts',
+  'Lave-linge / sèche-linge',
+  'Batteries et chargeurs',
+  'Pompe, compresseur, pulvérisateur',
+  'Escabeau / échafaudage',
+  'Nettoyeur vapeur',
+  'Chariot / Manutention',
+  'Autre / à vérifier',
+] as const;
+
+export const MACHINE_FREQUENCE_OPTIONS = [
+  '1 fois par trimestre',
+  '1 fois par mois',
+  '2 fois par an',
+  '1 fois par an',
+] as const;
+
+export const MACHINE_STATUS_OPTIONS = [
+  'En service',
+  'À vérifier',
+  'En réparation',
+  'Sortie',
+] as const;
+
+export const DEFAULT_MACHINE_SUPPLIERS = [
+  'DIVERSEY/SOLENIS',
+  'GECIDIC NILFISK',
+  'NILFISK',
+  'KARCHER',
+  'DIVERSEY',
+  'OSM (numatic)',
+  'OSM (Unger)',
+  'MECA GARDEN',
+  'HAUTEUR 44',
+  'BOMA',
+  'FAIMAX',
+  'ATLANTIC ENERGIE',
+  'ROTOWASH France',
+  'TIGA',
+  'STYLE',
+  'LECLERC AUTO',
+  'PLANET MENAGER',
+  'KAIVAC OSCI',
+  'PLG',
+  'HAAGA',
+  'ECHO',
+] as const;
+
+export interface MachineBoardLabelOptions {
+  sites: string[];
+  serialNumbers: string[];
+  fournisseurs: string[];
+  supplierColumnType: 'status' | 'dropdown';
+  counts: {
+    sites: number;
+    serialNumbers: number;
+    fournisseurs: number;
+    accessoires: number;
+    observations: number;
+  };
+}
+
+let cachedMachineLabelOptions: MachineBoardLabelOptions | null = null;
+let cachedMachineLabelOptionsTs = 0;
+
+function sanitizeDropdownLabel(raw: string): string {
+  return (raw || '')
+    .replace(/,/g, ' - ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function resolveCanonicalLabel(raw: string, existingLabels: string[]): string {
+  const cleaned = sanitizeDropdownLabel(raw);
+  if (!cleaned) return '';
+  const target = cleaned
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const exact = existingLabels.find(
+    (lbl) =>
+      lbl
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '') === target
+  );
+  return exact ? exact.trim() : cleaned;
+}
+
+/**
+ * Charge les étiquettes existantes sur Liste des machines (5106585240)
+ * afin d'éviter les doublons de casse sur dropdown_mm8d4vj2 / dropdown_mm8dt337
+ * et de proposer tous les fournisseurs et sites déjà créés sur Monday.
+ */
+export async function fetchMachineBoardLabelOptions(
+  force: boolean = false
+): Promise<MachineBoardLabelOptions> {
+  const CACHE_TTL_MS = 10 * 60 * 1000;
+  if (!force && cachedMachineLabelOptions && Date.now() - cachedMachineLabelOptionsTs < CACHE_TTL_MS) {
+    return cachedMachineLabelOptions;
+  }
+
+  const fallback: MachineBoardLabelOptions = {
+    sites: [],
+    serialNumbers: [],
+    fournisseurs: [...DEFAULT_MACHINE_SUPPLIERS],
+    supplierColumnType: 'status',
+    counts: {
+      sites: 0,
+      serialNumbers: 0,
+      fournisseurs: DEFAULT_MACHINE_SUPPLIERS.length,
+      accessoires: 0,
+      observations: 0,
+    },
+  };
+
+  try {
+    const query = `
+      query GetMachineBoardLabelOptions($boardId: [ID!]) {
+        boards(ids: $boardId) {
+          columns(ids: ["dropdown_mm8d4vj2", "dropdown_mm8dt337", "color_mm8db6k2", "color_mm8d1f5p", "color_mm8dzmk2"]) {
+            id
+            type
+            settings_str
+          }
+        }
+      }
+    `;
+    const res: any = await (monday as any).api(query, {
+      variables: { boardId: [MAINTENANCE_BOARD_IDS.LISTE_MACHINES] },
+    });
+
+    const cols: Array<{ id: string; type?: string; settings_str?: string }> = res?.data?.boards?.[0]?.columns || [];
+    const supplierCol = cols.find((c) => c.id === 'color_mm8db6k2');
+    const supplierColumnType: 'status' | 'dropdown' =
+      supplierCol?.type === 'dropdown' ? 'dropdown' : 'status';
+    const extractLabels = (colId: string): string[] => {
+      const col = cols.find((c) => c.id === colId);
+      if (!col?.settings_str) return [];
+      try {
+        const parsed = JSON.parse(col.settings_str);
+        const rawLabels = parsed?.labels;
+        if (Array.isArray(rawLabels)) {
+          return rawLabels
+            .map((l: any) => String(l?.name ?? l?.label ?? '').trim())
+            .filter(Boolean);
+        }
+        if (rawLabels && typeof rawLabels === 'object') {
+          return Object.values(rawLabels)
+            .map((v: any) => String(v || '').trim())
+            .filter(Boolean);
+        }
+      } catch {}
+      return [];
+    };
+
+    const sites = extractLabels('dropdown_mm8d4vj2');
+    const serialNumbers = extractLabels('dropdown_mm8dt337');
+    const fournisseurs = extractLabels('color_mm8db6k2');
+    const accessoires = extractLabels('color_mm8d1f5p');
+    const observations = extractLabels('color_mm8dzmk2');
+
+    const result: MachineBoardLabelOptions = {
+      sites,
+      serialNumbers,
+      fournisseurs: fournisseurs.length > 0 ? fournisseurs : [...DEFAULT_MACHINE_SUPPLIERS],
+      supplierColumnType,
+      counts: {
+        sites: sites.length,
+        serialNumbers: serialNumbers.length,
+        fournisseurs: fournisseurs.length,
+        accessoires: accessoires.length,
+        observations: observations.length,
+      },
+    };
+    cachedMachineLabelOptions = result;
+    cachedMachineLabelOptionsTs = Date.now();
+    return result;
+  } catch (err) {
+    console.warn('Erreur chargement des étiquettes Liste des machines:', err);
+    return cachedMachineLabelOptions || fallback;
+  }
+}
+
+/**
+ * Extrait proprement le descriptif éditable d'une machine (colonne Texte long long_text_mm91kngw)
+ * en préservant séparément l'éventuelle ligne technique [SORTIE|...] et en exposant les anciens champs
+ * Accessoires (color_mm8d1f5p) et Observations (color_mm8dzmk2) sans risquer de saturer les 40 étiquettes Statut.
+ */
+export function extractMachineDescriptif(machine: Machine): {
+  descriptif: string;
+  exitLine: string;
+  legacyAccessoires: string;
+  legacyObservations: string;
+  combinedDisplay: string;
+} {
+  const getTxt = (colId: string): string => {
+    const col = machine.column_values?.find((c) => c.id === colId);
+    const val = (col?.text || col?.display_value || '').trim();
+    return val === '—' ? '' : val;
+  };
+
+  const rawLongText = getTxt('long_text_mm91kngw');
+  const exitMatch = rawLongText.match(/\[SORTIE\|[^\]]*\][^\n]*/);
+  const exitLine = exitMatch ? exitMatch[0].trim() : '';
+  const descriptif = rawLongText.replace(/\[SORTIE\|[^\]]*\][^\n]*/g, '').trim();
+  const legacyAccessoires = getTxt('color_mm8d1f5p');
+  const legacyObservations = getTxt('color_mm8dzmk2');
+
+  const parts: string[] = [];
+  if (descriptif) parts.push(descriptif);
+  if (legacyAccessoires && !descriptif.toLowerCase().includes(legacyAccessoires.toLowerCase())) {
+    parts.push(`Accessoires : ${legacyAccessoires}`);
+  }
+  if (legacyObservations && !descriptif.toLowerCase().includes(legacyObservations.toLowerCase())) {
+    parts.push(`Obs. : ${legacyObservations}`);
+  }
+
+  return {
+    descriptif,
+    exitLine,
+    legacyAccessoires,
+    legacyObservations,
+    combinedDisplay: parts.join(' • '),
+  };
+}
+
 export interface CreateMachineParams {
   name: string;
   type: string;
+  serialNumber?: string;
+  descriptif?: string;
   site?: string;
   statut?: string;
   frequence?: string;
   maintenancePreventive?: boolean;
   pastilleConforme?: boolean;
   heuresCompteur?: number;
+  fournisseur?: string;
+  dateAchat?: string;
+  prixHt?: number;
   chantierId?: string | number; // ID optionnel résolu du Tableau complet chantier
   vehiculeId?: string | number; // ID optionnel résolu du Parc Véhicules
+}
+
+export interface UpdateMachineParams {
+  machineId: string;
+  previousName: string;
+  name: string;
+  type: string;
+  serialNumber?: string;
+  previousSerialNumber?: string;
+  descriptif?: string;
+  previousDescriptif?: string;
+  existingExitLine?: string;
+  site?: string;
+  previousSite?: string;
+  statut?: string;
+  frequence?: string;
+  maintenancePreventive?: boolean;
+  pastilleConforme?: boolean;
+  pastilleChanged?: boolean;
+  fournisseur?: string;
+  previousFournisseur?: string;
+  dateAchat?: string;
+  previousDateAchat?: string;
+  prixHt?: number | null;
+  previousPrixHt?: string;
+  chantierId?: string | number | null;
+  vehiculeId?: string | number | null;
 }
 
 /**
@@ -4069,6 +4361,7 @@ export function findMatchingVehicule(
     norm.includes('camion') ||
     norm.includes('fourgon') ||
     /^n\s*\d+/.test(norm) ||
+    /^#\d+/.test(raw) ||
     norm.startsWith('v ');
 
   if (!isVehiculeKeyword) {
@@ -4085,7 +4378,7 @@ export function findMatchingVehicule(
   }
 
   // Extraire le numéro de véhicule (ex: "VEHICULE N°17" => 17, "Vehicule 12 (Christophe)" => 12, "vehicule 32" => 32)
-  const numMatch = raw.match(/(?:vehicule|voiture|camion|fourgon|v)?\s*(?:n[°o.]?)?\s*(\d{1,3})/i);
+  const numMatch = raw.match(/(?:vehicule|voiture|camion|fourgon|v|#)?\s*(?:n[°o.]?)?\s*(\d{1,3})/i);
   if (numMatch && numMatch[1]) {
     const targetNum = String(parseInt(numMatch[1], 10));
     const byNum = vehicules.find((v) => v.number === targetNum);
@@ -4116,18 +4409,83 @@ export function findMatchingVehicule(
  */
 export async function createNewMachine(
   params: CreateMachineParams
-): Promise<{ success: boolean; id?: string; error?: string; linkedChantier?: string; linkedVehicule?: string }> {
+): Promise<{
+  success: boolean;
+  id?: string;
+  error?: string;
+  linkedChantier?: string;
+  linkedVehicule?: string;
+  appliedSite?: string;
+  supplierFallbackToDescriptif?: boolean;
+}> {
   try {
+    // Résolution canonique des étiquettes existantes pour éviter les doublons de casse
+    const labelOpts = await fetchMachineBoardLabelOptions().catch(() => null);
+
     const colValues: Record<string, any> = {
       color_mm8t2mn5: { label: params.type || 'Autolaveuse' },
       color_mm8dremb: { label: params.statut || 'En service' },
       color_mm8t3v6z: { label: params.frequence || '1 fois par trimestre' },
-      boolean_mm8tv8zy: { checked: params.maintenancePreventive !== false ? 'true' : 'false' },
-      color_mm91vxtj: { label: params.pastilleConforme !== false ? 'Conforme' : 'À vérifier' },
+      color_mm91vxtj: { label: params.pastilleConforme !== false ? 'Conforme' : 'Non conforme' },
     };
 
-    if (params.site && params.site.trim()) {
-      colValues.dropdown_mm8d4vj2 = { labels: [params.site.trim()] };
+    if (params.maintenancePreventive !== false) {
+      colValues.boolean_mm8tv8zy = { checked: 'true' };
+    }
+
+    let appliedSite = '';
+    if (params.site && params.site.trim() && params.site.trim() !== '—') {
+      appliedSite = resolveCanonicalLabel(params.site, labelOpts?.sites || []);
+      if (appliedSite) {
+        colValues.dropdown_mm8d4vj2 = { labels: [appliedSite] };
+      }
+    }
+
+    if (params.serialNumber && params.serialNumber.trim()) {
+      const cleanSerial = resolveCanonicalLabel(params.serialNumber, labelOpts?.serialNumbers || []);
+      if (cleanSerial) {
+        colValues.dropdown_mm8dt337 = { labels: [cleanSerial] };
+      }
+    }
+
+    let finalDescriptif = (params.descriptif || '').trim();
+    let supplierFallbackToDescriptif = false;
+    let pendingSupplierForFallback = '';
+
+    if (params.fournisseur && params.fournisseur.trim()) {
+      const existingSuppliers = labelOpts?.fournisseurs || [];
+      const canonicalSupplier = resolveCanonicalLabel(params.fournisseur, existingSuppliers);
+      if (canonicalSupplier) {
+        const isDropdown = labelOpts?.supplierColumnType === 'dropdown';
+        const alreadyExists = existingSuppliers.some(
+          (s) => normalizeChantierName(s) === normalizeChantierName(canonicalSupplier)
+        );
+        const isStatusFull = !isDropdown && !alreadyExists && (labelOpts?.counts?.fournisseurs || 0) >= 40;
+
+        if (isStatusFull) {
+          supplierFallbackToDescriptif = true;
+          if (!finalDescriptif.toLowerCase().includes(canonicalSupplier.toLowerCase())) {
+            finalDescriptif = [finalDescriptif, `Fournisseur : ${canonicalSupplier}`].filter(Boolean).join('\n');
+          }
+        } else {
+          pendingSupplierForFallback = canonicalSupplier;
+          colValues.color_mm8db6k2 = isDropdown
+            ? { labels: [canonicalSupplier] }
+            : { label: canonicalSupplier };
+        }
+      }
+    }
+
+    if (finalDescriptif) {
+      colValues.long_text_mm91kngw = { text: finalDescriptif };
+    }
+
+    if (params.dateAchat && /^\d{4}-\d{2}-\d{2}$/.test(params.dateAchat.trim())) {
+      colValues.date_mm8dgqfj = { date: params.dateAchat.trim() };
+    }
+
+    if (params.prixHt !== undefined && params.prixHt !== null && !Number.isNaN(params.prixHt)) {
+      colValues.numeric_mm8dwtc0 = String(params.prixHt);
     }
 
     if (params.heuresCompteur !== undefined && !Number.isNaN(params.heuresCompteur)) {
@@ -4139,16 +4497,12 @@ export async function createNewMachine(
     let targetChantierId = params.chantierId ? String(params.chantierId) : undefined;
     let targetVehiculeId = params.vehiculeId ? String(params.vehiculeId) : undefined;
 
-    // Résolution automatique si non fournie
-    if (params.site && params.site.trim()) {
-      const siteTrim = params.site.trim();
-      const normSite = normalizeChantierName(siteTrim);
-
-      if (normSite.includes('vehicule') || normSite.includes('voiture')) {
-        // C'est un véhicule -> chercher dans le Parc Véhicules
+    // Résolution automatique (véhicule d'abord, y compris par plaque ou #, puis chantier)
+    if (appliedSite) {
+      if (!targetVehiculeId && !targetChantierId) {
         try {
           const vehicules = await fetchVehiculesList();
-          const matchedVeh = findMatchingVehicule(siteTrim, vehicules);
+          const matchedVeh = findMatchingVehicule(appliedSite, vehicules);
           if (matchedVeh) {
             targetVehiculeId = matchedVeh.id;
             linkedVehiculeName = matchedVeh.name;
@@ -4156,19 +4510,17 @@ export async function createNewMachine(
         } catch (vErr) {
           console.warn('Erreur résolution véhicule automatique:', vErr);
         }
-      } else {
-        // C'est un chantier -> chercher dans le Tableau complet chantier
-        if (!targetChantierId) {
-          try {
-            const chantiers = await fetchChantiersList();
-            const matched = findMatchingChantier(siteTrim, chantiers);
-            if (matched) {
-              targetChantierId = matched.id;
-              linkedChantierName = matched.name;
-            }
-          } catch (matchErr) {
-            console.warn('Erreur résolution chantier automatique:', matchErr);
+      }
+      if (!targetVehiculeId && !targetChantierId) {
+        try {
+          const chantiers = await fetchChantiersList();
+          const matched = findMatchingChantier(appliedSite, chantiers);
+          if (matched) {
+            targetChantierId = matched.id;
+            linkedChantierName = matched.name;
           }
+        } catch (matchErr) {
+          console.warn('Erreur résolution chantier automatique:', matchErr);
         }
       }
     }
@@ -4189,7 +4541,7 @@ export async function createNewMachine(
     `;
 
     // 1. Création initiale garantie de l'élément (sans relations car Monday refuse board_relation dans create_item)
-    const res: any = await (monday as any).api(mutation, {
+    let res: any = await (monday as any).api(mutation, {
       variables: {
         boardId: MAINTENANCE_BOARD_IDS.LISTE_MACHINES,
         groupId: 'topics', // Liste des machines en cours d'utilisation
@@ -4198,7 +4550,33 @@ export async function createNewMachine(
       },
     });
 
-    const newId = res?.data?.create_item?.id ? String(res.data.create_item.id) : null;
+    let newId = res?.data?.create_item?.id ? String(res.data.create_item.id) : null;
+
+    // Filet de sécurité automatique si la colonne Statut Fournisseur atteint 40/40 côté Monday :
+    // on relance sans bloquer en basculant le fournisseur dans le Descriptif (Texte long illimité) !
+    if (!newId && pendingSupplierForFallback && colValues.color_mm8db6k2) {
+      const errTxt = formatMondayError(res).toLowerCase();
+      if (errTxt.includes('label') || errTxt.includes('limit') || errTxt.includes('status') || errTxt.includes('40')) {
+        delete colValues.color_mm8db6k2;
+        supplierFallbackToDescriptif = true;
+        if (!finalDescriptif.toLowerCase().includes(pendingSupplierForFallback.toLowerCase())) {
+          finalDescriptif = [finalDescriptif, `Fournisseur : ${pendingSupplierForFallback}`]
+            .filter(Boolean)
+            .join('\n');
+        }
+        colValues.long_text_mm91kngw = { text: finalDescriptif };
+        res = await (monday as any).api(mutation, {
+          variables: {
+            boardId: MAINTENANCE_BOARD_IDS.LISTE_MACHINES,
+            groupId: 'topics',
+            itemName: params.name.trim(),
+            columnValues: JSON.stringify(colValues),
+          },
+        });
+        newId = res?.data?.create_item?.id ? String(res.data.create_item.id) : null;
+      }
+    }
+
     if (!newId) {
       return { success: false, error: formatMondayError(res) };
     }
@@ -4237,14 +4615,287 @@ export async function createNewMachine(
       }
     }
 
+    cachedMachineLabelOptions = null;
+    clearErpApiCache();
+
     return {
       success: true,
       id: newId,
       linkedChantier: linkedChantierName,
       linkedVehicule: linkedVehiculeName,
+      appliedSite: appliedSite || undefined,
+      supplierFallbackToDescriptif,
     };
   } catch (err: any) {
     console.error('Erreur création nouvelle machine:', err);
+    return { success: false, error: err?.message || 'Erreur réseau ou permission' };
+  }
+}
+
+/**
+ * Met à jour la fiche complète d'une machine existante sur Liste des machines (5106585240) :
+ * légende (nom), N° de série, descriptif / remarques (long_text_mm91kngw en préservant [SORTIE|...]),
+ * type, site d'affectation (+ liaisons Chantier / Véhicule), statut, fréquence, pastille, infos achat.
+ */
+export async function updateMachineDetails(
+  params: UpdateMachineParams
+): Promise<{ success: boolean; error?: string; appliedSite?: string; supplierFallbackToDescriptif?: boolean }> {
+  try {
+    const cleanName = params.name.trim();
+    if (!cleanName) {
+      return { success: false, error: 'La légende / le nom de la machine ne peut pas être vide.' };
+    }
+
+    const labelOpts = await fetchMachineBoardLabelOptions().catch(() => null);
+
+    // 1. Renommage sécurisé si la légende a changé
+    if (cleanName !== params.previousName.trim()) {
+      const renameRes: any = await (monday as any).api(
+        `mutation RenameParcMachine($boardId: ID!, $itemId: ID!, $newName: String!) {
+          change_simple_column_value(
+            board_id: $boardId,
+            item_id: $itemId,
+            column_id: "name",
+            value: $newName
+          ) {
+            id
+            name
+          }
+        }`,
+        {
+          variables: {
+            boardId: MAINTENANCE_BOARD_IDS.LISTE_MACHINES,
+            itemId: params.machineId,
+            newName: cleanName,
+          },
+        }
+      );
+      if (!renameRes?.data?.change_simple_column_value?.id) {
+        return { success: false, error: formatMondayError(renameRes) };
+      }
+    }
+
+    // 2. Préparation des valeurs de colonnes (syntaxe d'effacement propre par type Monday, sans écraser inutilement les champs vides)
+    const colValues: Record<string, any> = {
+      color_mm8t2mn5: { label: params.type || 'Autolaveuse' },
+      color_mm8dremb: { label: params.statut || 'En service' },
+      color_mm8t3v6z: { label: params.frequence || '1 fois par trimestre' },
+      boolean_mm8tv8zy: params.maintenancePreventive ? { checked: 'true' } : null,
+    };
+
+    // Pastille Facility : ne modifier que si déjà renseignée ou explicitement modifiée par l'utilisateur
+    if (params.pastilleChanged !== false) {
+      colValues.color_mm91vxtj = { label: params.pastilleConforme !== false ? 'Conforme' : 'Non conforme' };
+    }
+
+    // N° de série (dropdown_mm8dt337)
+    if (params.serialNumber !== undefined) {
+      const cleanSerial = resolveCanonicalLabel(params.serialNumber, labelOpts?.serialNumbers || []);
+      const hadSerial = Boolean((params.previousSerialNumber || '').trim());
+      if (cleanSerial) {
+        colValues.dropdown_mm8dt337 = { labels: [cleanSerial] };
+      } else if (hadSerial) {
+        colValues.dropdown_mm8dt337 = {};
+      }
+    }
+
+    // Site d'affectation (dropdown_mm8d4vj2)
+    let appliedSite = '';
+    if (params.site !== undefined) {
+      const rawSite = params.site.trim() === '—' ? '' : params.site.trim();
+      appliedSite = rawSite ? resolveCanonicalLabel(rawSite, labelOpts?.sites || []) : '';
+      const hadSite = Boolean((params.previousSite || '').trim() && (params.previousSite || '').trim() !== '—');
+      if (appliedSite) {
+        colValues.dropdown_mm8d4vj2 = { labels: [appliedSite] };
+      } else if (hadSite) {
+        colValues.dropdown_mm8d4vj2 = {};
+      }
+    }
+
+    // Descriptif / Remarques (long_text_mm91kngw) + Fournisseur (avec filet de sécurité auto 40/40)
+    let cleanDesc = (params.descriptif ?? '').trim();
+    const exitLine = (params.existingExitLine || '').trim();
+    const hadDesc = Boolean((params.previousDescriptif || '').trim() || exitLine);
+    let supplierFallbackToDescriptif = false;
+    let pendingSupplierForFallback = '';
+
+    // Infos achat optionnelles (Fournisseur compatible Statut ET Menu déroulant + bascule auto si 40/40)
+    if (params.fournisseur !== undefined) {
+      const existingSuppliers = labelOpts?.fournisseurs || [];
+      const cleanSupplier = resolveCanonicalLabel(params.fournisseur, existingSuppliers);
+      const hadSupplier = Boolean((params.previousFournisseur || '').trim());
+      if (cleanSupplier) {
+        const isDropdown = labelOpts?.supplierColumnType === 'dropdown';
+        const alreadyExists = existingSuppliers.some(
+          (s) => normalizeChantierName(s) === normalizeChantierName(cleanSupplier)
+        );
+        const isStatusFull = !isDropdown && !alreadyExists && (labelOpts?.counts?.fournisseurs || 0) >= 40;
+
+        if (isStatusFull) {
+          supplierFallbackToDescriptif = true;
+          if (!cleanDesc.toLowerCase().includes(cleanSupplier.toLowerCase())) {
+            cleanDesc = [cleanDesc, `Fournisseur : ${cleanSupplier}`].filter(Boolean).join('\n');
+          }
+        } else {
+          pendingSupplierForFallback = cleanSupplier;
+          colValues.color_mm8db6k2 = isDropdown
+            ? { labels: [cleanSupplier] }
+            : { label: cleanSupplier };
+        }
+      } else if (hadSupplier) {
+        colValues.color_mm8db6k2 = {};
+      }
+    }
+
+    if (params.descriptif !== undefined || supplierFallbackToDescriptif) {
+      const combined = [exitLine, cleanDesc].filter(Boolean).join('\n');
+      if (combined) {
+        colValues.long_text_mm91kngw = { text: combined };
+      } else if (hadDesc) {
+        colValues.long_text_mm91kngw = { text: '' };
+      }
+    }
+
+    if (params.dateAchat !== undefined) {
+      const d = params.dateAchat.trim();
+      const hadDate = Boolean((params.previousDateAchat || '').trim());
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+        colValues.date_mm8dgqfj = { date: d };
+      } else if (hadDate) {
+        colValues.date_mm8dgqfj = {};
+      }
+    }
+
+    if (params.prixHt !== undefined) {
+      const hadPrix = Boolean((params.previousPrixHt || '').trim());
+      if (params.prixHt !== null && !Number.isNaN(params.prixHt)) {
+        colValues.numeric_mm8dwtc0 = String(params.prixHt);
+      } else if (hadPrix) {
+        colValues.numeric_mm8dwtc0 = '';
+      }
+    }
+
+    // Mise à jour des liaisons Chantier / Véhicule uniquement si le site a réellement changé
+    const siteChanged =
+      (params.previousSite || '').trim().toLowerCase() !== (appliedSite || '').trim().toLowerCase();
+    if (siteChanged) {
+      let targetChantierId =
+        params.chantierId && /^\d+$/.test(String(params.chantierId)) ? String(params.chantierId) : '';
+      let targetVehiculeId =
+        params.vehiculeId && /^\d+$/.test(String(params.vehiculeId)) ? String(params.vehiculeId) : '';
+
+      if (appliedSite && !targetVehiculeId && !targetChantierId) {
+        try {
+          const vehicules = await fetchVehiculesList();
+          const mv = findMatchingVehicule(appliedSite, vehicules);
+          if (mv) targetVehiculeId = mv.id;
+        } catch {}
+        if (!targetVehiculeId) {
+          try {
+            const chantiers = await fetchChantiersList();
+            const mc = findMatchingChantier(appliedSite, chantiers);
+            if (mc) targetChantierId = mc.id;
+          } catch {}
+        }
+      }
+
+      if (targetVehiculeId) {
+        colValues.board_relation_mm8g8yw0 = { item_ids: [Number(targetVehiculeId)] };
+        colValues.board_relation_mm8gxh6a = { item_ids: [] };
+      } else if (targetChantierId) {
+        colValues.board_relation_mm8gxh6a = { item_ids: [Number(targetChantierId)] };
+        colValues.board_relation_mm8g8yw0 = { item_ids: [] };
+      } else {
+        colValues.board_relation_mm8gxh6a = { item_ids: [] };
+        colValues.board_relation_mm8g8yw0 = { item_ids: [] };
+      }
+    }
+
+    let res: any = await (monday as any).api(
+      `mutation UpdateParcMachineDetails($boardId: ID!, $itemId: ID!, $columnValues: JSON!) {
+        change_multiple_column_values(
+          board_id: $boardId,
+          item_id: $itemId,
+          column_values: $columnValues,
+          create_labels_if_missing: true
+        ) {
+          id
+        }
+      }`,
+      {
+        variables: {
+          boardId: MAINTENANCE_BOARD_IDS.LISTE_MACHINES,
+          itemId: params.machineId,
+          columnValues: JSON.stringify(colValues),
+        },
+      }
+    );
+
+    // Filet de sécurité automatique si la colonne Statut Fournisseur bloque à 40/40
+    if (!res?.data?.change_multiple_column_values?.id && pendingSupplierForFallback && colValues.color_mm8db6k2) {
+      const errTxt = formatMondayError(res).toLowerCase();
+      if (errTxt.includes('label') || errTxt.includes('limit') || errTxt.includes('status') || errTxt.includes('40')) {
+        delete colValues.color_mm8db6k2;
+        supplierFallbackToDescriptif = true;
+        if (!cleanDesc.toLowerCase().includes(pendingSupplierForFallback.toLowerCase())) {
+          cleanDesc = [cleanDesc, `Fournisseur : ${pendingSupplierForFallback}`].filter(Boolean).join('\n');
+        }
+        const combined = [exitLine, cleanDesc].filter(Boolean).join('\n');
+        colValues.long_text_mm91kngw = { text: combined };
+        res = await (monday as any).api(
+          `mutation UpdateParcMachineDetailsFallback($boardId: ID!, $itemId: ID!, $columnValues: JSON!) {
+            change_multiple_column_values(
+              board_id: $boardId,
+              item_id: $itemId,
+              column_values: $columnValues,
+              create_labels_if_missing: true
+            ) {
+              id
+            }
+          }`,
+          {
+            variables: {
+              boardId: MAINTENANCE_BOARD_IDS.LISTE_MACHINES,
+              itemId: params.machineId,
+              columnValues: JSON.stringify(colValues),
+            },
+          }
+        );
+      }
+    }
+
+    if (!res?.data?.change_multiple_column_values?.id) {
+      return { success: false, error: formatMondayError(res) };
+    }
+
+    // Si le statut passe à "Sortie", déplacer vers "Machines sortie" ; sinon maintenir dans le groupe actif "topics"
+    if (params.statut) {
+      const targetGroupId = params.statut.toLowerCase().includes('sortie') ? 'group_mm91aq02' : 'topics';
+      try {
+        await (monday as any).api(
+          `mutation SyncMachineGroupOnEdit($itemId: ID!, $groupId: String!) {
+            move_item_to_group(item_id: $itemId, group_id: $groupId) {
+              id
+            }
+          }`,
+          {
+            variables: {
+              itemId: params.machineId,
+              groupId: targetGroupId,
+            },
+          }
+        );
+      } catch (grpErr) {
+        console.warn('Erreur synchronisation groupe lors de la modification machine:', grpErr);
+      }
+    }
+
+    cachedMachineLabelOptions = null;
+    clearErpApiCache();
+
+    return { success: true, appliedSite: appliedSite || undefined, supplierFallbackToDescriptif };
+  } catch (err: any) {
+    console.error('Erreur mise à jour machine:', err);
     return { success: false, error: err?.message || 'Erreur réseau ou permission' };
   }
 }

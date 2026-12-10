@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 
 import FavoriteHeartButton from './FavoriteHeartButton';
+import HubTabBar from './HubTabBar';
 
 interface SalariesHubViewProps {
   monday: any;
@@ -400,41 +401,35 @@ export default function SalariesHubView({
           ))}
         </div>
 
-        {/* Onglets de l'Espace Salariés */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-          {(
-            [
-              ['annuaire', `Annuaire Salariés (${stats.totalActifs})`, Users],
-              ['dossier', `Dossier & Suivi Salarié (${stats.totalMessages} msg)`, FolderOpen],
-              ['groupes', 'Groupes de Diffusion & Cadrage RH', Sparkles],
-            ] as const
-          ).map(([id, label, Icon]) => {
-            const active = activeTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '7px',
-                  padding: '9px 15px',
-                  borderRadius: '11px',
-                  border: active ? '1.5px solid #1B4565' : '1px solid #D7EAF5',
-                  backgroundColor: active ? '#1B4565' : '#FFFFFF',
-                  color: active ? '#FFFFFF' : '#1B4565',
-                  fontSize: '12.5px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                }}
-              >
-                <Icon size={15} />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* Barre d'onglets unifiée Groupe Facility (style Hub QHSE & Hub R. Secteur) */}
+        <HubTabBar
+          ariaLabel="Navigation Enchantement Salarié"
+          activeId={activeTab}
+          tabs={[
+            {
+              id: 'annuaire',
+              label: 'Annuaire Salariés',
+              shortLabel: 'Annuaire',
+              badge: stats.totalActifs || undefined,
+              badgeBg: '#E0F2FE',
+              badgeColor: '#0369A1',
+              badgeBorder: '#BAE6FD',
+            },
+            {
+              id: 'dossier',
+              label: 'Dossier & Suivi Salarié',
+              shortLabel: 'Dossier',
+              badge: stats.totalMessages || undefined,
+            },
+            {
+              id: 'groupes',
+              label: 'Groupes de Diffusion & Cadrage RH',
+              shortLabel: 'Groupes RH',
+            },
+          ]}
+          onSelect={(id) => setActiveTab(id as SubTab)}
+          style={{ marginBottom: 0 }}
+        />
 
         {/* ==================== ONGLET 1 : ANNUAIRE SALARIÉS ==================== */}
         {activeTab === 'annuaire' && (

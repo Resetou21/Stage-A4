@@ -66,8 +66,8 @@ export default function NewsCarousel({
   useEffect(() => {
     let mounted = true;
 
-    // Toujours recharger en direct depuis Monday pour éviter un cache vide/obsolète chez les autres comptes
-    fetchCustomNews(monday, true)
+    // Cache 5 min : affichage instantané sans saturer Monday au démarrage
+    fetchCustomNews(monday, false)
       .then((list) => {
         if (mounted) setCustomNews(list);
       })

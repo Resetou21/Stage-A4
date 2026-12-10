@@ -1,35 +1,31 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  AtSign,
-  Bell,
+  Archive,
   Check,
   CheckCheck,
   ChevronDown,
-  ChevronLeft,
-  ChevronUp,
   ExternalLink,
+  Eye,
   Info,
-  ListChecks,
-  ListFilter,
   Loader2,
+  MessageSquare,
   MessageSquareReply,
   RefreshCw,
   Search,
   Send,
-  Settings,
-  Sparkles,
   Users,
   X,
 } from 'lucide-react';
+import { HubKey } from '../config/hubPermissions';
 import {
-  InboxCategoryKey,
   InboxItem,
   InboxTab,
   InboxUserSettings,
   MondayDirectoryUser,
   fetchMondayUsers,
   formatRelativeDateFr,
+  isInboxItemVisibleForHubs,
   replyToMentionUpdate,
 } from '../services/inboxService';
 import {
@@ -39,7 +35,6 @@ import {
   getMentionCandidates,
   removeMentionFromValue,
 } from './MentionPickerPopover';
-import { UserHubPermissions } from '../services/permissionsService';
 
 interface InboxDrawerProps {
   isOpen: boolean;
@@ -48,8 +43,7 @@ interface InboxDrawerProps {
   items: InboxItem[];
   loading: boolean;
   settings: InboxUserSettings;
-  permissions: UserHubPermissions;
-  isAdmin: boolean;
+  hiddenHubs: HubKey[];
   onUpdateSettings: (next: InboxUserSettings) => void;
   onRefresh: () => void;
   onNavigateView: (view: string, section?: string) => void;
@@ -101,9 +95,9 @@ function highlightMentions(text: string): React.ReactNode {
   );
 }
 
-function PennylaneEmptyIllustration() {
+function EmptyInboxIllustration() {
   return (
-    <svg width="142" height="122" viewBox="0 0 142 122" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <svg width="132" height="114" viewBox="0 0 142 122" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <circle cx="71" cy="70" r="44" fill="#E6F9F1" />
       <circle cx="96" cy="40" r="10" fill="#B7EBD2" />
       <path d="M40 94L55 56L84 78L40 94Z" fill="#FFFFFF" stroke="#1B4565" strokeWidth="2.4" strokeLinejoin="round" />
@@ -116,49 +110,7 @@ function PennylaneEmptyIllustration() {
       <rect x="64" y="22" width="6" height="6" rx="1.5" transform="rotate(20 64 22)" fill="#39A9DC" />
       <circle cx="105" cy="46" r="3.5" fill="#D66927" />
       <circle cx="52" cy="40" r="3" fill="#F7AC37" />
-      <rect x="93" y="22" width="5" height="5" rx="1.5" transform="rotate(-18 93 22)" fill="#1B4565" />
     </svg>
-  );
-}
-
-function ToggleSwitch({
-  checked,
-  onChange,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      style={{
-        width: '38px',
-        height: '22px',
-        borderRadius: '999px',
-        border: 'none',
-        backgroundColor: checked ? '#1B4565' : '#CBD5E1',
-        padding: '2px',
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: checked ? 'flex-end' : 'flex-start',
-        cursor: 'pointer',
-        transition: 'background-color 0.15s ease',
-        flexShrink: 0,
-      }}
-    >
-      <span
-        style={{
-          width: '18px',
-          height: '18px',
-          borderRadius: '50%',
-          backgroundColor: '#FFFFFF',
-          boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-        }}
-      />
-    </button>
   );
 }
 
@@ -169,32 +121,27 @@ export default function InboxDrawer({
   items,
   loading,
   settings,
-  permissions,
-  isAdmin,
+  hiddenHubs,
   onUpdateSettings,
   onRefresh,
   onNavigateView,
   onOpenRoadmap,
 }: InboxDrawerProps) {
-  const [activeTab, setActiveTab] = useState<InboxTab>('todo');
-  const [onlyUnread, setOnlyUnread] = useState(false);
-  const [mentionScope, setMentionScope] = useState<'direct' | 'all'>('direct');
+  const [activeTab, setActiveTab] = useState<InboxTab>('alerts');
+  const [mentionScope, setMentionScope] = useState<'direct' | 'internal'>('direct');
   const [todoAuthorFilter, setTodoAuthorFilter] = useState<string>('all');
   const [authorDropdownOpen, setAuthorDropdownOpen] = useState(false);
   const [authorSearch, setAuthorSearch] = useState('');
-  const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [showPrefs, setShowPrefs] = useState(false);
+  const [showHiddenList, setShowHiddenList] = useState(false);
 
-  // Réponse inline aux @mentions + auto-complétion @Collaborateur + accordéons d'alertes
+  // Réponse inline aux @mentions Monday + auto-complétion @Collaborateur
   const [replyOpenId, setReplyOpenId] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
   const [replyMentionIdx, setReplyMentionIdx] = useState(0);
   const [sendingReply, setSendingReply] = useState(false);
   const [replyFeedback, setReplyFeedback] = useState<Record<string, string>>({});
-  const [expandedAlertIds, setExpandedAlertIds] = useState<Record<string, boolean>>({});
   const [directoryUsers, setDirectoryUsers] = useState<MondayDirectoryUser[]>([]);
 
-  const moreMenuRef = useRef<HTMLDivElement>(null);
   const authorMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -218,57 +165,54 @@ export default function InboxDrawer({
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, onClose, monday]);
 
-  useEffect(() => {
-    if (!showMoreMenu) return;
-    const onClickOut = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setShowMoreMenu(false);
-      }
-    };
-    document.addEventListener('mousedown', onClickOut);
-    return () => document.removeEventListener('mousedown', onClickOut);
-  }, [showMoreMenu]);
-
   const readSet = useMemo(() => new Set(settings.readIds || []), [settings.readIds]);
+  const hiddenSet = useMemo(() => new Set(settings.hiddenIds || []), [settings.hiddenIds]);
 
-  // Filtrer les items selon les préférences utilisateur (roue crantée ⚙️)
-  const enabledItems = useMemo(() => {
-    return items.filter((it) => {
-      if (it.tab === 'todo' && !settings.enableTodo) return false;
-      if (it.tab === 'mentions' && !settings.enableMentions) return false;
-      if (it.tab === 'alerts' && !settings.enableAlerts) return false;
-      if (it.tab === 'news' && !settings.enableNews) return false;
-      if (settings.hubFilters && settings.hubFilters[it.category] === false) return false;
-      return true;
-    });
-  }, [items, settings]);
+  // Filtre automatique selon les Hubs affichés (si l'utilisateur cache R. Secteur, aucune alerte R. Secteur ne s'affiche)
+  const hubVisibleItems = useMemo(() => {
+    return items.filter((it) => isInboxItemVisibleForHubs(it, hiddenHubs));
+  }, [items, hiddenHubs]);
 
-  // Compteurs non-lus par onglet (sur @mentions, on compte uniquement les @mentions directes dans la pastille rouge !)
+  const visibleItems = useMemo(() => {
+    return hubVisibleItems.filter((it) => !hiddenSet.has(it.id));
+  }, [hubVisibleItems, hiddenSet]);
+
+  const hiddenItemsForActiveTab = useMemo(() => {
+    return hubVisibleItems.filter((it) => it.tab === activeTab && hiddenSet.has(it.id));
+  }, [hubVisibleItems, activeTab, hiddenSet]);
+
+  useEffect(() => {
+    if (hiddenItemsForActiveTab.length === 0 && showHiddenList) {
+      setShowHiddenList(false);
+    }
+  }, [hiddenItemsForActiveTab.length, showHiddenList]);
+
+  // Compteurs non-lus par onglet (sur @ Mentions : uniquement les @mentions directes)
   const unreadCounts = useMemo(() => {
-    const counts: Record<InboxTab, number> = { todo: 0, mentions: 0, alerts: 0, news: 0 };
-    for (const it of enabledItems) {
+    const counts: Record<InboxTab, number> = { todo: 0, mentions: 0, alerts: 0 };
+    for (const it of visibleItems) {
       if (readSet.has(it.id)) continue;
       if (it.tab === 'mentions' && !it.isDirectMention) continue;
       counts[it.tab]++;
     }
     return counts;
-  }, [enabledItems, readSet]);
+  }, [visibleItems, readSet]);
 
   const directMentionsCount = useMemo(
-    () => enabledItems.filter((it) => it.tab === 'mentions' && it.isDirectMention).length,
-    [enabledItems]
+    () => visibleItems.filter((it) => it.tab === 'mentions' && it.isDirectMention).length,
+    [visibleItems]
   );
-  const allMentionsCount = useMemo(
-    () => enabledItems.filter((it) => it.tab === 'mentions').length,
-    [enabledItems]
+
+  const internalDiscussionsCount = useMemo(
+    () => visibleItems.filter((it) => it.tab === 'mentions' && it.isInternalDiscussion).length,
+    [visibleItems]
   );
 
   const todoAuthorOptions = useMemo(() => {
     const counts = new Map<string, number>();
     let total = 0;
-    for (const it of enabledItems) {
+    for (const it of visibleItems) {
       if (it.tab !== 'todo') continue;
-      if (onlyUnread && readSet.has(it.id)) continue;
       total++;
       const key = (it.author || '').trim() || '__none__';
       counts.set(key, (counts.get(key) || 0) + 1);
@@ -285,73 +229,75 @@ export default function InboxDrawer({
         return b.count - a.count || a.label.localeCompare(b.label, 'fr');
       });
     return { total, list };
-  }, [enabledItems, onlyUnread, readSet]);
+  }, [visibleItems]);
 
   const visibleTabItems = useMemo(() => {
-    return enabledItems.filter((it) => {
+    return visibleItems.filter((it) => {
       if (it.tab !== activeTab) return false;
-      if (activeTab === 'mentions' && mentionScope === 'direct' && !it.isDirectMention) return false;
+      if (activeTab === 'mentions') {
+        if (mentionScope === 'direct' && !it.isDirectMention) return false;
+        if (mentionScope === 'internal' && !it.isInternalDiscussion) return false;
+      }
       if (activeTab === 'todo' && todoAuthorFilter !== 'all') {
         const key = (it.author || '').trim() || '__none__';
         if (key !== todoAuthorFilter) return false;
       }
-      if (onlyUnread && readSet.has(it.id)) return false;
       return true;
     });
-  }, [enabledItems, activeTab, mentionScope, todoAuthorFilter, onlyUnread, readSet]);
-
-  const totalTabItemsIncludingRead = useMemo(() => {
-    return enabledItems.filter((it) => {
-      if (it.tab !== activeTab) return false;
-      if (activeTab === 'mentions' && mentionScope === 'direct' && !it.isDirectMention) return false;
-      return true;
-    }).length;
-  }, [enabledItems, activeTab, mentionScope]);
+  }, [visibleItems, activeTab, mentionScope, todoAuthorFilter]);
 
   const markRead = (id: string, isRead = true) => {
-    const next = new Set(settings.readIds);
+    const next = new Set(settings.readIds || []);
     if (isRead) next.add(id);
     else next.delete(id);
-    onUpdateSettings({ ...settings, readIds: Array.from(next) });
+    onUpdateSettings({ readIds: Array.from(next), hiddenIds: settings.hiddenIds || [] });
   };
 
-  const markAllRead = (scope: 'tab' | 'all') => {
-    const next = new Set(settings.readIds);
-    enabledItems.forEach((it) => {
-      if (scope === 'all' || it.tab === activeTab) next.add(it.id);
+  const toggleHidden = (id: string, hide = true) => {
+    const nextHidden = new Set(settings.hiddenIds || []);
+    if (hide) nextHidden.add(id);
+    else nextHidden.delete(id);
+    onUpdateSettings({ readIds: settings.readIds || [], hiddenIds: Array.from(nextHidden) });
+  };
+
+  const markAllReadInActiveTab = () => {
+    const next = new Set(settings.readIds || []);
+    visibleTabItems.forEach((it) => {
+      if (it.tab === 'mentions' && !it.isDirectMention) return;
+      next.add(it.id);
     });
-    onUpdateSettings({ ...settings, readIds: Array.from(next) });
-    setShowMoreMenu(false);
+    onUpdateSettings({ readIds: Array.from(next), hiddenIds: settings.hiddenIds || [] });
   };
 
-  const resetAllUnread = () => {
-    onUpdateSettings({ ...settings, readIds: [] });
-    setShowMoreMenu(false);
+  const unhideAllInActiveTab = () => {
+    const toRestore = new Set(hiddenItemsForActiveTab.map((it) => it.id));
+    const nextHidden = (settings.hiddenIds || []).filter((id) => !toRestore.has(id));
+    onUpdateSettings({ readIds: settings.readIds || [], hiddenIds: nextHidden });
+    setShowHiddenList(false);
   };
 
-  const openMondayItem = (item: InboxItem) => {
-    if (!item.mondayItemId) return;
+  const openMondayBoard = (boardId?: string) => {
+    if (!boardId) return;
+    window.open(`https://groupefacility.monday.com/boards/${boardId}`, '_blank', 'noopener,noreferrer');
+  };
+
+  const openMondayItem = (itemId?: string, boardId?: string) => {
+    if (!itemId) {
+      openMondayBoard(boardId);
+      return;
+    }
     try {
-      monday.execute('openItemCard', { itemId: Number(item.mondayItemId) });
+      monday.execute('openItemCard', { itemId: Number(itemId) });
     } catch {
-      const url = item.mondayBoardId
-        ? `https://groupefacility.monday.com/boards/${item.mondayBoardId}/pulses/${item.mondayItemId}`
-        : `https://groupefacility.monday.com/pulses/${item.mondayItemId}`;
+      const url = boardId
+        ? `https://groupefacility.monday.com/boards/${boardId}/pulses/${itemId}`
+        : `https://groupefacility.monday.com/pulses/${itemId}`;
       window.open(url, '_blank', 'noopener,noreferrer');
     }
   };
 
-  const handleItemClick = (item: InboxItem) => {
+  const handleOpenInHub = (item: InboxItem) => {
     markRead(item.id, true);
-    if (item.tab === 'mentions') {
-      if (item.targetView === 'roadmap') {
-        onClose();
-        onOpenRoadmap();
-        return;
-      }
-      openMondayItem(item);
-      return;
-    }
     if (item.targetView === 'roadmap') {
       onClose();
       onOpenRoadmap();
@@ -363,7 +309,11 @@ export default function InboxDrawer({
       return;
     }
     if (item.mondayItemId) {
-      openMondayItem(item);
+      openMondayItem(item.mondayItemId, item.mondayBoardId);
+      return;
+    }
+    if (item.mondayBoardId || item.sourceBoardId) {
+      openMondayBoard(item.mondayBoardId || item.sourceBoardId);
     }
   };
 
@@ -402,24 +352,6 @@ export default function InboxDrawer({
     { key: 'todo', label: 'À faire', badge: unreadCounts.todo },
     { key: 'mentions', label: '@ Mentions', badge: unreadCounts.mentions },
     { key: 'alerts', label: 'Alertes', badge: unreadCounts.alerts },
-    { key: 'news', label: 'Nouveautés', badge: unreadCounts.news },
-  ];
-
-  const availableHubPrefs: Array<{ key: InboxCategoryKey; label: string; desc: string }> = [
-    ...(permissions.secteurs
-      ? [{ key: 'secteurs' as InboxCategoryKey, label: 'R. Secteur & Animatrices', desc: 'Fin de contrat J-15, contrôles qualité, 11 mois, inventaires, stocks & avenants' }]
-      : []),
-    ...(permissions.qhse || isAdmin
-      ? [{ key: 'qhse' as InboxCategoryKey, label: 'QHSE & Sécurité', desc: 'Enquêtes AT, arrêts > 30 j, PA QSE & sous-tâches, PDP > 400 H, trousses' }]
-      : []),
-    ...(permissions.atelier
-      ? [{ key: 'atelier' as InboxCategoryKey, label: 'Matériels & Atelier (ERP)', desc: 'Machines en panne / réparation & maintenances préventives du mois' }]
-      : []),
-    ...(permissions.direction
-      ? [{ key: 'direction' as InboxCategoryKey, label: 'Véhicules & Géolocalisation', desc: 'Alertes géolocalisation (hors horaires, week-end) de la dernière semaine' }]
-      : []),
-    { key: 'roadmap', label: 'Boîte à Idées & Évolutions', desc: 'Demandes ouvertes / bloquées et nouveautés livrées sur vos Hubs' },
-    { key: 'news', label: 'Actualités Entreprise', desc: 'Publications du journal interne Groupe Facility' },
   ];
 
   return (
@@ -438,7 +370,7 @@ export default function InboxDrawer({
       <aside
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: '472px',
+          width: '460px',
           maxWidth: '100vw',
           height: '100vh',
           backgroundColor: '#FFFFFF',
@@ -455,10 +387,10 @@ export default function InboxDrawer({
           }
         `}</style>
 
-        {/* HEADER STYLE PENNYLANE */}
+        {/* HEADER ÉPURÉ */}
         <div
           style={{
-            padding: '18px 22px 12px 22px',
+            padding: '16px 20px 12px 20px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -466,16 +398,29 @@ export default function InboxDrawer({
             flexShrink: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            {showPrefs && (
+          <h2
+            style={{
+              margin: 0,
+              fontFamily: "'Ruda', sans-serif",
+              fontSize: '19px',
+              fontWeight: 900,
+              color: '#0F172A',
+              letterSpacing: '-0.3px',
+            }}
+          >
+            Boîte de réception
+          </h2>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+            {unreadCounts[activeTab] > 0 && (
               <button
                 type="button"
-                onClick={() => setShowPrefs(false)}
-                title="Retour à la boîte de réception"
+                onClick={markAllReadInActiveTab}
+                title="Tout marquer comme lu dans cet onglet"
                 style={{
-                  width: '30px',
-                  height: '30px',
-                  borderRadius: '8px',
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '9px',
                   border: '1px solid #E2E8F0',
                   backgroundColor: '#F8FAFC',
                   color: '#1B4565',
@@ -485,50 +430,36 @@ export default function InboxDrawer({
                   cursor: 'pointer',
                 }}
               >
-                <ChevronLeft size={16} />
+                <CheckCheck size={14} />
               </button>
             )}
-            <h2
-              style={{
-                margin: 0,
-                fontFamily: "'Ruda', sans-serif",
-                fontSize: '20px',
-                fontWeight: 900,
-                color: '#0F172A',
-                letterSpacing: '-0.3px',
-              }}
-            >
-              {showPrefs ? 'Préférences notifications' : 'Boîte de réception'}
-            </h2>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button
               type="button"
-              onClick={() => setShowPrefs((v) => !v)}
-              title="Personnaliser mes alertes et notifications"
+              onClick={onRefresh}
+              disabled={loading}
+              title="Actualiser"
               style={{
-                width: '34px',
-                height: '34px',
+                width: '32px',
+                height: '32px',
                 borderRadius: '9px',
-                border: showPrefs ? '1.5px solid #1B4565' : '1px solid transparent',
-                backgroundColor: showPrefs ? '#EBF6FC' : 'transparent',
+                border: '1px solid #E2E8F0',
+                backgroundColor: '#F8FAFC',
                 color: '#1B4565',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                cursor: 'pointer',
+                cursor: loading ? 'wait' : 'pointer',
               }}
             >
-              <Settings size={18} />
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="Fermer la boîte de réception"
               style={{
-                width: '34px',
-                height: '34px',
+                width: '32px',
+                height: '32px',
                 borderRadius: '9px',
                 border: '1.5px solid #1B4565',
                 backgroundColor: '#FFFFFF',
@@ -539,325 +470,73 @@ export default function InboxDrawer({
                 cursor: 'pointer',
               }}
             >
-              <X size={17} />
+              <X size={16} />
             </button>
           </div>
         </div>
 
-        {showPrefs ? (
-          /* VUE PRÉFÉRENCES (ROUE CRANTÉE ⚙️) */
-          <div style={{ flex: 1, overflowY: 'auto', padding: '10px 22px 24px 22px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-            <p style={{ margin: 0, fontSize: '12.5px', color: '#64748B', lineHeight: 1.5 }}>
-              Choisissez les onglets et les Hubs dont vous souhaitez recevoir les alertes. Ces réglages sont personnels et enregistrés automatiquement.
-            </p>
-
-            {/* Catégories principales */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <div style={{ fontSize: '11px', fontWeight: 800, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Onglets actifs
-              </div>
-              {[
-                { key: 'enableTodo' as const, label: 'À faire', desc: 'Actions et tâches qui vous concernent directement', icon: ListChecks },
-                { key: 'enableMentions' as const, label: '@ Mentions', desc: 'Quand un collègue vous mentionne dans un fil Monday', icon: AtSign },
-                { key: 'enableAlerts' as const, label: 'Alertes', desc: 'Alertes importantes issues de vos Hubs autorisés', icon: AlertTriangle },
-                { key: 'enableNews' as const, label: 'Nouveautés', desc: 'Actualités entreprise et évolutions livrées sur vos Hubs', icon: Sparkles },
-              ].map((row) => {
-                const Icon = row.icon;
-                return (
-                  <div
-                    key={row.key}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '12px',
-                      padding: '11px 13px',
-                      borderRadius: '12px',
-                      border: '1px solid #E2E8F0',
-                      backgroundColor: '#F8FAFC',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
-                      <Icon size={16} color="#1B4565" style={{ marginTop: '2px', flexShrink: 0 }} />
-                      <div>
-                        <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{row.label}</div>
-                        <div style={{ fontSize: '11.5px', color: '#64748B' }}>{row.desc}</div>
-                      </div>
-                    </div>
-                    <ToggleSwitch
-                      checked={settings[row.key]}
-                      onChange={(val) => onUpdateSettings({ ...settings, [row.key]: val })}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Sources par Hub autorisé */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <div style={{ fontSize: '11px', fontWeight: 800, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Filtrer par Hub autorisé
-              </div>
-              {availableHubPrefs.map((h) => (
-                <div
-                  key={h.key}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '12px',
-                    padding: '10px 13px',
-                    borderRadius: '12px',
-                    border: '1px solid #E2E8F0',
-                    backgroundColor: '#FFFFFF',
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#0F172A' }}>{h.label}</div>
-                    <div style={{ fontSize: '11px', color: '#64748B' }}>{h.desc}</div>
-                  </div>
-                  <ToggleSwitch
-                    checked={settings.hubFilters[h.key] !== false}
-                    onChange={(val) =>
-                      onUpdateSettings({
-                        ...settings,
-                        hubFilters: { ...settings.hubFilters, [h.key]: val },
-                      })
-                    }
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <>
-            {/* BARRE FILTRE NON LUES & PLUS D'ACTIONS */}
-            <div
-              style={{
-                padding: '4px 22px 14px 22px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '10px',
-                flexShrink: 0,
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setOnlyUnread((v) => !v)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '7px',
-                  padding: '6px 12px',
-                  borderRadius: '8px',
-                  border: onlyUnread ? '1.5px solid #1B4565' : '1px solid #CBD5E1',
-                  backgroundColor: onlyUnread ? '#EBF6FC' : '#FFFFFF',
-                  color: '#0F172A',
-                  fontSize: '12.5px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                <ListFilter size={14} color="#1B4565" />
-                <span>{onlyUnread ? 'Non lues uniquement' : 'Non lues & lues'}</span>
-              </button>
-
-              <div ref={moreMenuRef} style={{ position: 'relative' }}>
+        {/* 3 ONGLETS : À FAIRE | @ MENTIONS | ALERTES */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'stretch',
+              borderBottom: '1px solid #E2E8F0',
+              padding: '0 10px',
+              flexShrink: 0,
+            }}
+          >
+            {tabs.map((t) => {
+              const isActive = activeTab === t.key;
+              return (
                 <button
+                  key={t.key}
                   type="button"
-                  onClick={() => setShowMoreMenu((v) => !v)}
+                  onClick={() => setActiveTab(t.key)}
                   style={{
+                    flex: 1,
+                    padding: '10px 6px 12px 6px',
+                    border: 'none',
+                    borderBottom: isActive ? '2.5px solid #1B4565' : '2.5px solid transparent',
+                    backgroundColor: 'transparent',
+                    color: isActive ? '#0F172A' : '#64748B',
+                    fontSize: '12.5px',
+                    fontWeight: isActive ? 800 : 700,
+                    cursor: 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '4px',
-                    padding: '6px 8px',
-                    borderRadius: '8px',
-                    border: 'none',
-                    backgroundColor: showMoreMenu ? '#F1F5F9' : 'transparent',
-                    color: '#1B4565',
-                    fontSize: '12.5px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
+                    justifyContent: 'center',
+                    gap: '5px',
+                    whiteSpace: 'nowrap',
+                    transition: 'color 0.15s ease',
                   }}
                 >
-                  <span>Plus d’actions</span>
-                  <ChevronDown size={14} />
+                  <span>{t.label}</span>
+                  {t.badge > 0 && (
+                    <span
+                      style={{
+                        minWidth: '18px',
+                        height: '18px',
+                        padding: '0 5px',
+                        borderRadius: '999px',
+                        backgroundColor: '#DC2626',
+                        color: '#FFFFFF',
+                        fontSize: '10.5px',
+                        fontWeight: 900,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        lineHeight: 1,
+                      }}
+                    >
+                      {t.badge > 99 ? '99+' : t.badge}
+                    </span>
+                  )}
                 </button>
+              );
+            })}
+          </div>
 
-                {showMoreMenu && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      right: 0,
-                      top: 'calc(100% + 4px)',
-                      minWidth: '215px',
-                      backgroundColor: '#FFFFFF',
-                      borderRadius: '12px',
-                      border: '1px solid #E2E8F0',
-                      boxShadow: '0 14px 34px rgba(15, 23, 42, 0.16)',
-                      padding: '5px',
-                      zIndex: 20,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '2px',
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => markAllRead('tab')}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '8px 10px',
-                        borderRadius: '8px',
-                        border: 'none',
-                        backgroundColor: 'transparent',
-                        color: '#0F172A',
-                        fontSize: '12px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <Check size={14} color="#1B4565" />
-                      <span>Marquer cet onglet comme lu</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => markAllRead('all')}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '8px 10px',
-                        borderRadius: '8px',
-                        border: 'none',
-                        backgroundColor: 'transparent',
-                        color: '#0F172A',
-                        fontSize: '12px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <CheckCheck size={14} color="#10B981" />
-                      <span>Tout marquer comme lu</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={resetAllUnread}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '8px 10px',
-                        borderRadius: '8px',
-                        border: 'none',
-                        backgroundColor: 'transparent',
-                        color: '#64748B',
-                        fontSize: '12px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <Bell size={14} />
-                      <span>Réinitialiser les lues</span>
-                    </button>
-                    <div style={{ height: '1px', backgroundColor: '#F1F5F9', margin: '3px 0' }} />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowMoreMenu(false);
-                        onRefresh();
-                      }}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '8px 10px',
-                        borderRadius: '8px',
-                        border: 'none',
-                        backgroundColor: 'transparent',
-                        color: '#1B4565',
-                        fontSize: '12px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <RefreshCw size={14} />
-                      <span>Actualiser maintenant</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* 4 ONGLETS HORIZONTAUX FAÇON PENNYLANE */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'stretch',
-                borderBottom: '1px solid #E2E8F0',
-                padding: '0 10px',
-                flexShrink: 0,
-              }}
-            >
-              {tabs.map((t) => {
-                const isActive = activeTab === t.key;
-                return (
-                  <button
-                    key={t.key}
-                    type="button"
-                    onClick={() => setActiveTab(t.key)}
-                    style={{
-                      flex: 1,
-                      padding: '10px 4px 12px 4px',
-                      border: 'none',
-                      borderBottom: isActive ? '2.5px solid #1B4565' : '2.5px solid transparent',
-                      backgroundColor: 'transparent',
-                      color: isActive ? '#0F172A' : '#64748B',
-                      fontSize: '12px',
-                      fontWeight: isActive ? 800 : 700,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: '4px',
-                      whiteSpace: 'nowrap',
-                      transition: 'color 0.15s ease',
-                    }}
-                  >
-                    <span>{t.label}</span>
-                    {t.badge > 0 && (
-                      <span
-                        style={{
-                          minWidth: '18px',
-                          height: '18px',
-                          padding: '0 5px',
-                          borderRadius: '999px',
-                          backgroundColor: '#DC2626',
-                          color: '#FFFFFF',
-                          fontSize: '10.5px',
-                          fontWeight: 900,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          lineHeight: 1,
-                        }}
-                      >
-                        {t.badge > 99 ? '99+' : t.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Filtre compact 1 ligne « Demandé par... » avec recherche sur l'onglet À faire */}
+            {/* Filtre Demandé par sur À faire */}
             {activeTab === 'todo' && todoAuthorOptions.list.length > 1 && (() => {
               const selectedOpt = todoAuthorOptions.list.find((o) => o.key === todoAuthorFilter);
               const qNorm = authorSearch.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
@@ -938,10 +617,6 @@ export default function InboxDrawer({
                     )}
                   </div>
 
-                  <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                    {visibleTabItems.length} tâche{visibleTabItems.length > 1 ? 's' : ''}
-                  </span>
-
                   {authorDropdownOpen && (
                     <div
                       style={{
@@ -1015,65 +690,59 @@ export default function InboxDrawer({
                           </button>
                         )}
 
-                        {filteredOpts.length === 0 ? (
-                          <div style={{ padding: '12px', fontSize: '11.5px', color: '#64748B', textAlign: 'center' }}>
-                            Aucun résultat
-                          </div>
-                        ) : (
-                          filteredOpts.map((opt) => {
-                            const isActive = todoAuthorFilter === opt.key;
-                            const tone = opt.key === '__none__' ? { bg: '#F1F5F9', fg: '#475569' } : getAvatarColor(opt.label);
-                            return (
-                              <button
-                                key={opt.key}
-                                type="button"
-                                onClick={() => {
-                                  setTodoAuthorFilter(opt.key);
-                                  setAuthorDropdownOpen(false);
-                                }}
+                        {filteredOpts.map((opt) => {
+                          const isActive = todoAuthorFilter === opt.key;
+                          const tone = opt.key === '__none__' ? { bg: '#F1F5F9', fg: '#475569' } : getAvatarColor(opt.label);
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() => {
+                                setTodoAuthorFilter(opt.key);
+                                setAuthorDropdownOpen(false);
+                              }}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                padding: '6px 9px',
+                                borderRadius: '8px',
+                                border: 'none',
+                                backgroundColor: isActive ? '#EBF6FC' : 'transparent',
+                                color: '#0F172A',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <span
                                 style={{
-                                  display: 'flex',
+                                  width: '22px',
+                                  height: '22px',
+                                  borderRadius: '50%',
+                                  backgroundColor: tone.bg,
+                                  color: tone.fg,
+                                  display: 'inline-flex',
                                   alignItems: 'center',
-                                  gap: '8px',
-                                  padding: '6px 9px',
-                                  borderRadius: '8px',
-                                  border: 'none',
-                                  backgroundColor: isActive ? '#EBF6FC' : 'transparent',
-                                  color: '#0F172A',
-                                  fontSize: '12px',
-                                  fontWeight: 700,
-                                  cursor: 'pointer',
-                                  textAlign: 'left',
+                                  justifyContent: 'center',
+                                  fontSize: '9.5px',
+                                  fontWeight: 800,
+                                  flexShrink: 0,
                                 }}
                               >
-                                <span
-                                  style={{
-                                    width: '22px',
-                                    height: '22px',
-                                    borderRadius: '50%',
-                                    backgroundColor: tone.bg,
-                                    color: tone.fg,
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    fontSize: '9.5px',
-                                    fontWeight: 800,
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  {opt.key === '__none__' ? '?' : getInitials(opt.label)}
-                                </span>
-                                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {opt.label}
-                                </span>
-                                <span style={{ fontSize: '11px', fontWeight: 800, color: '#64748B' }}>
-                                  {opt.count}
-                                </span>
-                                {isActive && <Check size={13} color="#0284C7" strokeWidth={3} />}
-                              </button>
-                            );
-                          })
-                        )}
+                                {opt.key === '__none__' ? '?' : getInitials(opt.label)}
+                              </span>
+                              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {opt.label}
+                              </span>
+                              <span style={{ fontSize: '11px', fontWeight: 800, color: '#64748B' }}>
+                                {opt.count}
+                              </span>
+                              {isActive && <Check size={13} color="#0284C7" strokeWidth={3} />}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -1081,54 +750,82 @@ export default function InboxDrawer({
               );
             })()}
 
-            {/* Sous-filtre optionnel sur @ Mentions */}
+            {/* Sous-onglets @ Mentions : Mes @mentions | Discussions internes (plus de Mention d'équipe !) */}
             {activeTab === 'mentions' && (
               <div
                 style={{
-                  padding: '10px 22px 6px 22px',
+                  padding: '10px 18px 6px 18px',
                   display: 'flex',
                   alignItems: 'center',
+                  justifyContent: 'space-between',
                   gap: '6px',
+                  flexWrap: 'wrap',
                   flexShrink: 0,
                 }}
               >
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setMentionScope('direct')}
+                    style={{
+                      padding: '5px 11px',
+                      borderRadius: '999px',
+                      border: mentionScope === 'direct' ? '1px solid #1B4565' : '1px solid #E2E8F0',
+                      backgroundColor: mentionScope === 'direct' ? '#1B4565' : '#F8FAFC',
+                      color: mentionScope === 'direct' ? '#FFFFFF' : '#475569',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Mes @mentions ({directMentionsCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMentionScope('internal')}
+                    style={{
+                      padding: '5px 11px',
+                      borderRadius: '999px',
+                      border: mentionScope === 'internal' ? '1px solid #1B4565' : '1px solid #E2E8F0',
+                      backgroundColor: mentionScope === 'internal' ? '#1B4565' : '#F8FAFC',
+                      color: mentionScope === 'internal' ? '#FFFFFF' : '#475569',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Discussions internes ({internalDiscussionsCount})
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => setMentionScope('direct')}
+                  onClick={() => {
+                    onClose();
+                    onNavigateView('comm_interne');
+                  }}
                   style={{
-                    padding: '4px 10px',
-                    borderRadius: '999px',
-                    border: mentionScope === 'direct' ? '1px solid #1B4565' : '1px solid #E2E8F0',
-                    backgroundColor: mentionScope === 'direct' ? '#1B4565' : '#F8FAFC',
-                    color: mentionScope === 'direct' ? '#FFFFFF' : '#475569',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '4px 9px',
+                    borderRadius: '8px',
+                    border: '1px solid #B7D8EA',
+                    backgroundColor: '#EBF6FC',
+                    color: '#1B4565',
                     fontSize: '11px',
                     fontWeight: 800,
                     cursor: 'pointer',
                   }}
                 >
-                  Mes @mentions ({directMentionsCount})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMentionScope('all')}
-                  style={{
-                    padding: '4px 10px',
-                    borderRadius: '999px',
-                    border: mentionScope === 'all' ? '1px solid #1B4565' : '1px solid #E2E8F0',
-                    backgroundColor: mentionScope === 'all' ? '#1B4565' : '#F8FAFC',
-                    color: mentionScope === 'all' ? '#FFFFFF' : '#475569',
-                    fontSize: '11px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Discussions équipe ({allMentionsCount})
+                  <MessageSquare size={11} />
+                  <span>Écrire →</span>
                 </button>
               </div>
             )}
 
             {/* LISTE DES NOTIFICATIONS */}
-            <div style={{ flex: 1, overflowY: 'auto', padding: '14px 16px 24px 16px', display: 'flex', flexDirection: 'column', gap: '9px' }}>
+            <div style={{ flex: 1, overflowY: 'auto', padding: '12px 16px 24px 16px', display: 'flex', flexDirection: 'column', gap: '9px' }}>
               {loading && items.length === 0 ? (
                 <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '10px', color: '#64748B', padding: '48px 16px' }}>
                   <Loader2 size={24} className="animate-spin" color="#39A9DC" />
@@ -1136,34 +833,37 @@ export default function InboxDrawer({
                 </div>
               ) : visibleTabItems.length === 0 ? (
                 <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '48px 20px', gap: '10px' }}>
-                  <PennylaneEmptyIllustration />
+                  <EmptyInboxIllustration />
                   <div style={{ fontSize: '16px', fontWeight: 800, color: '#0F172A' }}>
                     Vous êtes à jour !
                   </div>
                   <p style={{ margin: 0, fontSize: '12.5px', color: '#64748B', maxWidth: '280px', lineHeight: 1.5 }}>
-                    {onlyUnread && totalTabItemsIncludingRead > 0
-                      ? `Aucune notification non lue ici (${totalTabItemsIncludingRead} déjà lue${totalTabItemsIncludingRead > 1 ? 's' : ''}).`
-                      : activeTab === 'mentions' && mentionScope === 'direct' && allMentionsCount > 0
+                    {activeTab === 'mentions' && mentionScope === 'internal'
+                      ? 'Aucune discussion interne publiée pour le moment.'
+                      : activeTab === 'mentions'
                         ? 'Aucune nouvelle @mention personnelle pour le moment.'
-                        : 'Rien à signaler dans cet onglet pour le moment.'}
+                        : 'Rien à signaler dans cet onglet pour vos Hubs affichés.'}
                   </p>
-                  {onlyUnread && totalTabItemsIncludingRead > 0 && (
+                  {activeTab === 'mentions' && (
                     <button
                       type="button"
-                      onClick={() => setOnlyUnread(false)}
+                      onClick={() => {
+                        onClose();
+                        onNavigateView('comm_interne');
+                      }}
                       style={{
-                        marginTop: '6px',
-                        padding: '6px 13px',
-                        borderRadius: '8px',
-                        border: '1px solid #CBD5E1',
-                        backgroundColor: '#FFFFFF',
-                        color: '#1B4565',
+                        marginTop: '4px',
+                        padding: '7px 14px',
+                        borderRadius: '9px',
+                        border: 'none',
+                        backgroundColor: '#1B4565',
+                        color: '#FFFFFF',
                         fontSize: '12px',
-                        fontWeight: 700,
+                        fontWeight: 800,
                         cursor: 'pointer',
                       }}
                     >
-                      Afficher aussi les lues
+                      Ouvrir Communication Interne →
                     </button>
                   )}
                 </div>
@@ -1180,8 +880,7 @@ export default function InboxDrawer({
                           ? '#10B981'
                           : '#0097D7';
 
-                  const hasDetails = Array.isArray(item.details) && item.details.length > 0;
-                  const isDetailsOpen = Boolean(expandedAlertIds[item.id]);
+                  const isAlertCard = item.tab === 'alerts';
 
                   return (
                     <div
@@ -1189,9 +888,9 @@ export default function InboxDrawer({
                       style={{
                         borderRadius: '13px',
                         border: isRead ? '1px solid #E2E8F0' : '1px solid #B7D8EA',
-                        borderLeft: hasDetails ? `4px solid ${sevDotColor}` : undefined,
+                        borderLeft: isAlertCard ? `4px solid ${sevDotColor}` : undefined,
                         backgroundColor: isRead ? '#FFFFFF' : '#F6FBFE',
-                        padding: '12px 13px',
+                        padding: '12px 14px',
                         transition: 'border-color 0.15s ease, background-color 0.15s ease',
                         display: 'flex',
                         flexDirection: 'column',
@@ -1199,14 +898,7 @@ export default function InboxDrawer({
                       }}
                     >
                       <div
-                        onClick={() => {
-                          if (hasDetails) {
-                            setExpandedAlertIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }));
-                            if (!isRead) markRead(item.id, true);
-                          } else {
-                            handleItemClick(item);
-                          }
-                        }}
+                        onClick={() => handleOpenInHub(item)}
                         style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer' }}
                       >
                         {/* Avatar ou icône */}
@@ -1260,8 +952,6 @@ export default function InboxDrawer({
                           >
                             {item.severity === 'critical' || item.severity === 'warning' ? (
                               <AlertTriangle size={15} />
-                            ) : item.tab === 'news' ? (
-                              <Sparkles size={15} />
                             ) : (
                               <Info size={15} />
                             )}
@@ -1282,7 +972,7 @@ export default function InboxDrawer({
                           </div>
                         )}
 
-                        {/* Contenu principal */}
+                        {/* Contenu principal — PLUS DE BADGE CHIFFRÉ SUR LES CARTES D'ALERTE */}
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '3px' }}>
                             <span
@@ -1294,7 +984,7 @@ export default function InboxDrawer({
                                 color: '#1B4565',
                                 fontSize: '10px',
                                 fontWeight: 800,
-                                maxWidth: '210px',
+                                maxWidth: '240px',
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
                                 whiteSpace: 'nowrap',
@@ -1302,42 +992,66 @@ export default function InboxDrawer({
                             >
                               {item.hubLabel}
                             </span>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                              {typeof item.count === 'number' && item.count > 0 && (
-                                <span
-                                  style={{
-                                    minWidth: '22px',
-                                    height: '20px',
-                                    padding: '0 7px',
-                                    borderRadius: '999px',
-                                    backgroundColor: `${sevDotColor}18`,
-                                    color: sevDotColor,
-                                    fontSize: '11px',
-                                    fontWeight: 900,
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                  }}
-                                >
-                                  {item.count}
-                                </span>
-                              )}
-                              {hasDetails && (
-                                <span style={{ color: '#64748B', display: 'inline-flex', alignItems: 'center' }}>
-                                  {isDetailsOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                                </span>
-                              )}
-                              {item.createdAt && !hasDetails && (
-                                <span style={{ fontSize: '10.5px', color: '#94A3B8', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+                              {item.createdAt && !isAlertCard && (
+                                <span style={{ fontSize: '10.5px', color: '#94A3B8', fontWeight: 600, whiteSpace: 'nowrap', marginRight: '2px' }}>
                                   {formatRelativeDateFr(item.createdAt)}
                                 </span>
                               )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  markRead(item.id, !isRead);
+                                }}
+                                title={isRead ? 'Marquer comme non lu' : 'Marquer comme lu'}
+                                aria-label={isRead ? 'Marquer comme non lu' : 'Marquer comme lu'}
+                                style={{
+                                  width: '24px',
+                                  height: '24px',
+                                  borderRadius: '7px',
+                                  border: isRead ? '1px solid #BAE6FD' : '1px solid #E2E8F0',
+                                  backgroundColor: isRead ? '#EBF6FC' : '#FFFFFF',
+                                  color: isRead ? '#0284C7' : '#64748B',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  cursor: 'pointer',
+                                  padding: 0,
+                                }}
+                              >
+                                <Check size={12} strokeWidth={2.6} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleHidden(item.id, true);
+                                }}
+                                title="Archiver / Retirer de la boîte (réversible)"
+                                aria-label="Archiver cette notification"
+                                style={{
+                                  width: '24px',
+                                  height: '24px',
+                                  borderRadius: '7px',
+                                  border: '1px solid #E2E8F0',
+                                  backgroundColor: '#FFFFFF',
+                                  color: '#64748B',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  cursor: 'pointer',
+                                  padding: 0,
+                                }}
+                              >
+                                <Archive size={12} />
+                              </button>
                             </div>
                           </div>
 
                           <div
                             style={{
-                              fontSize: '12.5px',
+                              fontSize: '13px',
                               fontWeight: isRead ? 700 : 800,
                               color: '#0F172A',
                               lineHeight: 1.35,
@@ -1346,16 +1060,37 @@ export default function InboxDrawer({
                             {item.title}
                           </div>
 
-                          {item.tab === 'todo' && item.author ? (
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                flexWrap: 'wrap',
-                                gap: '6px',
-                                marginTop: '6px',
-                              }}
-                            >
+                          {isAlertCard ? (
+                            item.sourceBoardName ? (
+                              <div style={{ fontSize: '11px', color: '#64748B', marginTop: '2px', fontWeight: 600 }}>
+                                {item.sourceBoardName}
+                              </div>
+                            ) : null
+                          ) : item.tab === 'todo' && item.isDirectAssignment && !item.author ? (
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginTop: '5px' }}>
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '2px 9px',
+                                  borderRadius: '999px',
+                                  backgroundColor: '#FEF3C7',
+                                  color: '#92400E',
+                                  fontSize: '11px',
+                                  fontWeight: 800,
+                                }}
+                              >
+                                Assigné à vous
+                              </span>
+                              {item.sourceBoardName && (
+                                <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>
+                                  {item.sourceBoardName}
+                                </span>
+                              )}
+                            </div>
+                          ) : item.tab === 'todo' && item.author ? (
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
                               {(() => {
                                 const tone = getAvatarColor(item.author);
                                 return (
@@ -1392,20 +1127,6 @@ export default function InboxDrawer({
                                   </span>
                                 );
                               })()}
-                              {item.subtitle && item.subtitle.includes('·') && (
-                                <span
-                                  style={{
-                                    fontSize: '11px',
-                                    fontWeight: 700,
-                                    color: item.severity === 'critical' ? '#B91C1C' : '#475569',
-                                    backgroundColor: item.severity === 'critical' ? '#FEE2E2' : '#F1F5F9',
-                                    padding: '2px 8px',
-                                    borderRadius: '999px',
-                                  }}
-                                >
-                                  {item.subtitle.split('·').slice(1).join('·').trim()}
-                                </span>
-                              )}
                             </div>
                           ) : item.subtitle ? (
                             <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px', fontWeight: 600 }}>
@@ -1432,99 +1153,83 @@ export default function InboxDrawer({
                         </div>
                       </div>
 
-                      {/* Liste détaillée dépliable (style accordéon Alertes & Rappels) */}
-                      {hasDetails && isDetailsOpen && item.details && (
-                        <div
-                          style={{
-                            borderRadius: '10px',
-                            border: '1px solid #E2E8F0',
-                            backgroundColor: '#FFFFFF',
-                            maxHeight: '220px',
-                            overflowY: 'auto',
-                            display: 'flex',
-                            flexDirection: 'column',
-                          }}
-                        >
-                          {item.details.map((det, idx) => (
-                            <div
-                              key={`${det.id}-${idx}`}
-                              onClick={() => {
-                                if (det.mondayItemId) {
-                                  try {
-                                    monday.execute('openItemCard', { itemId: Number(det.mondayItemId) });
-                                  } catch {
-                                    if (det.mondayBoardId) {
-                                      window.open(`https://groupefacility.monday.com/boards/${det.mondayBoardId}/pulses/${det.mondayItemId}`, '_blank', 'noopener,noreferrer');
-                                    }
-                                  }
-                                }
-                              }}
-                              style={{
-                                padding: '8px 10px',
-                                borderTop: idx > 0 ? '1px solid #F1F5F9' : 'none',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                gap: '8px',
-                                cursor: det.mondayItemId ? 'pointer' : 'default',
-                              }}
-                            >
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#0F172A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {det.title}
-                                </div>
-                                {det.meta && (
-                                  <div style={{ fontSize: '10.5px', color: '#64748B', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {det.meta}
-                                  </div>
-                                )}
-                              </div>
-                              {det.badge && (
-                                <span
-                                  style={{
-                                    padding: '2px 7px',
-                                    borderRadius: '6px',
-                                    backgroundColor: '#F1F5F9',
-                                    color: '#334155',
-                                    fontSize: '10px',
-                                    fontWeight: 700,
-                                    whiteSpace: 'nowrap',
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  {det.badge}
-                                </span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* Barre d'actions discrète */}
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', paddingLeft: hasDetails ? '2px' : '42px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          {hasDetails && item.targetView && (
+                      {/* Barre d'actions épurée : Hub dédié, ou ouverture directe de la fiche / du tableau Monday */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', paddingLeft: '42px', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          {item.targetView ? (
                             <button
                               type="button"
-                              onClick={() => handleItemClick(item)}
+                              onClick={() => handleOpenInHub(item)}
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px',
-                                padding: '3px 9px',
-                                borderRadius: '6px',
+                                padding: '5px 10px',
+                                borderRadius: '8px',
                                 border: '1px solid #B7D8EA',
                                 backgroundColor: '#EBF6FC',
                                 color: '#1B4565',
-                                fontSize: '10.5px',
+                                fontSize: '11px',
                                 fontWeight: 800,
                                 cursor: 'pointer',
                               }}
                             >
-                              <span>Ouvrir dans le Hub →</span>
+                              <span>
+                                {item.isInternalDiscussion ? 'Ouvrir la discussion →' : 'Ouvrir dans le Hub →'}
+                              </span>
                             </button>
-                          )}
-                          {item.tab === 'mentions' && item.mondayUpdateId && (
+                          ) : (item.mondayItemId || item.mondayBoardId || item.sourceBoardId) ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenInHub(item)}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '5px 10px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #B7D8EA',
+                                  backgroundColor: '#EBF6FC',
+                                  color: '#1B4565',
+                                  fontSize: '11px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <span>
+                                  {item.mondayItemId ? 'Ouvrir la fiche Monday' : 'Ouvrir le tableau Monday'}
+                                </span>
+                                <ExternalLink size={11} />
+                              </button>
+                              {item.mondayItemId && (item.mondayBoardId || item.sourceBoardId) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    markRead(item.id, true);
+                                    openMondayBoard(item.mondayBoardId || item.sourceBoardId);
+                                  }}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '4px 8px',
+                                    borderRadius: '7px',
+                                    border: '1px solid #E2E8F0',
+                                    backgroundColor: '#FFFFFF',
+                                    color: '#475569',
+                                    fontSize: '10.5px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <span>Tableau</span>
+                                  <ExternalLink size={10} />
+                                </button>
+                              )}
+                            </>
+                          ) : null}
+                          {item.tab === 'mentions' && item.mondayUpdateId && !item.isInternalDiscussion && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1535,8 +1240,8 @@ export default function InboxDrawer({
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px',
-                                padding: '3px 8px',
-                                borderRadius: '6px',
+                                padding: '4px 8px',
+                                borderRadius: '7px',
                                 border: '1px solid #CBD5E1',
                                 backgroundColor: '#FFFFFF',
                                 color: '#1B4565',
@@ -1549,19 +1254,19 @@ export default function InboxDrawer({
                               <span>Répondre</span>
                             </button>
                           )}
-                          {item.mondayItemId && (
+                          {item.targetView && item.mondayItemId && !isAlertCard && !item.isInternalDiscussion && (
                             <button
                               type="button"
                               onClick={() => {
                                 markRead(item.id, true);
-                                openMondayItem(item);
+                                openMondayItem(item.mondayItemId, item.mondayBoardId);
                               }}
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px',
-                                padding: '3px 8px',
-                                borderRadius: '6px',
+                                padding: '4px 8px',
+                                borderRadius: '7px',
                                 border: '1px solid #E2E8F0',
                                 backgroundColor: '#FFFFFF',
                                 color: '#475569',
@@ -1570,27 +1275,11 @@ export default function InboxDrawer({
                                 cursor: 'pointer',
                               }}
                             >
-                              <span>Ouvrir</span>
+                              <span>Monday</span>
                               <ExternalLink size={10} />
                             </button>
                           )}
                         </div>
-
-                        <button
-                          type="button"
-                          onClick={() => markRead(item.id, !isRead)}
-                          style={{
-                            border: 'none',
-                            backgroundColor: 'transparent',
-                            color: '#64748B',
-                            fontSize: '10.5px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                            padding: '2px 4px',
-                          }}
-                        >
-                          {isRead ? 'Marquer non lu' : 'Marquer lu ✓'}
-                        </button>
                       </div>
 
                       {replyFeedback[item.id] && (
@@ -1599,97 +1288,196 @@ export default function InboxDrawer({
                         </div>
                       )}
 
-                      {/* Zone de réponse inline directe vers Monday avec auto-complétion @Collaborateur */}
                       {replyOpenId === item.id && (
-                        <div style={{ paddingLeft: '42px', marginTop: '2px' }}>
+                        <div style={{ paddingLeft: '42px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                           <div style={{ position: 'relative' }}>
                             <MentionPickerPopover
                               candidates={replyMentionSuggestions}
                               activeIndex={replyMentionIdx}
                               onActiveIndexChange={setReplyMentionIdx}
                               onSelect={insertReplyMention}
-                              placement="top"
-                              maxWidth="340px"
+                              placement="bottom"
                             />
-                            <div style={{ display: 'flex', gap: '6px' }}>
-                              <input
-                                type="text"
-                                value={replyText}
-                                onChange={(e) => {
-                                  setReplyText(e.target.value);
-                                  setReplyMentionIdx(0);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (replyMentionSuggestions.length > 0) {
-                                    if (e.key === 'ArrowDown') {
-                                      e.preventDefault();
-                                      setReplyMentionIdx((p) => (p + 1) % replyMentionSuggestions.length);
-                                      return;
-                                    }
-                                    if (e.key === 'ArrowUp') {
-                                      e.preventDefault();
-                                      setReplyMentionIdx((p) => (p - 1 + replyMentionSuggestions.length) % replyMentionSuggestions.length);
-                                      return;
-                                    }
-                                    if (e.key === 'Enter' || e.key === 'Tab') {
-                                      e.preventDefault();
-                                      const picked = replyMentionSuggestions[Math.min(replyMentionIdx, replyMentionSuggestions.length - 1)];
-                                      if (picked) insertReplyMention(picked);
-                                      return;
-                                    }
-                                  }
-                                  if (e.key === 'Enter' && replyMentionSuggestions.length === 0) {
-                                    e.preventDefault();
-                                    void handleSendReply(item);
-                                  }
-                                }}
-                                placeholder="Répondre… (tapez @ pour mentionner)"
-                                style={{
-                                  flex: 1,
-                                  padding: '6px 10px',
-                                  borderRadius: '8px',
-                                  border: '1.5px solid #39A9DC',
-                                  fontSize: '12px',
-                                  outline: 'none',
-                                }}
-                              />
-                              <button
-                                type="button"
-                              disabled={sendingReply || !replyText.trim()}
-                              onClick={() => void handleSendReply(item)}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                padding: '6px 10px',
-                                borderRadius: '8px',
-                                border: 'none',
-                                backgroundColor: '#1B4565',
-                                color: '#FFFFFF',
-                                fontSize: '11px',
-                                fontWeight: 800,
-                                cursor: sendingReply ? 'wait' : 'pointer',
-                                opacity: !replyText.trim() ? 0.5 : 1,
+                            <textarea
+                              value={replyText}
+                              onChange={(e) => {
+                                setReplyText(e.target.value);
+                                setReplyMentionIdx(0);
                               }}
-                            >
-                                {sendingReply ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
-                              </button>
-                            </div>
+                              onKeyDown={(e) => {
+                                if (replyMentionSuggestions.length > 0) {
+                                  if (e.key === 'ArrowDown') {
+                                    e.preventDefault();
+                                    setReplyMentionIdx((i) => (i + 1) % replyMentionSuggestions.length);
+                                    return;
+                                  }
+                                  if (e.key === 'ArrowUp') {
+                                    e.preventDefault();
+                                    setReplyMentionIdx((i) => (i - 1 + replyMentionSuggestions.length) % replyMentionSuggestions.length);
+                                    return;
+                                  }
+                                  if (e.key === 'Enter' || e.key === 'Tab') {
+                                    e.preventDefault();
+                                    insertReplyMention(replyMentionSuggestions[replyMentionIdx] || replyMentionSuggestions[0]);
+                                    return;
+                                  }
+                                }
+                              }}
+                              rows={2}
+                              placeholder="Répondre dans le fil Monday… (tapez @ pour mentionner)"
+                              style={{
+                                width: '100%',
+                                padding: '7px 9px',
+                                borderRadius: '8px',
+                                border: '1px solid #CBD5E1',
+                                fontSize: '12px',
+                                fontFamily: 'inherit',
+                                outline: 'none',
+                                boxSizing: 'border-box',
+                              }}
+                            />
                           </div>
                           <MentionedChipsBar
                             text={replyText}
                             users={directoryUsers}
                             onRemove={(u) => setReplyText((prev) => removeMentionFromValue(prev, u))}
                           />
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px' }}>
+                            <button
+                              type="button"
+                              onClick={() => setReplyOpenId(null)}
+                              style={{ padding: '4px 9px', borderRadius: '7px', border: '1px solid #E2E8F0', backgroundColor: '#FFFFFF', color: '#64748B', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
+                            >
+                              Annuler
+                            </button>
+                            <button
+                              type="button"
+                              disabled={sendingReply || !replyText.trim()}
+                              onClick={() => void handleSendReply(item)}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 10px', borderRadius: '7px', border: 'none', backgroundColor: '#1B4565', color: '#FFFFFF', fontSize: '11px', fontWeight: 800, cursor: 'pointer', opacity: sendingReply || !replyText.trim() ? 0.55 : 1 }}
+                            >
+                              <Send size={11} />
+                              <span>{sendingReply ? 'Envoi…' : 'Envoyer'}</span>
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
                   );
                 })
               )}
+
+              {/* Pied discret pour réafficher en 1 clic les éléments masqués de cet onglet */}
+              {hiddenItemsForActiveTab.length > 0 && (
+                <div
+                  style={{
+                    marginTop: '6px',
+                    padding: '9px 12px',
+                    borderRadius: '11px',
+                    border: '1px dashed #CBD5E1',
+                    backgroundColor: '#F8FAFC',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', fontWeight: 700, color: '#64748B' }}>
+                      <Archive size={12} />
+                      <span>
+                        {hiddenItemsForActiveTab.length} notification{hiddenItemsForActiveTab.length > 1 ? 's' : ''} archivée{hiddenItemsForActiveTab.length > 1 ? 's' : ''}
+                      </span>
+                    </span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '10px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowHiddenList((v) => !v)}
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: '#1B4565',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          padding: 0,
+                        }}
+                      >
+                        {showHiddenList ? 'Replier' : 'Voir'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={unhideAllInActiveTab}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          border: 'none',
+                          background: 'transparent',
+                          color: '#0097D7',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          padding: 0,
+                        }}
+                      >
+                        <Eye size={11} />
+                        <span>Tout réafficher</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {showHiddenList && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', paddingTop: '4px', borderTop: '1px solid #E2E8F0' }}>
+                      {hiddenItemsForActiveTab.map((h) => (
+                        <div
+                          key={h.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '8px',
+                            padding: '6px 8px',
+                            borderRadius: '8px',
+                            backgroundColor: '#FFFFFF',
+                            border: '1px solid #E2E8F0',
+                          }}
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#334155', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {h.title}
+                            </div>
+                            <div style={{ fontSize: '10px', color: '#94A3B8', fontWeight: 600 }}>
+                              {h.hubLabel}{h.sourceBoardName ? ` · ${h.sourceBoardName}` : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleHidden(h.id, false)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '4px 8px',
+                              borderRadius: '7px',
+                              border: '1px solid #B7D8EA',
+                              backgroundColor: '#EBF6FC',
+                              color: '#1B4565',
+                              fontSize: '10.5px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <Eye size={11} />
+                            <span>Réafficher</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-          </>
-        )}
       </aside>
     </div>
   );

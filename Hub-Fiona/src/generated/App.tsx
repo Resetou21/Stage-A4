@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import {
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ClipboardCheck,
   ExternalLink,
@@ -299,6 +300,38 @@ export default function App() {
     },
   ];
 
+  const tabNavRef = useRef<HTMLElement>(null);
+  const tabBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [canScrollTabsLeft, setCanScrollTabsLeft] = useState(false);
+  const [canScrollTabsRight, setCanScrollTabsRight] = useState(false);
+
+  const checkTabScroll = useCallback(() => {
+    const el = tabNavRef.current;
+    if (!el) return;
+    setCanScrollTabsLeft(el.scrollLeft > 6);
+    setCanScrollTabsRight(el.scrollWidth - el.scrollLeft - el.clientWidth > 10);
+  }, []);
+
+  useEffect(() => {
+    checkTabScroll();
+    const t = window.setTimeout(checkTabScroll, 220);
+    window.addEventListener('resize', checkTabScroll);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener('resize', checkTabScroll);
+    };
+  }, [checkTabScroll]);
+
+  useEffect(() => {
+    const btn = tabBtnRefs.current[activeTab];
+    const nav = tabNavRef.current;
+    if (btn && nav && nav.scrollWidth > nav.clientWidth + 4) {
+      btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+    const t = window.setTimeout(checkTabScroll, 220);
+    return () => window.clearTimeout(t);
+  }, [activeTab, checkTabScroll]);
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <Toaster position="bottom-right" richColors />
@@ -313,7 +346,7 @@ export default function App() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="truncate text-base font-extrabold tracking-tight text-[#0B2D48] sm:text-lg">
-                  Hub QHSE — Fiona
+                  Hub QHSE
                 </h1>
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-800 border border-amber-300">
                   TEST
@@ -338,39 +371,73 @@ export default function App() {
           </div>
         </div>
 
-        {/* Navigation onglets style Hub Animatrices (sans scrollbar horizontale) */}
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 border-t border-slate-100">
-          <nav className="flex flex-wrap items-center gap-x-5 gap-y-1 py-1">
-            {tabs.map((t) => {
-              const active = activeTab === t.key;
-              return (
+        {/* Navigation onglets unifiée (défilement horizontal tactile fluide sur téléphone) */}
+        <div className="mx-auto max-w-6xl px-3 sm:px-6 border-t border-slate-100">
+          <div className="relative flex items-center">
+            {canScrollTabsLeft && (
+              <div className="pointer-events-none absolute left-0 inset-y-0 z-10 flex items-center pr-4 bg-gradient-to-r from-white via-white/95 to-transparent">
                 <button
-                  key={t.key}
                   type="button"
-                  onClick={() => setActiveTab(t.key)}
-                  className={`relative inline-flex items-center gap-1.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
-                    active
-                      ? 'text-[#0097D7]'
-                      : 'text-[#0B2D48]/80 hover:text-[#0097D7]'
-                  }`}
+                  onClick={() => tabNavRef.current?.scrollBy({ left: -160, behavior: 'smooth' })}
+                  aria-label="Onglets précédents"
+                  className="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-full border border-sky-200 bg-sky-50 text-[#0B2D48] hover:bg-sky-100 cursor-pointer"
                 >
-                  <span>{t.label}</span>
-                  {typeof t.badge === 'number' && t.badge > 0 && (
-                    <span
-                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-extrabold ${
-                        t.badgeTone || 'bg-slate-100 text-slate-700'
-                      }`}
-                    >
-                      {t.badge}
-                    </span>
-                  )}
-                  {active && (
-                    <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#0097D7]" />
-                  )}
+                  <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
-              );
-            })}
-          </nav>
+              </div>
+            )}
+            <nav
+              ref={tabNavRef}
+              onScroll={checkTabScroll}
+              aria-label="Navigation Hub QHSE"
+              className="flex flex-nowrap items-center gap-x-5 overflow-x-auto no-scrollbar py-0.5 flex-1 min-w-0"
+            >
+              {tabs.map((t) => {
+                const active = activeTab === t.key;
+                return (
+                  <button
+                    key={t.key}
+                    ref={(el) => {
+                      tabBtnRefs.current[t.key] = el;
+                    }}
+                    type="button"
+                    onClick={() => setActiveTab(t.key)}
+                    className={`relative shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 py-2.5 text-xs font-bold transition-colors cursor-pointer ${
+                      active
+                        ? 'text-[#0097D7]'
+                        : 'text-[#0B2D48]/80 hover:text-[#0097D7]'
+                    }`}
+                  >
+                    <span>{t.label}</span>
+                    {typeof t.badge === 'number' && t.badge > 0 && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.2 text-[10px] font-extrabold ${
+                          t.badgeTone || 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {t.badge}
+                      </span>
+                    )}
+                    {active && (
+                      <span className="absolute inset-x-0 bottom-0 h-[2.5px] rounded-full bg-[#0097D7]" />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+            {canScrollTabsRight && (
+              <div className="pointer-events-none absolute right-0 inset-y-0 z-10 flex items-center pl-4 bg-gradient-to-l from-white via-white/95 to-transparent">
+                <button
+                  type="button"
+                  onClick={() => tabNavRef.current?.scrollBy({ left: 160, behavior: 'smooth' })}
+                  aria-label="Onglets suivants"
+                  className="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-full border border-sky-200 bg-sky-50 text-[#0B2D48] hover:bg-sky-100 cursor-pointer"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 

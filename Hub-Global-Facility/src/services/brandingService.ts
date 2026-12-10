@@ -18,6 +18,7 @@ export type BrandingSlotKey =
   | 'finance'
   | 'salaries'
   | 'qhse'
+  | 'bdese'
   | '__custom_hubs__'
   | '__roadmap_config__';
 

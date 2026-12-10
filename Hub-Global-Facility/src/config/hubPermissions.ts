@@ -8,7 +8,8 @@ export type HubKey =
   | 'commercial'
   | 'finance'
   | 'salaries'
-  | 'qhse';
+  | 'qhse'
+  | 'bdese';
 
 export type ViewId =
   | 'home'
@@ -24,12 +25,16 @@ export type ViewId =
   | 'comm_lea'
   | 'comm_alertes'
   | 'comm_studio'
+  | 'comm_interne'
+  | 'alertes_globales'
   | 'direction_vincent'
   | 'finance_direction'
   | 'commercial_contrats'
   | 'prospection_brevo'
+  | 'hub_francois'
   | 'salaries_rh'
-  | 'qhse_fiona';
+  | 'qhse_fiona'
+  | 'bdese_rh';
 
 export const PERMISSIONS_BOARD_ID = 5108553085;
 export const PERMISSIONS_BOARD_URL = `https://groupefacility.monday.com/boards/${PERMISSIONS_BOARD_ID}`;
@@ -51,6 +56,7 @@ export const PERMISSIONS_COLUMN_IDS = {
   finance: 'boolean_mm9gahq0',
   salaries: 'boolean_mm9grt24',
   qhse: 'boolean_mm9ms244',
+  bdese: 'boolean_mm9x6ntk',
 } as const;
 
 export const HUB_DEFINITIONS: Array<{
@@ -165,7 +171,7 @@ export const HUB_DEFINITIONS: Array<{
   },
   {
     key: 'qhse',
-    label: 'QHSE & Sécurité (Fiona)',
+    label: 'Hub QHSE',
     shortLabel: 'QHSE',
     columnId: PERMISSIONS_COLUMN_IDS.qhse,
     image: './images/hub-atelier.jpg',
@@ -173,6 +179,17 @@ export const HUB_DEFINITIONS: Array<{
     bgLight: '#E6F9F1',
     description: 'Suivi AT/MP, jours sans accident, PA QSE, Plans de Prévention & Trousses QR Codes',
     defaultView: 'qhse_fiona',
+  },
+  {
+    key: 'bdese',
+    label: 'Hub BDESE & Indicateurs Sociaux',
+    shortLabel: 'BDESE',
+    columnId: PERMISSIONS_COLUMN_IDS.bdese,
+    image: './images/hub-salaries.jpg',
+    accentColor: '#0F766E',
+    bgLight: '#F0FDFA',
+    description: 'Base de Données Économiques, Sociales et Environnementales : Effectifs, Turnover, Absentéisme, DOETH & Égalité Pro',
+    defaultView: 'bdese_rh',
   },
 ];
 
@@ -192,10 +209,14 @@ export const VIEW_TO_HUB_KEY: Record<ViewId, HubKey | null> = {
   comm_lea: 'communication',
   comm_alertes: 'communication',
   comm_studio: null,
+  comm_interne: null,
+  alertes_globales: null,
   direction_vincent: 'direction',
   finance_direction: 'finance',
   commercial_contrats: 'commercial',
-  prospection_brevo: 'commercial',
+  prospection_brevo: 'communication',
+  hub_francois: 'commercial',
   salaries_rh: 'salaries',
   qhse_fiona: 'qhse',
+  bdese_rh: 'bdese',
 };
