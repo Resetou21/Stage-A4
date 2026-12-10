@@ -2,6 +2,163 @@ import { callMondayApi, clearBoardCache } from '@api/mondayApi';
 
 export const BOARD_TROUSSES_ID = '5109024255'; // 🩹 Gestion des trousses de secours
 export const BOARD_TROUSSES_LOG_ID = '5109024266'; // 📋 Actions & Contrôles Trousses
+export const BOARD_VEHICULES_PARC_ID = '5092005027'; // ❎Suivi du parc véhicules
+export const BOARD_SALARIES_ANNIV_ID = '5108873404'; // 🎂 Anniversaires Salariés
+export const BOARD_SALARIES_RH_ID = '5108574616'; // 👥 Liste des Salariés
+
+export interface TrousseControleLog {
+  id: string;
+  date: string | null;
+  affecte: string;
+  contenuComplet: string;
+  peremptionConforme: string;
+  bonEtat: string;
+  idLisible: string;
+  commentaire: string;
+}
+
+export interface TrousseAssignmentOptions {
+  vehicules: Array<{ value: string; label: string; subtitle?: string }>;
+  salaries: Array<{ value: string; label: string }>;
+}
+
+let cachedAssignOpts: { ts: number; data: TrousseAssignmentOptions } | null = null;
+
+export async function fetchTrousseAssignmentOptions(): Promise<TrousseAssignmentOptions> {
+  if (cachedAssignOpts && Date.now() - cachedAssignOpts.ts < 5 * 60 * 1000) {
+    return cachedAssignOpts.data;
+  }
+  const q = `
+    query GetTrousseAssignOptions {
+      veh: boards(ids: [${BOARD_VEHICULES_PARC_ID}]) {
+        items_page(limit: 250) {
+          items {
+            id
+            name
+            group { id title }
+            column_values(ids: ["text_mm839fsd", "color_mm0p87t0", "text_mm0p386j", "text_mm5jnv99"]) {
+              id
+              text
+              ... on StatusValue { label }
+            }
+          }
+        }
+      }
+      sal: boards(ids: [${BOARD_SALARIES_ANNIV_ID}]) {
+        items_page(limit: 400) {
+          items { id name }
+        }
+      }
+      salRh: boards(ids: [${BOARD_SALARIES_RH_ID}]) {
+        items_page(limit: 400) {
+          items { id name }
+        }
+      }
+    }
+  `;
+  try {
+    const res: any = await callMondayApi(q);
+    const payload = res?.data ?? res;
+    const rawVeh: any[] = payload?.veh?.[0]?.items_page?.items || [];
+    const rawSalAnniv: any[] = payload?.sal?.[0]?.items_page?.items || [];
+    const rawSalRh: any[] = payload?.salRh?.[0]?.items_page?.items || [];
+
+    const vehicules: Array<{ value: string; label: string; subtitle?: string }> = [];
+    const seenVeh = new Set<string>();
+    for (const it of rawVeh) {
+      const grpTitle = String(it.group?.title || '').toLowerCase();
+      if (grpTitle.includes('restitu') || grpTitle.includes('vendu') || grpTitle.includes('sorti')) continue;
+      const cv: Record<string, any> = {};
+      for (const c of it.column_values || []) cv[c.id] = c;
+      const plaque = (cv['text_mm839fsd']?.text || it.name || '').trim();
+      if (!plaque || seenVeh.has(plaque.toUpperCase())) continue;
+      seenVeh.add(plaque.toUpperCase());
+      const marque = (cv['color_mm0p87t0']?.label || cv['color_mm0p87t0']?.text || '').trim();
+      const modele = (cv['text_mm0p386j']?.text || '').trim();
+      const titulaire = (cv['text_mm5jnv99']?.text || '').trim();
+      const extra = [marque, modele].filter(Boolean).join(' ');
+      const label = extra ? `${plaque} — ${extra}${titulaire ? ` (${titulaire})` : ''}` : plaque;
+      vehicules.push({ value: extra ? `${plaque} — ${extra}` : plaque, label, subtitle: titulaire || undefined });
+    }
+    vehicules.sort((a, b) => a.label.localeCompare(b.label, 'fr'));
+
+    const rawSal = rawSalAnniv.length > 0 ? rawSalAnniv : rawSalRh;
+    const salNames = Array.from(
+      new Set(rawSal.map((s) => String(s.name || '').trim()).filter((n) => n.length > 1))
+    ).sort((a, b) => a.localeCompare(b, 'fr'));
+
+    const data: TrousseAssignmentOptions = {
+      vehicules,
+      salaries: salNames.map((n) => ({ value: n, label: n })),
+    };
+    cachedAssignOpts = { ts: Date.now(), data };
+    return data;
+  } catch {
+    return { vehicules: [], salaries: [] };
+  }
+}
+
+export async function fetchLastControleForTrousse(numero: string): Promise<TrousseControleLog | null> {
+  const cleanNum = numero.trim().toUpperCase();
+  if (!cleanNum) return null;
+  const q = `
+    query GetTroussesLogs {
+      boards(ids: [${BOARD_TROUSSES_LOG_ID}]) {
+        items_page(limit: 200) {
+          items {
+            id
+            name
+            column_values(ids: [
+              "${LOG_COLS.numero}",
+              "${LOG_COLS.typeAction}",
+              "${LOG_COLS.affecte}",
+              "${LOG_COLS.date}",
+              "${LOG_COLS.contenuComplet}",
+              "${LOG_COLS.peremptionConforme}",
+              "${LOG_COLS.bonEtat}",
+              "${LOG_COLS.idLisible}",
+              "${LOG_COLS.commentaire}"
+            ]) {
+              id
+              text
+              ... on StatusValue { label }
+            }
+          }
+        }
+      }
+    }
+  `;
+  try {
+    const res: any = await callMondayApi(q);
+    const payload = res?.data ?? res;
+    const raw: any[] = payload?.boards?.[0]?.items_page?.items || [];
+    const matching = raw
+      .map((it) => {
+        const cv: Record<string, any> = {};
+        for (const c of it.column_values || []) cv[c.id] = c;
+        const num = (cv[LOG_COLS.numero]?.text || '').trim().toUpperCase();
+        const typeAction = (cv[LOG_COLS.typeAction]?.label || cv[LOG_COLS.typeAction]?.text || '').trim().toLowerCase();
+        return {
+          id: String(it.id),
+          num,
+          typeAction,
+          date: (cv[LOG_COLS.date]?.text || '').trim() || null,
+          affecte: (cv[LOG_COLS.affecte]?.text || '').trim(),
+          contenuComplet: (cv[LOG_COLS.contenuComplet]?.label || cv[LOG_COLS.contenuComplet]?.text || '').trim(),
+          peremptionConforme: (cv[LOG_COLS.peremptionConforme]?.label || cv[LOG_COLS.peremptionConforme]?.text || '').trim(),
+          bonEtat: (cv[LOG_COLS.bonEtat]?.label || cv[LOG_COLS.bonEtat]?.text || '').trim(),
+          idLisible: (cv[LOG_COLS.idLisible]?.label || cv[LOG_COLS.idLisible]?.text || '').trim(),
+          commentaire: (cv[LOG_COLS.commentaire]?.text || '').trim(),
+        };
+      })
+      .filter((r) => r.num === cleanNum && r.typeAction.includes('contr'))
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+    return matching[0] || null;
+  } catch {
+    return null;
+  }
+}
 
 export const TROUSSES_COLS = {
   type: 'color_mm9mvw87',

@@ -6,8 +6,6 @@ export const troussesPublicRouter = Router();
 
 const BOARD_TROUSSES_ID = '5109024255';
 const BOARD_TROUSSES_LOG_ID = '5109024266';
-const BOARD_SALARIES_ID = '5108873404';
-const BOARD_VEHICULES_ID = '5092005027';
 const FIONA_USER_ID = 96732481; // FIONA LUCAS — Responsable QHSE
 
 const COL = {
@@ -132,52 +130,7 @@ async function findTrousseByNumero(numero: string): Promise<TrousseDto | null> {
   return all.find((t) => t.numero.toUpperCase() === clean) || null;
 }
 
-// Cache léger 5 min pour les suggestions Salariés / Véhicules
-let suggestionsCache: { ts: number; salaries: string[]; vehicules: string[] } | null = null;
-const SUGGESTIONS_TTL_MS = 5 * 60 * 1000;
-
-async function getSuggestions(): Promise<{ salaries: string[]; vehicules: string[] }> {
-  if (suggestionsCache && Date.now() - suggestionsCache.ts < SUGGESTIONS_TTL_MS) {
-    return { salaries: suggestionsCache.salaries, vehicules: suggestionsCache.vehicules };
-  }
-  try {
-    const data = await mondayGraphQL<{
-      boards: Array<{ id: string; items_page?: { items?: Array<{ name: string }> } }>;
-    }>(
-      `query ($boardIds: [ID!]!) {
-        boards(ids: $boardIds) {
-          id
-          items_page(limit: 500) {
-            items { name }
-          }
-        }
-      }`,
-      { boardIds: [BOARD_SALARIES_ID, BOARD_VEHICULES_ID] }
-    );
-
-    const salSet = new Set<string>();
-    const vehSet = new Set<string>();
-
-    for (const b of data.boards || []) {
-      const names = (b.items_page?.items || [])
-        .map((i) => (i.name || '').trim())
-        .filter((n) => n.length > 0 && !/^(test|nouvel|élément)/i.test(n));
-      if (String(b.id) === BOARD_SALARIES_ID) {
-        names.forEach((n) => salSet.add(n));
-      } else if (String(b.id) === BOARD_VEHICULES_ID) {
-        names.forEach((n) => vehSet.add(n));
-      }
-    }
-
-    const salaries = Array.from(salSet).sort((a, b) => a.localeCompare(b, 'fr'));
-    const vehicules = Array.from(vehSet).sort((a, b) => a.localeCompare(b, 'fr'));
-    suggestionsCache = { ts: Date.now(), salaries, vehicules };
-    return { salaries, vehicules };
-  } catch (err) {
-    logger.warn('Impossible de charger les suggestions salariés/véhicules', { err: String(err) });
-    return { salaries: [], vehicules: [] };
-  }
-}
+// RGPD : aucune liste nominative de salariés ni de véhicules n'est exposée sur la page QR publique.
 
 async function createTrousseSubitem(params: {
   parentItemId: string;
@@ -254,11 +207,11 @@ troussesPublicRouter.get('/api/trousses', async (_req: Request, res: Response) =
 troussesPublicRouter.get('/api/trousse/:numero', async (req: Request, res: Response) => {
   try {
     const numero = String(req.params.numero || '').trim();
-    const [trousse, suggestions] = await Promise.all([findTrousseByNumero(numero), getSuggestions()]);
+    const trousse = await findTrousseByNumero(numero);
     if (!trousse) {
       return res.status(404).json({ ok: false, error: `La trousse « ${numero} » est introuvable.` });
     }
-    return res.status(200).json({ ok: true, trousse, suggestions });
+    return res.status(200).json({ ok: true, trousse });
   } catch (err: any) {
     logger.error('Erreur GET /api/trousse/:numero', { message: err?.message });
     return res.status(500).json({ ok: false, error: 'Service momentanément indisponible. Réessayez dans un instant.' });
@@ -544,9 +497,66 @@ function renderTroussePageHtml(initialNumero: string): string {
       border-top: 1px solid #F1F5F9;
       font-size: 12px;
     }
-    .meta-box { background: #F8FAFC; border-radius: 10px; padding: 8px 10px; }
-    .meta-lbl { font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--muted); letter-spacing: 0.04em; }
-    .meta-val { font-size: 13px; font-weight: 700; color: var(--text); margin-top: 2px; word-break: break-word; }
+    .meta-box { background: #F8FAFC; border-radius: 11px; padding: 9px 11px; border: 1px solid #EEF2F6; }
+    .meta-lbl { font-size: 10px; font-weight: 800; text-transform: uppercase; color: var(--muted); letter-spacing: 0.04em; }
+    .meta-val { font-size: 13px; font-weight: 800; color: var(--navy); margin-top: 2px; word-break: break-word; }
+    .meta-sub { font-size: 11px; color: var(--muted); margin-top: 2px; font-weight: 600; }
+    .note-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: #F0F9FF;
+      border: 1px solid #BAE6FD;
+      font-size: 12px;
+      color: #0C4A6E;
+      font-weight: 600;
+      display: none;
+    }
+    .note-box.show { display: block; }
+    .note-box.warn { background: #FEF2F2; border-color: #FECACA; color: #991B1B; }
+    .success-card {
+      text-align: center;
+      padding: 26px 18px;
+      display: none;
+    }
+    .success-card.show { display: block; }
+    .success-icon {
+      width: 58px;
+      height: 58px;
+      border-radius: 999px;
+      background: #DCFCE7;
+      color: #059669;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+      margin-bottom: 12px;
+      border: 2px solid #86EFAC;
+    }
+    .success-title { margin: 0 0 6px; font-size: 18px; font-weight: 900; color: #065F46; }
+    .success-text { margin: 0 0 14px; font-size: 13.5px; color: #334155; font-weight: 600; line-height: 1.5; }
+    .success-recap {
+      text-align: left;
+      background: #F8FAFC;
+      border: 1px solid #E2E8F0;
+      border-radius: 12px;
+      padding: 11px 13px;
+      font-size: 12.5px;
+      color: #334155;
+      margin-bottom: 14px;
+    }
+    .secondary-link {
+      appearance: none;
+      border: 1px solid #CBD5E1;
+      background: #FFFFFF;
+      color: #475569;
+      border-radius: 11px;
+      padding: 9px 14px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .secondary-link:hover { background: #F8FAFC; color: var(--navy); }
 
     .tabs {
       display: grid;
@@ -830,20 +840,38 @@ function renderTroussePageHtml(initialNumero: string): string {
           <div class="meta-box">
             <div class="meta-lbl">Affectation</div>
             <div class="meta-val" id="tAffecte">En stock agence</div>
+            <div class="meta-sub" id="tDateAttrib"></div>
+          </div>
+          <div class="meta-box">
+            <div class="meta-lbl">Dernier contrôle</div>
+            <div class="meta-val" id="tDernier">—</div>
           </div>
           <div class="meta-box">
             <div class="meta-lbl">Prochain contrôle</div>
             <div class="meta-val" id="tProchain">—</div>
           </div>
+          <div class="meta-box">
+            <div class="meta-lbl">Dernière utilisation</div>
+            <div class="meta-val" id="tDerniereUtil">Aucune</div>
+          </div>
         </div>
+        <div class="note-box" id="tCommentBox"></div>
       </section>
 
-      <div class="tabs">
-        <button type="button" class="tab-btn active" data-tab="utilisation">⚠️ Utilisée</button>
+      <div class="tabs" id="actionTabs">
+        <button type="button" class="tab-btn active" data-tab="utilisation">⚠️ Déclarer une utilisation</button>
         <button type="button" class="tab-btn" data-tab="controle">✅ Contrôle annuel</button>
       </div>
 
       <section class="card" id="formContainer"></section>
+
+      <section class="card success-card" id="successCard">
+        <div class="success-icon">✓</div>
+        <h3 class="success-title" id="successTitle">Enregistré avec succès</h3>
+        <p class="success-text" id="successText"></p>
+        <div class="success-recap" id="successRecap"></div>
+        <button type="button" class="secondary-link" id="resetFormBtn">Effectuer une autre action</button>
+      </section>
     </div>
 
     <p class="footer-note">Groupe Facility • Trousses de Secours</p>
@@ -854,7 +882,6 @@ function renderTroussePageHtml(initialNumero: string): string {
     const TODAY = new Date().toISOString().slice(0, 10);
     let currentTrousse = null;
     let activeTab = 'utilisation';
-    let allOptions = [];
     let checks = {
       contenuComplet: true,
       peremptionConforme: true,
@@ -909,103 +936,39 @@ function renderTroussePageHtml(initialNumero: string): string {
       document.getElementById('tNumero').textContent = currentTrousse.numero;
       document.getElementById('tType').textContent = currentTrousse.type || 'Trousse de secours';
       document.getElementById('tAffecte').textContent = currentTrousse.affecte || 'En stock agence';
+      document.getElementById('tDateAttrib').textContent = currentTrousse.dateAttribution
+        ? 'Depuis le ' + fmtDate(currentTrousse.dateAttribution)
+        : '';
+      document.getElementById('tDernier').textContent = fmtDate(currentTrousse.dernierControle);
       document.getElementById('tProchain').textContent = fmtDate(currentTrousse.prochainControle);
+      document.getElementById('tDerniereUtil').textContent = currentTrousse.derniereUtilisation
+        ? fmtDate(currentTrousse.derniereUtilisation)
+        : 'Aucune';
 
       const isIncomplete = (currentTrousse.complete || '').toLowerCase().includes('incompl');
       document.getElementById('tBadges').innerHTML =
         '<span class="badge ' + statusBadgeClass(currentTrousse.statut) + '">' + escHtml(currentTrousse.statut || 'Stock') + '</span>' +
         '<span class="badge ' + (isIncomplete ? 'b-danger-solid' : 'b-ok') + '">' + escHtml(currentTrousse.complete || 'Complète') + '</span>';
+
+      const commentBox = document.getElementById('tCommentBox');
+      if (currentTrousse.commentaire) {
+        commentBox.className = 'note-box show' + (isIncomplete ? ' warn' : '');
+        commentBox.innerHTML = '<strong>Dernière observation :</strong> ' + escHtml(currentTrousse.commentaire);
+      } else {
+        commentBox.className = 'note-box';
+        commentBox.innerHTML = '';
+      }
     }
 
-    function comboFieldHtml(id, placeholder, initialValue, required, includeVehicles) {
-      return (
-        '<div class="combo-wrap" data-combo-id="' + id + '" data-vehicles="' + (includeVehicles ? '1' : '0') + '">' +
-          '<input type="text" class="combo-input" id="' + id + '" value="' + escHtml(initialValue || '') + '" placeholder="' + escHtml(placeholder) + '" autocomplete="off" ' + (required ? 'required' : '') + ' />' +
-          '<div class="combo-actions">' +
-            '<button type="button" class="combo-icon-btn combo-clear" title="Effacer" style="display:' + (initialValue ? 'flex' : 'none') + ';">✕</button>' +
-            '<button type="button" class="combo-icon-btn combo-toggle" title="Ouvrir la liste">▾</button>' +
-          '</div>' +
-          '<div class="combo-panel"></div>' +
-        '</div>'
-      );
-    }
-
-    function bindComboWidgets(container) {
-      container.querySelectorAll('.combo-wrap').forEach(wrap => {
-        const input = wrap.querySelector('.combo-input');
-        const panel = wrap.querySelector('.combo-panel');
-        const clearBtn = wrap.querySelector('.combo-clear');
-        const toggleBtn = wrap.querySelector('.combo-toggle');
-        const allowVehicles = wrap.getAttribute('data-vehicles') === '1';
-
-        const pool = allowVehicles ? allOptions : allOptions.filter(o => o.kind === 'sal');
-
-        function renderOptions() {
-          const q = normalizeText(input.value.trim());
-          const matches = (q
-            ? pool.filter(o => normalizeText(o.label).includes(q))
-            : pool
-          ).slice(0, 60);
-
-          if (matches.length === 0) {
-            panel.innerHTML = '<div class="combo-empty">Aucun nom trouvé — vous pouvez conserver votre saisie libre.</div>';
-            return;
-          }
-          panel.innerHTML = matches.map(o =>
-            '<button type="button" class="combo-opt" data-val="' + escHtml(o.label) + '">' +
-              '<span>' + escHtml(o.label) + '</span>' +
-              '<span class="combo-tag ' + (o.kind === 'sal' ? 'tag-sal' : 'tag-veh') + '">' +
-                (o.kind === 'sal' ? 'Salarié' : 'Véhicule') +
-              '</span>' +
-            '</button>'
-          ).join('');
-
-          panel.querySelectorAll('.combo-opt').forEach(optBtn => {
-            optBtn.addEventListener('click', (ev) => {
-              ev.preventDefault();
-              input.value = optBtn.getAttribute('data-val') || '';
-              clearBtn.style.display = input.value ? 'flex' : 'none';
-              panel.classList.remove('open');
-            });
-          });
-        }
-
-        function openPanel() {
-          renderOptions();
-          panel.classList.add('open');
-        }
-
-        input.addEventListener('focus', openPanel);
-        input.addEventListener('input', () => {
-          clearBtn.style.display = input.value ? 'flex' : 'none';
-          openPanel();
-        });
-        toggleBtn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          if (panel.classList.contains('open')) {
-            panel.classList.remove('open');
-          } else {
-            input.focus();
-            openPanel();
-          }
-        });
-        clearBtn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          input.value = '';
-          clearBtn.style.display = 'none';
-          input.focus();
-          openPanel();
-        });
-        document.addEventListener('click', (ev) => {
-          if (!wrap.contains(ev.target)) {
-            panel.classList.remove('open');
-          }
-        });
-      });
+    function showFormView() {
+      document.getElementById('actionTabs').style.display = 'grid';
+      document.getElementById('formContainer').style.display = 'block';
+      document.getElementById('successCard').classList.remove('show');
     }
 
     function selectTab(tab) {
       activeTab = tab;
+      showFormView();
       document.querySelectorAll('.tab-btn').forEach(btn => {
         const t = btn.getAttribute('data-tab');
         btn.classList.remove('active', 'tab-danger', 'tab-green');
@@ -1023,10 +986,10 @@ function renderTroussePageHtml(initialNumero: string): string {
       if (activeTab === 'utilisation') {
         c.innerHTML =
           '<h3 class="form-title">⚠️ Déclarer une utilisation</h3>' +
-          '<p class="form-sub">Signalez tout prélèvement dans la trousse afin d’assurer le réapprovisionnement.</p>' +
+          '<p class="form-sub">Signalez tout prélèvement dans la trousse afin d’assurer le réapprovisionnement rapide.</p>' +
           '<form id="actionForm">' +
             '<div class="field"><label>Date d’utilisation *</label><input type="date" id="fDate" value="' + TODAY + '" required /></div>' +
-            '<div class="field"><label>Votre nom (optionnel)</label>' + comboFieldHtml('fDeclarant', 'Rechercher votre nom...', '', false, false) + '</div>' +
+            '<div class="field"><label>Votre nom et prénom *</label><input type="text" id="fDeclarant" required placeholder="Ex : Prénom NOM" autocomplete="name" /></div>' +
             '<div class="field"><label>Consommables utilisés *</label><textarea id="fComment" required placeholder="Ex : 2 compresses stériles, 3 pansements, 1 dosette de sérum physiologique..."></textarea></div>' +
             '<button type="submit" class="submit-btn danger" id="submitBtn">Signaler l’utilisation</button>' +
           '</form>';
@@ -1042,7 +1005,7 @@ function renderTroussePageHtml(initialNumero: string): string {
           '<p class="form-sub">Vérifiez les 4 points réglementaires ci-dessous puis validez le contrôle.</p>' +
           '<form id="actionForm">' +
             '<div class="field"><label>Date du contrôle *</label><input type="date" id="fDate" value="' + TODAY + '" required /></div>' +
-            '<div class="field"><label>Contrôlé par (optionnel)</label>' + comboFieldHtml('fDeclarant', 'Rechercher votre nom...', '', false, false) + '</div>' +
+            '<div class="field"><label>Contrôlé par (Nom et prénom) *</label><input type="text" id="fDeclarant" required placeholder="Ex : Prénom NOM" autocomplete="name" /></div>' +
             rows.map(([k, lbl]) =>
               '<div class="check-row"><span>' + lbl + '</span><div class="yn-group">' +
                 '<button type="button" class="yn-btn yes ' + (checks[k] ? 'selected' : '') + '" data-k="' + k + '" data-v="1">Oui</button>' +
@@ -1055,13 +1018,18 @@ function renderTroussePageHtml(initialNumero: string): string {
         c.querySelectorAll('.yn-btn').forEach(btn => {
           btn.addEventListener('click', () => {
             const k = btn.getAttribute('data-k');
+            const prevDeclarant = (document.getElementById('fDeclarant') || {}).value || '';
+            const prevComment = (document.getElementById('fComment') || {}).value || '';
+            const prevDate = (document.getElementById('fDate') || {}).value || TODAY;
             checks[k] = btn.getAttribute('data-v') === '1';
             renderForm();
+            if (document.getElementById('fDeclarant')) document.getElementById('fDeclarant').value = prevDeclarant;
+            if (document.getElementById('fComment')) document.getElementById('fComment').value = prevComment;
+            if (document.getElementById('fDate')) document.getElementById('fDate').value = prevDate;
           });
         });
       }
 
-      bindComboWidgets(c);
       const form = document.getElementById('actionForm');
       if (form) form.addEventListener('submit', handleSubmit);
     }
@@ -1096,9 +1064,20 @@ function renderTroussePageHtml(initialNumero: string): string {
         }
         currentTrousse = data.trousse;
         renderTrousseHeader();
-        showFeedback('ok', '✅ ' + data.message);
-        const commentEl = document.getElementById('fComment');
-        if (commentEl) commentEl.value = '';
+
+        // Masquer le questionnaire après validation (anti double-clic)
+        document.getElementById('actionTabs').style.display = 'none';
+        document.getElementById('formContainer').style.display = 'none';
+        document.getElementById('successTitle').textContent =
+          activeTab === 'utilisation' ? 'Utilisation enregistrée !' : 'Contrôle annuel validé !';
+        document.getElementById('successText').textContent = data.message;
+        document.getElementById('successRecap').innerHTML =
+          '<div><strong>Trousse :</strong> ' + escHtml(currentTrousse.numero) + '</div>' +
+          '<div><strong>Date :</strong> ' + escHtml(fmtDate(payload.date)) + '</div>' +
+          (payload.declarant ? '<div><strong>Déclarant :</strong> ' + escHtml(payload.declarant) + '</div>' : '') +
+          (payload.commentaire ? '<div><strong>Détail :</strong> ' + escHtml(payload.commentaire) + '</div>' : '');
+        document.getElementById('successCard').classList.add('show');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       } catch (err) {
         showFeedback('err', '❌ ' + (err.message || 'Erreur réseau.'));
       } finally {
@@ -1149,15 +1128,11 @@ function renderTroussePageHtml(initialNumero: string): string {
         }
         currentTrousse = data.trousse;
 
-        allOptions = [];
-        if (data.suggestions && Array.isArray(data.suggestions.salaries)) {
-          data.suggestions.salaries.forEach(s => allOptions.push({ label: s, kind: 'sal' }));
-        }
-        if (data.suggestions && Array.isArray(data.suggestions.vehicules)) {
-          data.suggestions.vehicules.forEach(v => allOptions.push({ label: v, kind: 'veh' }));
-        }
-
         document.getElementById('trousseSection').style.display = 'block';
+        document.getElementById('resetFormBtn').addEventListener('click', () => {
+          hideFeedback();
+          selectTab(activeTab);
+        });
         renderTrousseHeader();
         selectTab('utilisation');
       } catch (err) {

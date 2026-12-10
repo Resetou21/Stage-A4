@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  Clock,
   ExternalLink,
   FileCheck2,
   Filter,
@@ -36,6 +37,7 @@ import {
   archivePaQseItem,
   createPaQseSubitem,
   fetchQhseDashboard,
+  updateAccidentArret,
   updatePaQseItem,
   updatePaQseStatus,
   updatePaQseSubitem,
@@ -109,8 +111,16 @@ export default function App() {
   // Filtres onglet Accidents
   const [atSearch, setAtSearch] = useState('');
   const [atTypeFilter, setAtTypeFilter] = useState<string>('ALL');
+  const [atOnlyEnCours, setAtOnlyEnCours] = useState(false);
   const [atOnlyOver30, setAtOnlyOver30] = useState(false);
   const [atOnlyEnquete, setAtOnlyEnquete] = useState(false);
+
+  // Modale suivi / clôture d'arrêt de travail
+  const [arretModalAt, setArretModalAt] = useState<AccidentItem | null>(null);
+  const [arretStatutDraft, setArretStatutDraft] = useState<"En cours d'arrêt" | 'Clôturé' | 'Sans arrêt'>('Clôturé');
+  const [arretDateFinDraft, setArretDateFinDraft] = useState(new Date().toISOString().slice(0, 10));
+  const [arretDaysDraft, setArretDaysDraft] = useState<string>('');
+  const [savingArret, setSavingArret] = useState(false);
 
   // Filtres onglet PA QSE
   const [paSearch, setPaSearch] = useState('');
@@ -164,6 +174,45 @@ export default function App() {
     return () => window.removeEventListener('message', onMsg);
   }, []);
 
+  const openArretModal = (a: AccidentItem, defaultStatut?: "En cours d'arrêt" | 'Clôturé' | 'Sans arrêt') => {
+    const today = new Date().toISOString().slice(0, 10);
+    setArretModalAt(a);
+    setArretStatutDraft(
+      defaultStatut ||
+        (a.isArretEnCours ? 'Clôturé' : a.isArretCloture ? 'Clôturé' : "En cours d'arrêt")
+    );
+    setArretDateFinDraft(a.dateFinArret || today);
+    setArretDaysDraft(a.isArretCloture && a.joursArret > 0 ? String(a.joursArret) : '');
+  };
+
+  const handleSaveArretModal = async () => {
+    if (!arretModalAt) return;
+    setSavingArret(true);
+    try {
+      await updateAccidentArret({
+        itemId: arretModalAt.id,
+        statutArret: arretStatutDraft,
+        dateAccident: arretModalAt.date,
+        dateFinArret: arretStatutDraft === 'Clôturé' ? arretDateFinDraft : null,
+        joursArretOverride:
+          arretStatutDraft === 'Clôturé' && arretDaysDraft.trim() !== ''
+            ? Math.max(0, Number(arretDaysDraft) || 0)
+            : undefined,
+      });
+      toast.success(
+        arretStatutDraft === 'Clôturé'
+          ? `Arrêt clôturé pour ${arretModalAt.salarie || 'le salarié'} !`
+          : `Suivi d'arrêt mis à jour : ${arretStatutDraft}`
+      );
+      setArretModalAt(null);
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Erreur lors de la mise à jour de l'arrêt.");
+    } finally {
+      setSavingArret(false);
+    }
+  };
+
   const handleStatusChange = async (item: PaQseItem, nextLabel: string) => {
     setUpdatingId(item.id);
     try {
@@ -171,12 +220,18 @@ export default function App() {
       setData((prev) => {
         if (!prev) return prev;
         const patch = (arr: PaQseItem[]) =>
-          arr.map((p) => (p.id === item.id ? { ...p, statut: nextLabel, isPurpleStatus: false } : p));
+          arr.map((p) =>
+            p.id === item.id
+              ? { ...p, statut: nextLabel, isPurpleStatus: false, isNewAnimatricePoint: false }
+              : p
+          );
+        const nextPa = patch(prev.paItems);
         return {
           ...prev,
-          paItems: patch(prev.paItems),
+          paItems: nextPa,
           animatricesActions: patch(prev.animatricesActions),
           visitesAnimatricesActions: patch(prev.visitesAnimatricesActions),
+          newAnimatricesCount: nextPa.filter((p) => p.isNewAnimatricePoint).length,
         };
       });
       toast.success(`Statut mis à jour : ${nextLabel}`);
@@ -210,6 +265,7 @@ export default function App() {
     const q = atSearch.trim().toLowerCase();
     return data.accidents.filter((a) => {
       if (atTypeFilter !== 'ALL' && a.type.toUpperCase() !== atTypeFilter) return false;
+      if (atOnlyEnCours && !a.isArretEnCours) return false;
       if (atOnlyOver30 && a.joursArret <= 30) return false;
       if (atOnlyEnquete && a.enqueteStatut.toLowerCase() !== 'a faire') return false;
       if (!q) return true;
@@ -222,26 +278,34 @@ export default function App() {
         a.lesions.toLowerCase().includes(q)
       );
     });
-  }, [data, atSearch, atTypeFilter, atOnlyOver30, atOnlyEnquete]);
+  }, [data, atSearch, atTypeFilter, atOnlyEnCours, atOnlyOver30, atOnlyEnquete]);
 
   const filteredPa = useMemo(() => {
     if (!data) return [];
     const q = paSearch.trim().toLowerCase();
-    return data.paItems.filter((p) => {
-      const isDone = p.isClosedGroup || p.statut.toLowerCase() === 'fait';
-      if (paStateFilter === 'open' && isDone) return false;
-      if (paStateFilter === 'closed' && !isDone) return false;
-      if (paDomaineFilter !== 'ALL' && p.domaine !== paDomaineFilter) return false;
-      if (paPiloteFilter !== 'ALL' && p.pilote !== paPiloteFilter) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.chantier.toLowerCase().includes(q) ||
-        p.pilote.toLowerCase().includes(q) ||
-        p.origine.toLowerCase().includes(q) ||
-        p.commentaires.toLowerCase().includes(q)
-      );
-    });
+    return data.paItems
+      .filter((p) => {
+        const isDone = p.isClosedGroup || p.statut.toLowerCase() === 'fait';
+        if (paStateFilter === 'open' && isDone) return false;
+        if (paStateFilter === 'closed' && !isDone) return false;
+        if (paDomaineFilter !== 'ALL' && p.domaine !== paDomaineFilter) return false;
+        if (paPiloteFilter !== 'ALL' && p.pilote !== paPiloteFilter) return false;
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.chantier.toLowerCase().includes(q) ||
+          p.pilote.toLowerCase().includes(q) ||
+          p.origine.toLowerCase().includes(q) ||
+          p.commentaires.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        // Remonte les nouveaux points animatrices (violets non pris en charge) tout en haut
+        if (a.isNewAnimatricePoint !== b.isNewAnimatricePoint) {
+          return a.isNewAnimatricePoint ? -1 : 1;
+        }
+        return (b.date || '').localeCompare(a.date || '');
+      });
   }, [data, paSearch, paStateFilter, paDomaineFilter, paPiloteFilter]);
 
   const openPaCount = useMemo(
@@ -278,7 +342,7 @@ export default function App() {
       key: 'accidents',
       label: 'Accidents & AT/MP',
       icon: HeartPulse,
-      badge: data?.over30DaysAlerts.length || undefined,
+      badge: data?.accidentAlerts.length || undefined,
       badgeTone: 'bg-red-100 text-red-700 border border-red-200',
     },
     {
@@ -286,7 +350,9 @@ export default function App() {
       label: "Plan d'Action QSE",
       icon: ClipboardCheck,
       badge: openPaCount,
-      badgeTone: 'bg-sky-100 text-sky-700 border border-sky-200',
+      badgeTone: data?.newAnimatricesCount
+        ? 'bg-purple-100 text-purple-800 border border-purple-200'
+        : 'bg-sky-100 text-sky-700 border border-sky-200',
     },
     {
       key: 'pdp',
@@ -464,47 +530,94 @@ export default function App() {
           </div>
         ) : data ? (
           <>
-            {/* ALERTE GLOBALE > 30 JOURS D'ARRET (affichée en haut dès qu'un dossier dépasse 30j) */}
-            {data.over30DaysAlerts.length > 0 && (
-              <div className="mb-6 rounded-2xl border-2 border-red-300 bg-red-50 p-4 shadow-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                  <div className="flex items-center gap-2 text-red-800">
+            {/* ALERTES INDIVIDUELLES PAR ACCIDENT (1 carte dédiée par accident actif / récent) */}
+            {data.accidentAlerts.length > 0 && (
+              <div className="mb-6 rounded-2xl border-2 border-red-200 bg-gradient-to-br from-red-50/90 to-amber-50/50 p-4 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-2 text-red-900">
                     <ShieldAlert className="h-5 w-5 text-red-600 shrink-0" />
                     <h2 className="text-sm font-extrabold uppercase tracking-wide">
-                      Alerte Arrêt &gt; 30 jours ({data.over30DaysAlerts.length} dossier{data.over30DaysAlerts.length > 1 ? 's' : ''})
+                      Alertes Accidents ({data.accidentAlerts.length} dossier{data.accidentAlerts.length > 1 ? 's' : ''})
                     </h2>
+                    {data.arretsEnCours.length > 0 && (
+                      <span className="rounded-full bg-amber-600 px-2.5 py-0.5 text-[10.5px] font-extrabold text-white">
+                        {data.arretsEnCours.length} arrêt{data.arretsEnCours.length > 1 ? 's' : ''} en cours
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setAtOnlyOver30(true);
-                      setActiveTab('accidents');
-                    }}
-                    className="rounded-lg bg-red-600 px-3 py-1 text-xs font-bold text-white hover:bg-red-700"
+                    onClick={() => setActiveTab('accidents')}
+                    className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 cursor-pointer"
                   >
                     Voir le suivi AT/MP →
                   </button>
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {data.over30DaysAlerts.map((a) => (
-                    <div
-                      key={a.id}
-                      onClick={() => openMondayItem(a.id, BOARD_AT_ID)}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-white px-3 py-2 cursor-pointer hover:border-red-400 transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-extrabold text-slate-900">
-                          {a.salarie || 'Salarié non renseigné'} · {a.type || 'AT'}
-                        </p>
-                        <p className="truncate text-[11px] text-slate-500">
-                          {fmtDate(a.date)} {a.lieu ? `· ${a.lieu}` : ''}
-                        </p>
+                  {data.accidentAlerts.map((a) => {
+                    const isCritical = a.joursArret > 30;
+                    const reasons: string[] = [];
+                    if (a.isArretEnCours) reasons.push(`Arrêt en cours · J+${a.joursArret}`);
+                    else if (isCritical) reasons.push(`${a.joursArret} j d'arrêt`);
+                    if (a.enqueteStatut.toLowerCase() === 'a faire') reasons.push('Enquête AT à faire');
+                    if (reasons.length === 0) reasons.push('Accident récent');
+                    return (
+                      <div
+                        key={a.id}
+                        onClick={() => openMondayItem(a.id, BOARD_AT_ID)}
+                        className={`flex items-center justify-between gap-3 rounded-xl border bg-white px-3.5 py-2.5 cursor-pointer transition-colors ${
+                          isCritical
+                            ? 'border-red-300 hover:border-red-500'
+                            : a.isArretEnCours
+                            ? 'border-amber-300 hover:border-amber-500'
+                            : 'border-slate-200 hover:border-sky-400'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="truncate text-xs font-extrabold text-slate-900">
+                              {a.numero ? `AT #${a.numero} · ` : ''}
+                              {a.salarie || 'Salarié non renseigné'}
+                            </p>
+                            <span className={`rounded-full border px-1.5 py-0.2 text-[9.5px] font-bold ${typeAtStyle(a.type)}`}>
+                              {a.type || 'AT'}
+                            </span>
+                          </div>
+                          <p className="truncate text-[11px] text-slate-500 mt-0.5">
+                            {fmtDate(a.date)} {a.lieu ? `· ${a.lieu}` : ''} — {reasons.join(' · ')}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {a.isArretEnCours && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openArretModal(a, 'Clôturé');
+                              }}
+                              className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10.5px] font-extrabold text-white hover:bg-emerald-700 cursor-pointer"
+                            >
+                              Clôturer
+                            </button>
+                          )}
+                          {(a.isArretEnCours || a.joursArret > 0) && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-extrabold tabular-nums ${
+                                isCritical
+                                  ? 'bg-red-600 text-white'
+                                  : a.isArretEnCours
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              <Clock className="h-3 w-3" />
+                              {a.joursArret} j
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <span className="shrink-0 rounded-full bg-red-600 px-2.5 py-1 text-xs font-extrabold text-white tabular-nums">
-                        {a.joursArret} j
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -941,8 +1054,20 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={() => setAtOnlyEnCours((v) => !v)}
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                      atOnlyEnCours
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                    }`}
+                  >
+                    En cours d&apos;arrêt ({data.arretsEnCours.length})
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setAtOnlyOver30((v) => !v)}
-                    className={`rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
                       atOnlyOver30
                         ? 'bg-red-600 text-white border-red-600'
                         : 'bg-white text-slate-700 border-slate-200 hover:bg-red-50'
@@ -1022,17 +1147,60 @@ export default function App() {
                                   </p>
                                 )}
                               </td>
-                              <td className="whitespace-nowrap px-4 py-3 text-center tabular-nums">
-                                {a.joursArret > 30 ? (
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-extrabold text-white">
-                                    <AlertTriangle className="h-3 w-3" />
-                                    {a.joursArret} j
-                                  </span>
-                                ) : a.joursArret > 0 ? (
-                                  <span className="font-bold text-slate-700">{a.joursArret} j</span>
-                                ) : (
-                                  <span className="text-slate-400">0</span>
-                                )}
+                              <td
+                                className="whitespace-nowrap px-4 py-3 text-center tabular-nums"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="inline-flex flex-col items-center gap-1">
+                                  {a.isArretEnCours ? (
+                                    <>
+                                      <span
+                                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                                          a.joursArret > 30
+                                            ? 'bg-red-600 text-white'
+                                            : 'bg-amber-100 text-amber-900 border border-amber-300'
+                                        }`}
+                                        title="Calculé automatiquement depuis la date d'accident jusqu'à aujourd'hui"
+                                      >
+                                        <Clock className="h-3 w-3" />
+                                        En cours · {a.joursArret} j
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => openArretModal(a, 'Clôturé')}
+                                        className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                                      >
+                                        Clôturer l&apos;arrêt
+                                      </button>
+                                    </>
+                                  ) : a.isArretCloture ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => openArretModal(a, 'Clôturé')}
+                                      className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                                      title={a.dateFinArret ? `Clôturé le ${fmtDate(a.dateFinArret)}` : 'Clôturé'}
+                                    >
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      Clôturé · {a.joursArret} j
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => openArretModal(a, a.type.toUpperCase() === 'ATAA' ? "En cours d'arrêt" : 'Clôturé')}
+                                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold cursor-pointer ${
+                                        a.joursArret > 30
+                                          ? 'bg-red-600 text-white'
+                                          : a.joursArret > 0
+                                          ? 'bg-slate-100 text-slate-700 hover:bg-amber-50'
+                                          : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
+                                      }`}
+                                      title="Cliquez pour passer en En cours d'arrêt ou Clôturé"
+                                    >
+                                      {a.joursArret > 30 && <AlertTriangle className="h-3 w-3" />}
+                                      {a.joursArret > 0 ? `${a.joursArret} j` : '0 · Suivre'}
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                               <td className="whitespace-nowrap px-4 py-3">
                                 <span
@@ -1206,6 +1374,118 @@ export default function App() {
         onClose={() => setCreatePaOpen(false)}
         onCreated={() => void loadData(true)}
       />
+
+      {/* Modale rapide de gestion / clôture d'un arrêt de travail */}
+      {arretModalAt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          onClick={() => setArretModalAt(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+          >
+            <div
+              className="flex items-center justify-between px-5 py-4 text-white"
+              style={{ background: 'linear-gradient(135deg, #0B2D48 0%, #0F766E 100%)' }}
+            >
+              <div>
+                <h3 className="text-sm font-extrabold">Suivi d&apos;arrêt de travail</h3>
+                <p className="text-[11px] text-white/80">
+                  {arretModalAt.salarie || 'Salarié'} · {arretModalAt.type} du {fmtDate(arretModalAt.date)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setArretModalAt(null)}
+                className="rounded-lg p-1.5 bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1.5">Statut de l&apos;arrêt</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { val: "En cours d'arrêt" as const, label: 'En cours', cls: 'border-amber-500 bg-amber-50 text-amber-900' },
+                      { val: 'Clôturé' as const, label: 'Clôturé', cls: 'border-emerald-500 bg-emerald-50 text-emerald-800' },
+                      { val: 'Sans arrêt' as const, label: 'Sans arrêt', cls: 'border-slate-500 bg-slate-100 text-slate-800' },
+                    ]
+                  ).map((opt) => (
+                    <button
+                      key={opt.val}
+                      type="button"
+                      onClick={() => setArretStatutDraft(opt.val)}
+                      className={`rounded-xl border py-2.5 font-extrabold cursor-pointer ${
+                        arretStatutDraft === opt.val ? opt.cls : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {arretStatutDraft === "En cours d'arrêt" && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-[11.5px] text-amber-900 font-semibold">
+                  En mode <strong>En cours d&apos;arrêt</strong>, le nombre de jours est calculé automatiquement chaque jour depuis le{' '}
+                  <strong>{fmtDate(arretModalAt.date)}</strong>.
+                </div>
+              )}
+
+              {arretStatutDraft === 'Clôturé' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Date de reprise / fin</label>
+                    <input
+                      type="date"
+                      value={arretDateFinDraft}
+                      onChange={(e) => {
+                        setArretDateFinDraft(e.target.value);
+                        setArretDaysDraft('');
+                      }}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Jours d&apos;arrêt (auto si vide)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      placeholder="Auto"
+                      value={arretDaysDraft}
+                      onChange={(e) => setArretDaysDraft(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 font-extrabold"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setArretModalAt(null)}
+                  disabled={savingArret}
+                  className="rounded-xl border border-slate-200 px-4 py-2 font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveArretModal()}
+                  disabled={savingArret}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B2D48] px-4 py-2 font-bold text-white hover:bg-[#0B2D48]/90 disabled:opacity-50 cursor-pointer"
+                >
+                  {savingArret ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                  <span>Enregistrer</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1414,7 +1694,8 @@ function PaQseTable({
               </tr>
             ) : (
               items.map((p) => {
-                const isAnim = p.isVisiteAnimatrice || p.isPurpleStatus;
+                // VIOLET UNIQUEMENT tant que le nouveau point animatrice/terrain n'est pas encore passé en En cours / Fait / Bloqué
+                const isNewPurple = p.isNewAnimatricePoint;
                 const subs = p.subitems || [];
                 const isExpanded = Boolean(expandedIds[p.id]);
                 const doneCount = subs.filter((s) => s.statut.toLowerCase() === 'fait').length;
@@ -1422,8 +1703,12 @@ function PaQseTable({
                 return (
                   <Fragment key={p.id}>
                     <tr
-                      className={`transition-colors hover:bg-slate-50 ${
-                        isAnim ? (highlightPurple ? 'bg-purple-50/40' : 'bg-purple-50/25') : ''
+                      className={`transition-colors ${
+                        isNewPurple
+                          ? highlightPurple
+                            ? 'bg-purple-100/75 hover:bg-purple-100 border-l-4 border-l-purple-600'
+                            : 'bg-purple-50/90 hover:bg-purple-100/75 border-l-4 border-l-purple-600'
+                          : 'hover:bg-slate-50'
                       }`}
                     >
                       <td className="px-4 py-3 max-w-md">
@@ -1436,10 +1721,10 @@ function PaQseTable({
                           >
                             {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                           </button>
-                          {isAnim && (
+                          {isNewPurple && (
                             <span
-                              className="mt-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-purple-600"
-                              title="Remontée animatrice"
+                              className="mt-1.5 inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-purple-600 ring-2 ring-purple-200"
+                              title="Nouveau point animatrice non encore pris en charge"
                             />
                           )}
                           <div className="min-w-0 flex-1">
@@ -1447,10 +1732,17 @@ function PaQseTable({
                               <button
                                 type="button"
                                 onClick={() => toggleExpand(p.id)}
-                                className="text-left font-bold text-slate-900 hover:text-[#0097D7] cursor-pointer"
+                                className={`text-left font-bold hover:text-[#0097D7] cursor-pointer ${
+                                  isNewPurple ? 'text-purple-950' : 'text-slate-900'
+                                }`}
                               >
                                 {p.name}
                               </button>
+                              {isNewPurple && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-purple-600 px-2 py-0.5 text-[9.5px] font-extrabold text-white">
+                                  Nouveau · Animatrice
+                                </span>
+                              )}
                               {subs.length > 0 && (
                                 <button
                                   type="button"
@@ -1516,21 +1808,34 @@ function PaQseTable({
                         )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
-                        <CustomSelect
-                          variant="pill"
-                          value={p.statut || ''}
-                          disabled={updatingId === p.id}
-                          placeholder={p.isPurpleStatus ? '💜 Animatrice' : '—'}
-                          pillClassName={statusStyle(p.statut, p.isPurpleStatus)}
-                          onChange={(val) => {
-                            if (val) void onStatusChange(p, val);
-                          }}
-                          options={[
-                            { value: 'En cours', label: 'En cours', dotColor: '#f59e0b' },
-                            { value: 'Fait', label: 'Fait', dotColor: '#10b981' },
-                            { value: 'Bloqué', label: 'Bloqué', dotColor: '#ef4444' },
-                          ]}
-                        />
+                        <div className="flex items-center gap-1.5">
+                          <CustomSelect
+                            variant="pill"
+                            value={p.statut || ''}
+                            disabled={updatingId === p.id}
+                            placeholder={isNewPurple ? 'Nouveau (À voir)' : '—'}
+                            pillClassName={statusStyle(p.statut, isNewPurple)}
+                            onChange={(val) => {
+                              if (val) void onStatusChange(p, val);
+                            }}
+                            options={[
+                              { value: 'En cours', label: 'En cours', dotColor: '#f59e0b' },
+                              { value: 'Fait', label: 'Fait', dotColor: '#10b981' },
+                              { value: 'Bloqué', label: 'Bloqué', dotColor: '#ef4444' },
+                            ]}
+                          />
+                          {isNewPurple && (
+                            <button
+                              type="button"
+                              disabled={updatingId === p.id}
+                              onClick={() => void onStatusChange(p, 'En cours')}
+                              title="Prendre en charge (passe en En cours et retire le violet)"
+                              className="rounded-lg bg-purple-600 px-2 py-1 text-[10px] font-extrabold text-white hover:bg-purple-700 cursor-pointer"
+                            >
+                              Vu → En cours
+                            </button>
+                          )}
+                        </div>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1">

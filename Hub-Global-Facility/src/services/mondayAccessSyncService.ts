@@ -99,15 +99,20 @@ export const HUB_MONDAY_RESOURCES: Record<
     ],
   },
   qhse: {
-    workspaces: [{ id: '5410194', name: 'QHSE' }],
+    workspaces: [
+      { id: '5410194', name: 'QHSE' },
+      { id: '5824035', name: '🚗Suivi véhicules' },
+    ],
     boards: [
       { id: '5088992112', name: 'SUIVI BENIN - AT - MP', isClosedOrPrivate: true },
       { id: '5088996108', name: 'PA QSE', isClosedOrPrivate: true },
       { id: '5088695387', name: 'QHSE Décisions' },
       { id: '5109024255', name: '🩹 Trousses de secours' },
       { id: '5109024266', name: '📋 Actions Trousses' },
+      { id: '5092005027', name: '❎Suivi du parc véhicules' },
       { id: '1976599627', name: 'Tableau complet chantier', isClosedOrPrivate: true },
       { id: '5108574616', name: '👥 Liste des Salariés', isClosedOrPrivate: true },
+      { id: '5108873404', name: '🎂 Anniversaires Salariés' },
     ],
   },
   bdese: {

@@ -5,6 +5,9 @@ export const BOARD_PA_QSE_ID = '5088996108'; // PA QSE
 export const BOARD_PA_SUBITEMS_ID = '5090738288'; // Sous-éléments PA QSE
 export const WORKSPACE_QHSE_ID = '5410194';
 
+export const COL_AT_STATUT_ARRET = 'color_mm9xh5ks'; // En cours d'arrêt | Clôturé | Sans arrêt
+export const COL_AT_DATE_FIN_ARRET = 'date_mm9xgaxj'; // Date de fin / reprise de l'arrêt
+
 export interface PaQseSubitem {
   id: string;
   name: string;
@@ -31,7 +34,12 @@ export interface AccidentItem {
   enqueteStatut: string;
   enqueteIndex: number | null;
   flashInfo: string;
-  joursArret: number;
+  joursArret: number; // Effectif (calculé en direct si En cours d'arrêt, sinon figé)
+  joursArretSaisi: number; // Valeur brute enregistrée sur Monday
+  statutArret: string; // "En cours d'arrêt" | "Clôturé" | "Sans arrêt" | ""
+  dateFinArret: string | null; // YYYY-MM-DD
+  isArretEnCours: boolean;
+  isArretCloture: boolean;
   isPurple: boolean;
 }
 
@@ -50,9 +58,10 @@ export interface PaQseItem {
   date: string | null;
   statut: string;
   statutIndex: number | null;
-  isFromAnimatrice: boolean; // Origine = visite animatrice OU statut violet (id 14) OU pilote animatrice
+  isFromAnimatrice: boolean;
   isVisiteAnimatrice: boolean;
   isPurpleStatus: boolean;
+  isNewAnimatricePoint: boolean; // Nouveau point animatrice/terrain non encore pris en charge (ligne violette -> disparaît dès En cours / Fait / Bloqué)
   subitems: PaQseSubitem[];
 }
 
@@ -64,9 +73,12 @@ export interface QhseDashboardData {
   daysSinceLastEvent: number | null; // Tous types (y compris soin bénin / presqu'AT)
   lastEvent: AccidentItem | null;
   over30DaysAlerts: AccidentItem[]; // Nombre jours arrêt > 30
+  arretsEnCours: AccidentItem[]; // Arrêts de travail actuellement en cours
+  accidentAlerts: AccidentItem[]; // 1 alerte par accident actif/récent (en cours, >30j, enquête à faire ou <30j)
   enquetesAFaire: AccidentItem[];
   animatricesActions: PaQseItem[];
   visitesAnimatricesActions: PaQseItem[];
+  newAnimatricesCount: number;
 }
 
 function parseNum(val: string | null | undefined): number {
@@ -76,13 +88,19 @@ function parseNum(val: string | null | undefined): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function daysBetween(isoDate: string | null): number | null {
+function daysBetween(isoDate: string | null, endIsoDate?: string | null): number | null {
   if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return null;
   const [y, m, d] = isoDate.slice(0, 10).split('-').map(Number);
   const dt = new Date(y, m - 1, d);
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const diff = Math.floor((today.getTime() - dt.getTime()) / (1000 * 60 * 60 * 24));
+  let target: Date;
+  if (endIsoDate && /^\d{4}-\d{2}-\d{2}/.test(endIsoDate)) {
+    const [ey, em, ed] = endIsoDate.slice(0, 10).split('-').map(Number);
+    target = new Date(ey, em - 1, ed);
+  } else {
+    const now = new Date();
+    target = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+  const diff = Math.floor((target.getTime() - dt.getTime()) / (1000 * 60 * 60 * 24));
   return Math.max(0, diff);
 }
 
@@ -116,7 +134,9 @@ export async function fetchQhseDashboard(forceRefresh = false): Promise<QhseDash
               "dropdown_mkzb68z7",
               "status",
               "color_mkz51xg",
-              "numeric_mkz5ce51"
+              "numeric_mkz5ce51",
+              "${COL_AT_STATUT_ARRET}",
+              "${COL_AT_DATE_FIN_ARRET}"
             ]) {
               id
               text
@@ -181,6 +201,17 @@ export async function fetchQhseDashboard(forceRefresh = false): Promise<QhseDash
     const enqueteIndex = typeof statusObj.index === 'number' ? statusObj.index : null;
     const enqueteStatut = (statusObj.label || statusObj.text || '').trim();
     const dateVal = (cv['date_mkz5mxyk']?.text || '').trim() || null;
+    const statutArret = (cv[COL_AT_STATUT_ARRET]?.label || cv[COL_AT_STATUT_ARRET]?.text || '').trim();
+    const dateFinArret = (cv[COL_AT_DATE_FIN_ARRET]?.text || '').trim() || null;
+    const joursArretSaisi = parseNum(cv['numeric_mkz5ce51']?.text);
+    const isArretEnCours = statutArret.toLowerCase().includes('cours');
+    const isArretCloture = statutArret.toLowerCase().includes('clôt') || statutArret.toLowerCase().includes('clot');
+    let joursArret = joursArretSaisi;
+    if (isArretEnCours && dateVal) {
+      joursArret = Math.max(1, daysBetween(dateVal) ?? joursArretSaisi);
+    } else if (isArretCloture && joursArretSaisi === 0 && dateVal && dateFinArret) {
+      joursArret = Math.max(1, daysBetween(dateVal, dateFinArret) ?? 0);
+    }
 
     return {
       id: String(it.id),
@@ -201,7 +232,12 @@ export async function fetchQhseDashboard(forceRefresh = false): Promise<QhseDash
       enqueteStatut,
       enqueteIndex,
       flashInfo: (cv['color_mkz51xg']?.label || cv['color_mkz51xg']?.text || '').trim(),
-      joursArret: parseNum(cv['numeric_mkz5ce51']?.text),
+      joursArret,
+      joursArretSaisi,
+      statutArret,
+      dateFinArret,
+      isArretEnCours,
+      isArretCloture,
       isPurple: enqueteIndex === 14,
     };
   });
@@ -216,29 +252,40 @@ export async function fetchQhseDashboard(forceRefresh = false): Promise<QhseDash
     const statut = (statusObj.label || statusObj.text || '').trim();
     const pilote = (cv['color_mkzt8mng']?.label || cv['color_mkzt8mng']?.text || '').trim();
     const origine = (cv['dropdown_mkyn5t4h']?.text || '').trim();
+    const commentaires = (cv['text_mkynaqdr']?.text || '').trim();
     const chantier = (cv['board_relation_mkztfq14']?.display_value || cv['board_relation_mkztfq14']?.text || '').trim();
+    const isClosedGroup =
+      it.group?.id === 'group_mm19sz3f' || (it.group?.title || '').toLowerCase().includes('clotur');
     const isVisiteAnimatrice = origine.toLowerCase().includes('animatrice');
+    const isRemonteeTerrain = origine.toLowerCase().includes('remont');
     const isPurpleStatus = statutIndex === 14;
     const isPiloteAnimatrice = ANIMATRICES_PILOTES.some((p) => pilote.toLowerCase().includes(p));
+    const isCommAnimatrice = ANIMATRICES_PILOTES.some((p) => commentaires.toLowerCase().includes(p));
+    const statutLow = statut.toLowerCase();
+    const isStatusHandled = statutLow === 'en cours' || statutLow === 'fait' || statutLow.includes('bloqu');
+    const isFromAnimatrice = isVisiteAnimatrice || isRemonteeTerrain || isPurpleStatus || isPiloteAnimatrice || isCommAnimatrice;
+    // Ligne violette = nouveau point ajouté par une animatrice (statut vide ou violet) tant que Fiona ne l'a pas passé en En cours / Fait / Bloqué
+    const isNewAnimatricePoint = !isClosedGroup && !isStatusHandled && isFromAnimatrice;
 
     return {
       id: String(it.id),
       name: (it.name || '').trim(),
       groupId: it.group?.id || '',
       groupTitle: it.group?.title || '',
-      isClosedGroup: it.group?.id === 'group_mm19sz3f' || (it.group?.title || '').toLowerCase().includes('clotur'),
+      isClosedGroup,
       priorite: (cv['color_mm2csmzz']?.label || cv['color_mm2csmzz']?.text || '').trim(),
       pilote,
       chantier,
       origine,
-      commentaires: (cv['text_mkynaqdr']?.text || '').trim(),
+      commentaires,
       domaine: (cv['dropdown_mkzs37vj']?.text || '').trim(),
       date: (cv['date_mkzz1svg']?.text || '').trim() || null,
       statut,
       statutIndex,
       isVisiteAnimatrice,
       isPurpleStatus,
-      isFromAnimatrice: isVisiteAnimatrice || isPurpleStatus || isPiloteAnimatrice,
+      isFromAnimatrice,
+      isNewAnimatricePoint,
       subitems: (it.subitems || []).map((sub: any) => {
         const scv: Record<string, any> = {};
         for (const c of sub.column_values || []) scv[c.id] = c;
@@ -263,9 +310,17 @@ export async function fetchQhseDashboard(forceRefresh = false): Promise<QhseDash
   const lastEvent = accidents.find((a) => a.date) || null;
 
   const over30DaysAlerts = accidents.filter((a) => a.joursArret > 30);
+  const arretsEnCours = accidents.filter((a) => a.isArretEnCours);
   const enquetesAFaire = accidents.filter((a) => a.enqueteStatut.toLowerCase() === 'a faire');
+  // 1 alerte dédiée par accident actif / récent (arrêt en cours, >30j, enquête à faire ou déclaré depuis <= 30 jours)
+  const accidentAlerts = accidents.filter((a) => {
+    if (a.isArretEnCours || a.joursArret > 30 || a.enqueteStatut.toLowerCase() === 'a faire') return true;
+    const age = daysBetween(a.date);
+    return age !== null && age <= 30;
+  });
   const animatricesActions = paItems.filter((p) => p.isFromAnimatrice);
-  const visitesAnimatricesActions = paItems.filter((p) => p.isVisiteAnimatrice || p.isPurpleStatus);
+  const visitesAnimatricesActions = paItems.filter((p) => p.isNewAnimatricePoint || p.isVisiteAnimatrice || p.isPurpleStatus);
+  const newAnimatricesCount = paItems.filter((p) => p.isNewAnimatricePoint).length;
 
   return {
     accidents,
@@ -275,9 +330,12 @@ export async function fetchQhseDashboard(forceRefresh = false): Promise<QhseDash
     daysSinceLastEvent: daysBetween(lastEvent?.date || null),
     lastEvent,
     over30DaysAlerts,
+    arretsEnCours,
+    accidentAlerts,
     enquetesAFaire,
     animatricesActions,
     visitesAnimatricesActions,
+    newAnimatricesCount,
   };
 }
 
@@ -573,8 +631,20 @@ export async function createAccidentItem(params: {
   facteur: string;
   categorie: string;
   joursArret: number;
+  statutArret?: "En cours d'arrêt" | 'Clôturé' | 'Sans arrêt';
+  dateFinArret?: string;
   enqueteStatut: string;
 }): Promise<string> {
+  const statutArret = params.statutArret || (params.type === 'ATAA' ? "En cours d'arrêt" : 'Sans arrêt');
+  let finalJours = params.joursArret;
+  if (statutArret === "En cours d'arrêt" && params.date) {
+    finalJours = Math.max(1, daysBetween(params.date) ?? params.joursArret);
+  } else if (statutArret === 'Clôturé' && params.date && params.dateFinArret && !finalJours) {
+    finalJours = Math.max(1, daysBetween(params.date, params.dateFinArret) ?? 0);
+  } else if (statutArret === 'Sans arrêt') {
+    finalJours = 0;
+  }
+
   const cv: Record<string, any> = {
     text_mkyn5gzz: params.numero,
     date_mkz5mxyk: { date: params.date },
@@ -583,13 +653,17 @@ export async function createAccidentItem(params: {
     text_mkyn8egg: params.lieu,
     text_mkz5vqfx: params.lesions,
     status: { label: params.enqueteStatut || 'A faire' },
+    [COL_AT_STATUT_ARRET]: { label: statutArret },
   };
   if (params.emploi) cv.dropdown_mkz5f34a = { labels: [params.emploi] };
   if (params.type) cv.dropdown_mkz5jkcj = { labels: [params.type] };
   if (params.siege) cv.dropdown_mkz5jx2e = { labels: [params.siege] };
   if (params.facteur) cv.dropdown_mkyn7cpv = { labels: [params.facteur] };
   if (params.categorie) cv.dropdown_mkzb68z7 = { labels: [params.categorie] };
-  if (params.joursArret > 0) cv.numeric_mkz5ce51 = String(params.joursArret);
+  if (finalJours > 0) cv.numeric_mkz5ce51 = String(finalJours);
+  if (statutArret === 'Clôturé' && params.dateFinArret) {
+    cv[COL_AT_DATE_FIN_ARRET] = { date: params.dateFinArret };
+  }
 
   const mut = `
     mutation ($boardId: ID!, $name: String!, $cv: JSON!) {
@@ -608,6 +682,55 @@ export async function createAccidentItem(params: {
   if (!newId) throw new Error(res?.errors?.[0]?.message || 'Impossible de créer la déclaration AT/MP.');
   clearBoardCache(BOARD_AT_ID);
   return newId;
+}
+
+export async function updateAccidentArret(params: {
+  itemId: string;
+  statutArret: "En cours d'arrêt" | 'Clôturé' | 'Sans arrêt';
+  dateAccident: string | null;
+  dateFinArret?: string | null;
+  joursArretOverride?: number;
+}): Promise<{ joursArret: number; dateFinArret: string | null }> {
+  const today = new Date().toISOString().slice(0, 10);
+  const dateFin =
+    params.statutArret === 'Clôturé' ? (params.dateFinArret || today) : null;
+  let jours = params.joursArretOverride ?? 0;
+  if (params.statutArret === 'Sans arrêt') {
+    jours = 0;
+  } else if (params.statutArret === "En cours d'arrêt" && params.dateAccident) {
+    jours = Math.max(1, daysBetween(params.dateAccident) ?? jours);
+  } else if (params.statutArret === 'Clôturé' && params.joursArretOverride === undefined && params.dateAccident && dateFin) {
+    jours = Math.max(1, daysBetween(params.dateAccident, dateFin) ?? 0);
+  }
+
+  const cv: Record<string, any> = {
+    [COL_AT_STATUT_ARRET]: { label: params.statutArret },
+    numeric_mkz5ce51: String(jours),
+    [COL_AT_DATE_FIN_ARRET]: dateFin ? { date: dateFin } : {},
+  };
+
+  const mut = `
+    mutation ($boardId: ID!, $itemId: ID!, $cv: JSON!) {
+      change_multiple_column_values(
+        board_id: $boardId,
+        item_id: $itemId,
+        column_values: $cv,
+        create_labels_if_missing: true
+      ) { id }
+    }
+  `;
+  const res: any = await callMondayApi(mut, {
+    variables: {
+      boardId: BOARD_AT_ID,
+      itemId: params.itemId,
+      cv: JSON.stringify(cv),
+    },
+  });
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || "Impossible de mettre à jour le suivi d'arrêt.");
+  }
+  clearBoardCache(BOARD_AT_ID);
+  return { joursArret: jours, dateFinArret: dateFin };
 }
 
 export async function createPaQseItem(params: {

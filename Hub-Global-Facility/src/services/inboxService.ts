@@ -1185,7 +1185,7 @@ export async function fetchInboxFeed(
               items_page(limit: 150) {
                 items {
                   id name
-                  column_values(ids: ["status", "numeric_mkz5ce51", "date_mkz5mxyk", "text_mkynpadx"]) {
+                  column_values(ids: ["status", "numeric_mkz5ce51", "date_mkz5mxyk", "text_mkynpadx", "text_mkyn8egg", "dropdown_mkz5jkcj", "color_mm9xh5ks"]) {
                     id text
                   }
                 }
@@ -1221,15 +1221,25 @@ export async function fetchInboxFeed(
           }`;
           const res: any = await monday.api(q);
           const atItems: any[] = res?.data?.at?.[0]?.items_page?.items || [];
-          const over30List: InboxAlertDetail[] = [];
+          const nowMs = Date.now();
 
           for (const a of atItems) {
             const cv: Record<string, any> = {};
             (a.column_values || []).forEach((c: any) => (cv[c.id] = c));
             const enquete = norm(cv['status']?.text);
-            const jours = parseFloat((cv['numeric_mkz5ce51']?.text || '0').replace(',', '.')) || 0;
+            const rawJours = parseFloat((cv['numeric_mkz5ce51']?.text || '0').replace(',', '.')) || 0;
             const salarie = (cv['text_mkynpadx']?.text || '').trim();
+            const lieu = (cv['text_mkyn8egg']?.text || '').trim();
+            const typeAt = (cv['dropdown_mkz5jkcj']?.text || '').trim();
+            const statutArret = norm(cv['color_mm9xh5ks']?.text);
             const dt = (cv['date_mkz5mxyk']?.text || '').trim();
+
+            const isEnCours = statutArret.includes('cours');
+            const dtMs = dt ? new Date(dt + 'T00:00:00').getTime() : NaN;
+            const ageDays = Number.isFinite(dtMs) ? Math.floor((nowMs - dtMs) / 86400000) : 9999;
+            const joursEff = isEnCours && Number.isFinite(dtMs)
+              ? Math.max(1, ageDays + 1)
+              : Math.round(rawJours);
 
             if (enquete === 'a faire' && isQhseOwner) {
               items.push({
@@ -1241,7 +1251,7 @@ export async function fetchInboxFeed(
                 sourceBoardName: 'Accidents de Travail',
                 sourceBoardId: '5088992112',
                 title: `Enquête AT à réaliser : ${salarie || a.name}`,
-                subtitle: a.name,
+                subtitle: `${lieu ? `${lieu} · ` : ''}${a.name}`,
                 createdAt: dt || undefined,
                 mondayItemId: String(a.id),
                 mondayBoardId: '5088992112',
@@ -1249,35 +1259,41 @@ export async function fetchInboxFeed(
                 targetSection: 'accidents',
               });
             }
-            if (jours > 30) {
-              over30List.push({
-                id: String(a.id),
-                title: `${salarie || 'Salarié'} — ${Math.round(jours)} jours d'arrêt`,
-                person: 'Fiona LUCAS',
-                meta: a.name,
-                badge: fmtShortDateFr(dt),
+
+            // 1 alerte individuelle par accident actif / critique / enquête à faire / récent (<30j)
+            const needsAlert =
+              isEnCours ||
+              joursEff > 30 ||
+              enquete === 'a faire' ||
+              (ageDays >= 0 && ageDays <= 30);
+
+            if (needsAlert) {
+              const reasons: string[] = [];
+              if (isEnCours) reasons.push(`Arrêt en cours (J+${joursEff})`);
+              else if (joursEff > 30) reasons.push(`${joursEff} j d'arrêt (> 30j)`);
+              if (enquete === 'a faire') reasons.push('Enquête AT à faire');
+              if (reasons.length === 0) reasons.push(`Déclaré le ${fmtShortDateFr(dt)}`);
+
+              const sev: 'critical' | 'warning' | 'info' =
+                joursEff > 30 ? 'critical' : isEnCours || enquete === 'a faire' ? 'warning' : 'info';
+
+              items.push({
+                id: `qhse_at_${a.id}`,
+                tab: 'alerts',
+                category: 'qhse',
+                severity: sev,
+                hubLabel: `QHSE · ${typeAt || 'Accident'}`,
+                sourceBoardName: 'Accidents de Travail',
+                sourceBoardId: '5088992112',
+                title: `${salarie || 'Salarié'} — ${reasons.join(' · ')}`,
+                subtitle: `${lieu ? `${lieu} · ` : ''}${a.name}`,
+                createdAt: dt || undefined,
                 mondayItemId: String(a.id),
                 mondayBoardId: '5088992112',
+                targetView: 'qhse_fiona',
+                targetSection: 'accidents',
               });
             }
-          }
-
-          if (over30List.length > 0) {
-            items.push({
-              id: `qhse_30j_${over30List.length}`,
-              tab: 'alerts',
-              category: 'qhse',
-              severity: 'critical',
-              hubLabel: 'QHSE',
-              sourceBoardName: 'Accidents de Travail',
-              sourceBoardId: '5088992112',
-              title: 'Arrêts de travail > 30 jours',
-              subtitle: over30List.slice(0, 2).map((d) => d.title).join(' · '),
-              targetView: 'qhse_fiona',
-              targetSection: 'accidents',
-              count: over30List.length,
-              details: over30List,
-            });
           }
 
           const paItems: any[] = res?.data?.pa?.[0]?.items_page?.items || [];
@@ -1295,13 +1311,13 @@ export async function fetchInboxFeed(
             const priorite = (cv['color_mm2csmzz']?.text || '').trim();
             const origine = norm(cv['dropdown_mkyn5t4h']?.text);
 
-            if (origine.includes('animatrice')) {
+            if (origine.includes('animatrice') || (origine.includes('remontee terrain') && !statut)) {
               animRemonteesList.push({
                 id: String(p.id),
                 title: p.name,
                 person: pilote || 'Fiona LUCAS',
-                meta: pilote ? `Pilote : ${pilote}` : undefined,
-                badge: priorite || 'En cours',
+                meta: pilote ? `Pilote : ${pilote}` : 'Nouvelle remontée terrain (non traitée)',
+                badge: !statut ? 'Nouveau (à traiter)' : priorite || 'En cours',
                 mondayItemId: String(p.id),
                 mondayBoardId: '5088996108',
               });
