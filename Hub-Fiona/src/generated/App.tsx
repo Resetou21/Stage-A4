@@ -114,6 +114,7 @@ export default function App() {
   const [atOnlyEnCours, setAtOnlyEnCours] = useState(false);
   const [atOnlyOver30, setAtOnlyOver30] = useState(false);
   const [atOnlyEnquete, setAtOnlyEnquete] = useState(false);
+  const [atAlertsExpanded, setAtAlertsExpanded] = useState(true);
 
   // Modale suivi / clôture d'arrêt de travail
   const [arretModalAt, setArretModalAt] = useState<AccidentItem | null>(null);
@@ -530,98 +531,6 @@ export default function App() {
           </div>
         ) : data ? (
           <>
-            {/* ALERTES INDIVIDUELLES PAR ACCIDENT (1 carte dédiée par accident actif / récent) */}
-            {data.accidentAlerts.length > 0 && (
-              <div className="mb-6 rounded-2xl border-2 border-red-200 bg-gradient-to-br from-red-50/90 to-amber-50/50 p-4 shadow-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <div className="flex items-center gap-2 text-red-900">
-                    <ShieldAlert className="h-5 w-5 text-red-600 shrink-0" />
-                    <h2 className="text-sm font-extrabold uppercase tracking-wide">
-                      Alertes Accidents ({data.accidentAlerts.length} dossier{data.accidentAlerts.length > 1 ? 's' : ''})
-                    </h2>
-                    {data.arretsEnCours.length > 0 && (
-                      <span className="rounded-full bg-amber-600 px-2.5 py-0.5 text-[10.5px] font-extrabold text-white">
-                        {data.arretsEnCours.length} arrêt{data.arretsEnCours.length > 1 ? 's' : ''} en cours
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('accidents')}
-                    className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700 cursor-pointer"
-                  >
-                    Voir le suivi AT/MP →
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {data.accidentAlerts.map((a) => {
-                    const isCritical = a.joursArret > 30;
-                    const reasons: string[] = [];
-                    if (a.isArretEnCours) reasons.push(`Arrêt en cours · J+${a.joursArret}`);
-                    else if (isCritical) reasons.push(`${a.joursArret} j d'arrêt`);
-                    if (a.enqueteStatut.toLowerCase() === 'a faire') reasons.push('Enquête AT à faire');
-                    if (reasons.length === 0) reasons.push('Accident récent');
-                    return (
-                      <div
-                        key={a.id}
-                        onClick={() => openMondayItem(a.id, BOARD_AT_ID)}
-                        className={`flex items-center justify-between gap-3 rounded-xl border bg-white px-3.5 py-2.5 cursor-pointer transition-colors ${
-                          isCritical
-                            ? 'border-red-300 hover:border-red-500'
-                            : a.isArretEnCours
-                            ? 'border-amber-300 hover:border-amber-500'
-                            : 'border-slate-200 hover:border-sky-400'
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <p className="truncate text-xs font-extrabold text-slate-900">
-                              {a.numero ? `AT #${a.numero} · ` : ''}
-                              {a.salarie || 'Salarié non renseigné'}
-                            </p>
-                            <span className={`rounded-full border px-1.5 py-0.2 text-[9.5px] font-bold ${typeAtStyle(a.type)}`}>
-                              {a.type || 'AT'}
-                            </span>
-                          </div>
-                          <p className="truncate text-[11px] text-slate-500 mt-0.5">
-                            {fmtDate(a.date)} {a.lieu ? `· ${a.lieu}` : ''} — {reasons.join(' · ')}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {a.isArretEnCours && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openArretModal(a, 'Clôturé');
-                              }}
-                              className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10.5px] font-extrabold text-white hover:bg-emerald-700 cursor-pointer"
-                            >
-                              Clôturer
-                            </button>
-                          )}
-                          {(a.isArretEnCours || a.joursArret > 0) && (
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-extrabold tabular-nums ${
-                                isCritical
-                                  ? 'bg-red-600 text-white'
-                                  : a.isArretEnCours
-                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                                  : 'bg-slate-100 text-slate-700'
-                              }`}
-                            >
-                              <Clock className="h-3 w-3" />
-                              {a.joursArret} j
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
             {/* VUE D'ENSEMBLE */}
             {activeTab === 'overview' && (
               <div className="space-y-6">
@@ -1018,6 +927,140 @@ export default function App() {
             {/* ONGLET ACCIDENTS & AT/MP */}
             {activeTab === 'accidents' && (
               <div className="space-y-4">
+                {/* Alertes individuelles par accident — uniquement dans cet onglet, design sobre & repliable */}
+                {data.accidentAlerts.length > 0 && (
+                  <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+                    <button
+                      type="button"
+                      onClick={() => setAtAlertsExpanded((v) => !v)}
+                      className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-3 text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-red-50 text-red-600 border border-red-100">
+                          <ShieldAlert className="h-4 w-4" />
+                        </span>
+                        <span className="text-xs font-extrabold text-[#0B2D48]">
+                          Points de vigilance Accidents
+                        </span>
+                        <span className="rounded-full bg-red-50 border border-red-200 px-2 py-0.5 text-[10.5px] font-extrabold text-red-700">
+                          {data.accidentAlerts.length} dossier{data.accidentAlerts.length > 1 ? 's' : ''}
+                        </span>
+                        {data.arretsEnCours.length > 0 && (
+                          <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10.5px] font-bold text-amber-800">
+                            {data.arretsEnCours.length} arrêt{data.arretsEnCours.length > 1 ? 's' : ''} en cours
+                          </span>
+                        )}
+                        {data.enquetesAFaire.length > 0 && (
+                          <span className="rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10.5px] font-bold text-slate-700">
+                            {data.enquetesAFaire.length} enquête{data.enquetesAFaire.length > 1 ? 's' : ''} à faire
+                          </span>
+                        )}
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500">
+                        <span>{atAlertsExpanded ? 'Masquer' : 'Afficher'}</span>
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                            atAlertsExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    {atAlertsExpanded && (
+                      <div className="divide-y divide-slate-100 border-t border-slate-100">
+                        {data.accidentAlerts.map((a) => {
+                          const isCritical = a.joursArret > 30;
+                          const isEnquete = a.enqueteStatut.toLowerCase() === 'a faire';
+                          const dotColor = isCritical
+                            ? 'bg-red-500'
+                            : a.isArretEnCours || isEnquete
+                            ? 'bg-amber-500'
+                            : 'bg-sky-500';
+
+                          return (
+                            <div
+                              key={a.id}
+                              onClick={() => openMondayItem(a.id, BOARD_AT_ID)}
+                              className="group flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 hover:bg-slate-50/90 transition-colors cursor-pointer"
+                            >
+                              <div className="flex items-center gap-3 min-w-0 flex-1">
+                                <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    {a.numero && (
+                                      <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                                        #{a.numero}
+                                      </span>
+                                    )}
+                                    <span className="truncate text-xs font-extrabold text-slate-900">
+                                      {a.salarie || 'Salarié non renseigné'}
+                                    </span>
+                                    <span className={`rounded-full border px-1.5 py-0.2 text-[9.5px] font-bold ${typeAtStyle(a.type)}`}>
+                                      {a.type || 'AT'}
+                                    </span>
+                                    <span className="text-[11px] text-slate-400 hidden sm:inline">·</span>
+                                    <span className="truncate text-[11px] text-slate-500">
+                                      {fmtDate(a.date)}
+                                      {a.lieu ? ` · ${a.lieu}` : ''}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                {a.isArretEnCours ? (
+                                  <span
+                                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-extrabold tabular-nums ${
+                                      isCritical
+                                        ? 'bg-red-600 text-white'
+                                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                    }`}
+                                  >
+                                    <Clock className="h-3 w-3" />
+                                    Arrêt en cours · {a.joursArret} j
+                                  </span>
+                                ) : isCritical ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-red-50 border border-red-200 px-2.5 py-0.5 text-[10.5px] font-extrabold text-red-700 tabular-nums">
+                                    <AlertTriangle className="h-3 w-3" />
+                                    {a.joursArret} j d&apos;arrêt
+                                  </span>
+                                ) : null}
+
+                                {isEnquete && (
+                                  <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[10.5px] font-bold text-amber-800">
+                                    Enquête AT à faire
+                                  </span>
+                                )}
+
+                                {!a.isArretEnCours && !isCritical && !isEnquete && (
+                                  <span className="rounded-full bg-sky-50 border border-sky-200 px-2.5 py-0.5 text-[10.5px] font-bold text-sky-700">
+                                    Récent (&lt; 30 j)
+                                  </span>
+                                )}
+
+                                {a.isArretEnCours && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openArretModal(a, 'Clôturé');
+                                    }}
+                                    className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10.5px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                                  >
+                                    Clôturer
+                                  </button>
+                                )}
+
+                                <ExternalLink className="h-3.5 w-3.5 text-slate-300 group-hover:text-[#0097D7] transition-colors" />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
                   <div className="relative flex-1 min-w-[220px]">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
