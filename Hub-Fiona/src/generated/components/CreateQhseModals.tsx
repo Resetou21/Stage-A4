@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardPlus,
   Clock,
+  ExternalLink,
   FileText,
   HeartPulse,
   Loader2,
@@ -18,6 +19,8 @@ import {
   createAccidentItem,
   createPaQseItem,
   fetchQhseFormOptions,
+  updateAccidentItem,
+  type AccidentItem,
   type QhseFormOptions,
 } from '@generated/server/qhse';
 
@@ -173,17 +176,31 @@ function useEditableTags(storageKey: string, baseList: string[]) {
   return { items: merged, addTag, deleteTag };
 }
 
+function normalizeTimeForInput(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const m = String(raw).trim().match(/^(\d{1,2})\s*[hH:]\s*(\d{0,2})/);
+  if (!m) return '';
+  const hh = String(Math.min(23, Math.max(0, parseInt(m[1], 10)))).padStart(2, '0');
+  const mm = String(Math.min(59, Math.max(0, parseInt(m[2] || '0', 10)))).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 export function CreateAtModal({
   open,
   nextNumero,
+  editAccident,
+  onOpenMonday,
   onClose,
   onCreated,
 }: {
   open: boolean;
   nextNumero: string;
+  editAccident?: AccidentItem | null;
+  onOpenMonday?: (itemId: string) => void;
   onClose: () => void;
   onCreated: () => void;
 }) {
+  const isEdit = Boolean(editAccident);
   const [opts, setOpts] = useState<QhseFormOptions>(EMPTY_OPTS);
   const [loadingOpts, setLoadingOpts] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -218,31 +235,67 @@ export function CreateAtModal({
   useEffect(() => {
     if (!open) return;
     const t = new Date().toISOString().slice(0, 10);
-    setNumero(nextNumero);
-    setDate(t);
-    setDateFinArret(t);
-    setCirconstances('');
-    setSalarie('');
-    setLieu('');
-    setLesions('');
-    setType('ATAA');
-    setStatutArret("En cours d'arrêt");
-    setJoursArretManual('');
+    if (editAccident) {
+      setNumero(editAccident.numero || '');
+      setDate(editAccident.date || t);
+      setHeure(normalizeTimeForInput(editAccident.heure));
+      setSalarie(editAccident.salarie || '');
+      setEmploi(editAccident.emploi || '');
+      setLieu(editAccident.lieu || '');
+      setType((editAccident.type || 'ATAA').toUpperCase());
+      setCirconstances(editAccident.name || '');
+      setLesions(editAccident.lesions || '');
+      setSiege(editAccident.siege || '');
+      setFacteur(editAccident.facteur || '');
+      setCategorie(editAccident.categorie || '');
+
+      const stArret: "En cours d'arrêt" | 'Clôturé' | 'Sans arrêt' = editAccident.isArretEnCours
+        ? "En cours d'arrêt"
+        : editAccident.isArretCloture || editAccident.joursArretSaisi > 0
+        ? 'Clôturé'
+        : 'Sans arrêt';
+      setStatutArret(stArret);
+      setDateFinArret(editAccident.dateFinArret || editAccident.date || t);
+      setJoursArretManual(stArret === 'Clôturé' && editAccident.joursArretSaisi > 0 ? String(editAccident.joursArretSaisi) : '');
+
+      const enqLow = (editAccident.enqueteStatut || '').toLowerCase();
+      setEnqueteStatut(enqLow === 'a faire' ? 'A faire' : enqLow === 'faite' ? 'Faite' : enqLow === 'nc' ? 'NC' : editAccident.enqueteStatut || 'NC');
+    } else {
+      setNumero(nextNumero);
+      setDate(t);
+      setHeure(`${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`);
+      setDateFinArret(t);
+      setCirconstances('');
+      setSalarie('');
+      setEmploi('Agent de service');
+      setLieu('');
+      setLesions('');
+      setSiege('');
+      setFacteur('Humain');
+      setCategorie('');
+      setType('ATAA');
+      setStatutArret("En cours d'arrêt");
+      setJoursArretManual('');
+      setEnqueteStatut('A faire');
+    }
+
     setLoadingOpts(true);
     fetchQhseFormOptions()
       .then(setOpts)
       .catch(() => {})
       .finally(() => setLoadingOpts(false));
-  }, [open, nextNumero]);
+  }, [open, nextNumero, editAccident]);
 
-  // Enquête AT + statut arrêt par défaut selon le type d'événement
-  useEffect(() => {
-    if (type === 'ATAA' || type === 'ATSA' || type === 'ATJ') setEnqueteStatut('A faire');
-    else setEnqueteStatut('NC');
+  const handleSelectType = (newType: string) => {
+    setType(newType);
+    if (!isEdit) {
+      if (newType === 'ATAA' || newType === 'ATSA' || newType === 'ATJ') setEnqueteStatut('A faire');
+      else setEnqueteStatut('NC');
 
-    if (type === 'ATAA') setStatutArret("En cours d'arrêt");
-    else if (type === 'ATSA' || type === 'SOIN BENIN' || type === "PRESQU'AT") setStatutArret('Sans arrêt');
-  }, [type]);
+      if (newType === 'ATAA') setStatutArret("En cours d'arrêt");
+      else if (newType === 'ATSA' || newType === 'SOIN BENIN' || newType === "PRESQU'AT") setStatutArret('Sans arrêt');
+    }
+  };
 
   const autoDays = useMemo(() => {
     if (statutArret === 'Sans arrêt') return 0;
@@ -269,25 +322,47 @@ export function CreateAtModal({
     const formattedHeure = /^\d{2}:\d{2}$/.test(heure) ? heure.replace(':', 'h') : heure;
     setSubmitting(true);
     try {
-      await createAccidentItem({
-        circonstances,
-        numero,
-        date,
-        heure: formattedHeure,
-        salarie,
-        emploi,
-        lieu,
-        type,
-        lesions,
-        siege,
-        facteur,
-        categorie,
-        joursArret: effectiveDays,
-        statutArret,
-        dateFinArret: statutArret === 'Clôturé' ? dateFinArret : undefined,
-        enqueteStatut,
-      });
-      toast.success(`Événement N° ${numero} enregistré sur Monday !`);
+      if (editAccident) {
+        await updateAccidentItem(editAccident.id, {
+          circonstances,
+          numero,
+          date,
+          heure: formattedHeure,
+          salarie,
+          emploi,
+          lieu,
+          type,
+          lesions,
+          siege,
+          facteur,
+          categorie,
+          joursArret: effectiveDays,
+          statutArret,
+          dateFinArret: statutArret === 'Clôturé' ? dateFinArret : undefined,
+          enqueteStatut,
+        });
+        toast.success(`Fiche AT${numero ? ` N° ${numero}` : ''} mise à jour sur Monday !`);
+      } else {
+        await createAccidentItem({
+          circonstances,
+          numero,
+          date,
+          heure: formattedHeure,
+          salarie,
+          emploi,
+          lieu,
+          type,
+          lesions,
+          siege,
+          facteur,
+          categorie,
+          joursArret: effectiveDays,
+          statutArret,
+          dateFinArret: statutArret === 'Clôturé' ? dateFinArret : undefined,
+          enqueteStatut,
+        });
+        toast.success(`Événement N° ${numero} enregistré sur Monday !`);
+      }
       onCreated();
       onClose();
     } catch (err: any) {
@@ -309,21 +384,31 @@ export function CreateAtModal({
         {/* Header visuel */}
         <div
           className="flex items-center justify-between px-5 py-4 text-white shrink-0"
-          style={{ background: 'linear-gradient(135deg, #7F1D1D 0%, #B91C1C 60%, #DC2626 100%)' }}
+          style={{
+            background: isEdit
+              ? 'linear-gradient(135deg, #0B2D48 0%, #1B5580 65%, #0097D7 100%)'
+              : 'linear-gradient(135deg, #7F1D1D 0%, #B91C1C 60%, #DC2626 100%)',
+          }}
         >
           <div className="flex items-center gap-3">
             <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/15 border border-white/25">
-              <HeartPulse className="h-5 w-5 text-red-100" />
+              <HeartPulse className="h-5 w-5 text-white" />
             </span>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm sm:text-base font-extrabold">Déclarer un Accident / Événement (AT / MP)</h3>
-                <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-extrabold">
-                  N° {numero}
-                </span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm sm:text-base font-extrabold">
+                  {isEdit ? 'Fiche Accident / Événement (AT / MP)' : 'Déclarer un Accident / Événement (AT / MP)'}
+                </h3>
+                {numero && (
+                  <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-extrabold">
+                    N° {numero}
+                  </span>
+                )}
               </div>
-              <p className="text-[11px] text-red-100/90 mt-0.5">
-                Relié à la Liste des Salariés &amp; Chantiers · Calcul automatique des jours d&apos;arrêt
+              <p className="text-[11px] text-white/85 mt-0.5">
+                {isEdit
+                  ? `${salarie || 'Salarié'} · Consultez et modifiez directement la fiche sans quitter le Hub`
+                  : 'Relié à la Liste des Salariés & Chantiers · Calcul automatique des jours d’arrêt'}
               </p>
             </div>
           </div>
@@ -355,7 +440,7 @@ export function CreateAtModal({
                     <button
                       key={t.value}
                       type="button"
-                      onClick={() => setType(t.value)}
+                      onClick={() => handleSelectType(t.value)}
                       className={`rounded-xl border px-2.5 py-2 text-left transition-all cursor-pointer ${
                         active ? t.activeCls : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                       }`}
@@ -652,24 +737,38 @@ export function CreateAtModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3.5 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={submitting}
-            className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
-          >
-            Annuler
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleSubmit()}
-            disabled={submitting}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B2D48] px-5 py-2 text-xs font-bold text-white hover:bg-[#0B2D48]/90 disabled:opacity-50 cursor-pointer"
-          >
-            {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-            <span>Enregistrer l&apos;événement</span>
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3.5 shrink-0">
+          <div>
+            {isEdit && editAccident && onOpenMonday && (
+              <button
+                type="button"
+                onClick={() => onOpenMonday(editAccident.id)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:border-sky-300 hover:text-[#0B2D48] cursor-pointer"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Ouvrir sur Monday</span>
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSubmit()}
+              disabled={submitting}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B2D48] px-5 py-2 text-xs font-bold text-white hover:bg-[#0B2D48]/90 disabled:opacity-50 cursor-pointer"
+            >
+              {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+              <span>{isEdit ? 'Enregistrer les modifications' : "Enregistrer l'événement"}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

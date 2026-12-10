@@ -684,6 +684,78 @@ export async function createAccidentItem(params: {
   return newId;
 }
 
+export async function updateAccidentItem(
+  itemId: string,
+  params: {
+    circonstances: string;
+    numero: string;
+    date: string;
+    heure: string;
+    salarie: string;
+    emploi: string;
+    lieu: string;
+    type: string;
+    lesions: string;
+    siege: string;
+    facteur: string;
+    categorie: string;
+    joursArret: number;
+    statutArret: "En cours d'arrêt" | 'Clôturé' | 'Sans arrêt';
+    dateFinArret?: string;
+    enqueteStatut: string;
+  }
+): Promise<void> {
+  let finalJours = params.joursArret;
+  if (params.statutArret === "En cours d'arrêt" && params.date) {
+    finalJours = Math.max(1, daysBetween(params.date) ?? params.joursArret);
+  } else if (params.statutArret === 'Clôturé' && params.date && params.dateFinArret && !finalJours) {
+    finalJours = Math.max(1, daysBetween(params.date, params.dateFinArret) ?? 0);
+  } else if (params.statutArret === 'Sans arrêt') {
+    finalJours = 0;
+  }
+
+  const cv: Record<string, any> = {
+    name: params.circonstances.trim(),
+    text_mkyn5gzz: params.numero.trim(),
+    date_mkz5mxyk: params.date ? { date: params.date } : {},
+    text_mkz52b6b: params.heure.trim(),
+    text_mkynpadx: params.salarie.trim(),
+    text_mkyn8egg: params.lieu.trim(),
+    text_mkz5vqfx: params.lesions.trim(),
+    status: params.enqueteStatut ? { label: params.enqueteStatut } : {},
+    [COL_AT_STATUT_ARRET]: { label: params.statutArret },
+    numeric_mkz5ce51: String(finalJours),
+    [COL_AT_DATE_FIN_ARRET]: params.statutArret === 'Clôturé' && params.dateFinArret ? { date: params.dateFinArret } : {},
+    dropdown_mkz5f34a: params.emploi.trim() ? { labels: [params.emploi.trim()] } : { labels: [] },
+    dropdown_mkz5jkcj: params.type.trim() ? { labels: [params.type.trim()] } : { labels: [] },
+    dropdown_mkz5jx2e: params.siege.trim() ? { labels: [params.siege.trim()] } : { labels: [] },
+    dropdown_mkyn7cpv: params.facteur.trim() ? { labels: [params.facteur.trim()] } : { labels: [] },
+    dropdown_mkzb68z7: params.categorie.trim() ? { labels: [params.categorie.trim()] } : { labels: [] },
+  };
+
+  const mut = `
+    mutation ($boardId: ID!, $itemId: ID!, $cv: JSON!) {
+      change_multiple_column_values(
+        board_id: $boardId,
+        item_id: $itemId,
+        column_values: $cv,
+        create_labels_if_missing: true
+      ) { id }
+    }
+  `;
+  const res: any = await callMondayApi(mut, {
+    variables: {
+      boardId: BOARD_AT_ID,
+      itemId,
+      cv: JSON.stringify(cv),
+    },
+  });
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || 'Impossible de modifier cet accident (vérifiez vos permissions).');
+  }
+  clearBoardCache(BOARD_AT_ID);
+}
+
 export async function updateAccidentArret(params: {
   itemId: string;
   statutArret: "En cours d'arrêt" | 'Clôturé' | 'Sans arrêt';

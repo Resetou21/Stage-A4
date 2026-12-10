@@ -101,6 +101,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [createAtOpen, setCreateAtOpen] = useState(false);
+  const [selectedAt, setSelectedAt] = useState<AccidentItem | null>(null);
   const [createPaOpen, setCreatePaOpen] = useState(false);
 
   // Filtres onglet Remontées Animatrices
@@ -733,7 +734,7 @@ export default function App() {
                       {data.accidents.slice(0, 5).map((a) => (
                         <div
                           key={a.id}
-                          onClick={() => openMondayItem(a.id, BOARD_AT_ID)}
+                          onClick={() => setSelectedAt(a)}
                           className="flex items-center justify-between gap-3 py-2.5 cursor-pointer hover:bg-slate-50 rounded-lg px-2"
                         >
                           <div className="min-w-0">
@@ -788,7 +789,7 @@ export default function App() {
                         {data.enquetesAFaire.map((a) => (
                           <div
                             key={a.id}
-                            onClick={() => openMondayItem(a.id, BOARD_AT_ID)}
+                            onClick={() => setSelectedAt(a)}
                             className="flex items-center justify-between gap-3 py-2.5 cursor-pointer hover:bg-amber-50/40 rounded-lg px-2"
                           >
                             <div className="min-w-0">
@@ -980,7 +981,7 @@ export default function App() {
                           return (
                             <div
                               key={a.id}
-                              onClick={() => openMondayItem(a.id, BOARD_AT_ID)}
+                              onClick={() => setSelectedAt(a)}
                               className="group flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 hover:bg-slate-50/90 transition-colors cursor-pointer"
                             >
                               <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -1051,7 +1052,17 @@ export default function App() {
                                   </button>
                                 )}
 
-                                <ExternalLink className="h-3.5 w-3.5 text-slate-300 group-hover:text-[#0097D7] transition-colors" />
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openMondayItem(a.id, BOARD_AT_ID);
+                                  }}
+                                  title="Ouvrir directement dans Monday"
+                                  className="rounded-md p-1 text-slate-300 hover:bg-sky-50 hover:text-[#0097D7] transition-colors cursor-pointer"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                </button>
                               </div>
                             </div>
                           );
@@ -1165,8 +1176,8 @@ export default function App() {
                           filteredAccidents.map((a: AccidentItem) => (
                             <tr
                               key={a.id}
-                              onClick={() => openMondayItem(a.id, BOARD_AT_ID)}
-                              className={`cursor-pointer transition-colors hover:bg-slate-50 ${
+                              onClick={() => setSelectedAt(a)}
+                              className={`cursor-pointer transition-colors hover:bg-sky-50/50 ${
                                 a.joursArret > 30 ? 'bg-red-50/50' : ''
                               }`}
                             >
@@ -1400,16 +1411,21 @@ export default function App() {
         ) : null}
       </main>
 
-      {/* Modales intelligentes de déclaration AT/MP et création PA QSE */}
+      {/* Modales intelligentes de déclaration / modification AT/MP et création PA QSE */}
       <CreateAtModal
-        open={createAtOpen}
+        open={createAtOpen || Boolean(selectedAt)}
+        editAccident={selectedAt}
+        onOpenMonday={(itemId) => openMondayItem(itemId, BOARD_AT_ID)}
         nextNumero={String(
           (data?.accidents || []).reduce((max, a) => {
             const n = parseInt(a.numero, 10);
             return Number.isFinite(n) && n > max ? n : max;
           }, data?.accidents.length || 0) + 1
         )}
-        onClose={() => setCreateAtOpen(false)}
+        onClose={() => {
+          setCreateAtOpen(false);
+          setSelectedAt(null);
+        }}
         onCreated={() => void loadData(true)}
       />
       <CreatePaQseModal
