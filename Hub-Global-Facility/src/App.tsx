@@ -205,7 +205,10 @@ const VALID_VIEWS: ViewId[] = [
   'direction_vincent',
   'finance_direction',
   'commercial_contrats',
-  ...(IS_TEST_ENV ? (['prospection_brevo', 'hub_francois', 'comm_interne', 'alertes_globales'] as ViewId[]) : []),
+  'prospection_brevo',
+  'hub_francois',
+  'comm_interne',
+  'alertes_globales',
   'salaries_rh',
   'qhse_fiona',
   'bdese_rh',
@@ -771,7 +774,7 @@ export default function App() {
           { label: 'Indicateurs', section: 'kpis' },
           { label: 'Graphiques', section: 'graphiques' },
           { label: 'Portefeuille', section: 'portefeuille' },
-          ...(IS_TEST_ENV ? [{ label: 'Prospection & Campagnes', section: 'prospection' }] : []),
+          { label: 'Prospection & Campagnes', section: 'prospection' },
         ],
       });
     }
@@ -1045,58 +1048,51 @@ export default function App() {
       });
     }
 
-    if (IS_TEST_ENV) {
-      cards.push({
-        key: 'comm_interne',
-        title: 'Communication Interne',
-        description: 'Espace d’échanges entre salariés & pôles avec @mentions reliées directement aux notifications',
-        image: './images/hub-comm-interne.jpg',
-        accentColor: '#3989B7',
-        bgLight: '#EBF6FC',
-        menuLabel: 'Discussions internes',
-        defaultView: 'comm_interne',
-        icon: MessageSquare,
-        items: [
-          {
-            id: 'comm_interne',
-            title: 'Discussions internes (@Mentions)',
-            description: 'Échanger entre collègues et mentionner avec @Nom pour notifier directement',
-            icon: MessageSquare,
-          },
-        ],
-      });
-    }
+    cards.push({
+      key: 'comm_interne',
+      title: 'Communication Interne',
+      description: 'Espace d’échanges entre salariés & pôles avec @mentions reliées directement aux notifications',
+      image: './images/hub-comm-interne.jpg',
+      accentColor: '#3989B7',
+      bgLight: '#EBF6FC',
+      menuLabel: 'Discussions internes',
+      defaultView: 'comm_interne',
+      icon: MessageSquare,
+      items: [
+        {
+          id: 'comm_interne',
+          title: 'Discussions internes (@Mentions)',
+          description: 'Échanger entre collègues et mentionner avec @Nom pour notifier directement',
+          icon: MessageSquare,
+        },
+      ],
+    });
 
     if (isCommManager) {
       cards.push({
         key: 'communication',
         title: 'Communication & Intranet',
-        description: IS_TEST_ENV
-          ? 'Campagnes Brevo & WhatsApp, actualités entreprise, photo de fond et personnalisation des Hubs'
-          : 'Gérer les actualités entreprise, la photo de fond de l’accueil, les noms et visuels des Hubs',
+        description:
+          'Campagnes Brevo & WhatsApp, actualités entreprise, photo de fond et personnalisation des Hubs',
         image: './images/hub-communication.jpg',
         accentColor: '#D66927',
         bgLight: '#FFF4EB',
-        menuLabel: IS_TEST_ENV ? 'Brevo, Studio ou Actualités' : 'Studio ou Actualités',
-        defaultView: IS_TEST_ENV ? 'prospection_brevo' : 'comm_studio',
+        menuLabel: 'Brevo, Studio ou Actualités',
+        defaultView: 'prospection_brevo',
         icon: Palette,
         items: [
-          ...(IS_TEST_ENV
-            ? [
-              {
-                id: 'prospection_brevo' as ViewId,
-                title: 'Campagnes Brevo & Modèles WhatsApp',
-                description: 'Envois Brevo, parcours multi-étapes et modèles numérotés #1 Bienvenue / WhatsApp',
-                icon: Mail,
-                sections: [
-                  { label: 'KPI & Graphiques', section: 'kpi' },
-                  { label: 'Parcours & Templates Brevo', section: 'sequences' },
-                  { label: 'Contacts & Envois', section: 'contacts' },
-                  { label: 'Modèles #1, #2… (WA & Brevo)', section: 'presets' },
-                ],
-              },
-            ]
-            : []),
+          {
+            id: 'prospection_brevo' as ViewId,
+            title: 'Campagnes Brevo & Modèles WhatsApp',
+            description: 'Envois Brevo, parcours multi-étapes et modèles numérotés #1 Bienvenue / WhatsApp',
+            icon: Mail,
+            sections: [
+              { label: 'KPI & Graphiques', section: 'kpi' },
+              { label: 'Parcours & Templates Brevo', section: 'sequences' },
+              { label: 'Contacts & Envois', section: 'contacts' },
+              { label: 'Modèles #1, #2… (WA & Brevo)', section: 'presets' },
+            ],
+          },
           {
             id: 'comm_studio',
             title: 'Studio Communication (Accueil & Visuels)',
@@ -1875,17 +1871,12 @@ export default function App() {
   // Garde-fou autorisations : empêche d'ouvrir ou rester sur un Hub non autorisé
   useEffect(() => {
     if (!permissionsLoaded || currentView === 'home') return;
-    if (!IS_TEST_ENV && (currentView === 'prospection_brevo' || currentView === 'hub_francois')) {
-      setCurrentView('home');
-      return;
-    }
     const reqHub = VIEW_TO_HUB_KEY[currentView];
     const isQhseAllowed = reqHub === 'qhse' && (isAdmin || (userEmail || '').toLowerCase().includes('flucas'));
     const isBdeseAllowed = reqHub === 'bdese' && isAdmin;
     const isProspectionAllowed =
-      IS_TEST_ENV &&
-      ((currentView === 'prospection_brevo' && (permissions.communication || isCommManager || isAdmin)) ||
-        (currentView === 'hub_francois' && (permissions.commercial || isAdmin)));
+      (currentView === 'prospection_brevo' && (permissions.communication || isCommManager || isAdmin)) ||
+      (currentView === 'hub_francois' && (permissions.commercial || isAdmin));
     if (reqHub && !isQhseAllowed && !isBdeseAllowed && !isProspectionAllowed && !permissions[reqHub]) {
       setCurrentView('home');
       try {
@@ -1948,7 +1939,10 @@ export default function App() {
     const reqHub = VIEW_TO_HUB_KEY[view];
     const isQhseAllowed = reqHub === 'qhse' && (isAdmin || (userEmail || '').toLowerCase().includes('flucas'));
     const isBdeseAllowed = reqHub === 'bdese' && isAdmin;
-    if (reqHub && !isQhseAllowed && !isBdeseAllowed && (!permissionsLoaded || !permissions[reqHub])) {
+    const isProspectionAllowed =
+      (view === 'prospection_brevo' && (permissions.communication || isCommManager || isAdmin)) ||
+      (view === 'hub_francois' && (permissions.commercial || isAdmin));
+    if (reqHub && !isQhseAllowed && !isBdeseAllowed && !isProspectionAllowed && (!permissionsLoaded || !permissions[reqHub])) {
       return;
     }
     setSearchFocused(false);
@@ -2229,30 +2223,28 @@ export default function App() {
             <span className="header-btn-label">Personnaliser</span>
           </button>
 
-          {IS_TEST_ENV && (
-            <button
-              type="button"
-              className="ui-btn"
-              onClick={() => handleNavigate('comm_interne')}
-              title="Communication Interne & Discussions (@mentions)"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '6px 11px',
-                borderRadius: '9px',
-                border: currentView === 'comm_interne' ? '1.5px solid #1B4565' : '1px solid #B7D8EA',
-                backgroundColor: currentView === 'comm_interne' ? '#1B4565' : '#FFFFFF',
-                color: currentView === 'comm_interne' ? '#FFFFFF' : '#1B4565',
-                fontSize: '12px',
-                fontWeight: 800,
-                cursor: 'pointer',
-              }}
-            >
-              <MessageSquare size={14} color={currentView === 'comm_interne' ? '#F7AC37' : '#39A9DC'} />
-              <span className="header-btn-label">Discussions</span>
-            </button>
-          )}
+          <button
+            type="button"
+            className="ui-btn"
+            onClick={() => handleNavigate('comm_interne')}
+            title="Communication Interne & Discussions (@mentions)"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 11px',
+              borderRadius: '9px',
+              border: currentView === 'comm_interne' ? '1.5px solid #1B4565' : '1px solid #B7D8EA',
+              backgroundColor: currentView === 'comm_interne' ? '#1B4565' : '#FFFFFF',
+              color: currentView === 'comm_interne' ? '#FFFFFF' : '#1B4565',
+              fontSize: '12px',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            <MessageSquare size={14} color={currentView === 'comm_interne' ? '#F7AC37' : '#39A9DC'} />
+            <span className="header-btn-label">Discussions</span>
+          </button>
 
           <button
             type="button"
@@ -2519,7 +2511,7 @@ export default function App() {
             </span>
 
             {/* Navigation directe entre les espaces Communication & Intranet (Brevo / Studio / Actualités) */}
-            {IS_TEST_ENV && isCommManager && (currentView === 'prospection_brevo' || currentView === 'news') && (
+            {isCommManager && (currentView === 'prospection_brevo' || currentView === 'news') && (
               <>
                 <div style={{ width: '1px', height: '18px', backgroundColor: '#D7EAF5', flexShrink: 0, marginLeft: '4px' }} />
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexWrap: 'nowrap', overflowX: 'auto' }}>
@@ -4131,12 +4123,12 @@ export default function App() {
             monday={monday}
             initialSection={activeSections.commercial_contrats?.section}
             sectionNonce={activeSections.commercial_contrats?.nonce}
-            enableProspectionTab={IS_TEST_ENV}
+            enableProspectionTab={true}
             currentUserName={userName || firstName}
           />
         )}
 
-        {IS_TEST_ENV && currentView === 'prospection_brevo' && (
+        {currentView === 'prospection_brevo' && (
           <ProspectionBrevoHubView
             monday={monday}
             initialSection={activeSections.prospection_brevo?.section}
@@ -4144,17 +4136,17 @@ export default function App() {
           />
         )}
 
-        {IS_TEST_ENV && currentView === 'hub_francois' && (
+        {currentView === 'hub_francois' && (
           <CommercialHubView
             monday={monday}
             initialSection="prospection"
             sectionNonce={activeSections.hub_francois?.nonce}
-            enableProspectionTab={IS_TEST_ENV}
+            enableProspectionTab={true}
             currentUserName={userName || firstName}
           />
         )}
 
-        {IS_TEST_ENV && currentView === 'comm_interne' && (
+        {currentView === 'comm_interne' && (
           <InternalCommHubView
             monday={monday}
             currentUserName={userName || firstName}
@@ -4162,7 +4154,7 @@ export default function App() {
           />
         )}
 
-        {IS_TEST_ENV && currentView === 'alertes_globales' && (
+        {currentView === 'alertes_globales' && (
           <AlertesGlobalView
             monday={monday}
             items={inboxItems}
