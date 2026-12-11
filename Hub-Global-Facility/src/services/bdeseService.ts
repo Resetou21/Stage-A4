@@ -1,16 +1,27 @@
 import * as XLSX from 'xlsx';
 import type {
   AbsenceMotifEntry,
+  BdeseAbsenceRow,
   BdeseAnnualDetail,
   BdeseAnnualRecord,
+  BdeseContractRow,
+  BdeseEmployeeRow,
   BdeseMonthlyRecord,
   BdeseParseResult,
 } from './bdeseParser';
 
 export const BDESE_WORKSPACE_ID = '8524206';
+
+// Couche 1 : 2 tableaux intermédiaires d'indicateurs (lus en 1 requête par le Hub BDESE)
 export const BDESE_MONTHLY_BOARD_ID = '5109854819';
 export const BDESE_ANNUAL_BOARD_ID = '5109854823';
 export const BDESE_ANNUAL_DEFAULT_GROUP = 'group_mm9xk93s';
+
+// Couche 2 : 4 tableaux détaillés / sources Excel (espace privé 📊 BDESE & RH)
+export const BDESE_CONTRACTS_BOARD_ID = '5109931138';
+export const BDESE_ABSENCES_BOARD_ID = '5109931143';
+export const BDESE_DEMO_BOARD_ID = '5109931146';
+export const BDESE_EMPLOYEES_BOARD_ID = '5109931148';
 
 export const BDESE_MONTHLY_COLS = {
   year: 'numeric_mm9x6px2',
@@ -18,6 +29,8 @@ export const BDESE_MONTHLY_COLS = {
   effTotal: 'numeric_mm9xcry0',
   effCdi: 'numeric_mm9x8znk',
   effCdd: 'numeric_mm9xb97t',
+  effCddr: 'numeric_mm9y7fvm',
+  effCdds: 'numeric_mm9ym1sr',
   effStage: 'numeric_mm9xy5np',
   etp: 'numeric_mm9xgxxs',
   inCdi: 'numeric_mm9xqhrp',
@@ -32,6 +45,10 @@ export const BDESE_MONTHLY_COLS = {
   tauxSubi: 'numeric_mm9xy4nn',
   ageCdi: 'numeric_mm9xhwtw',
   remCdi: 'numeric_mm9xcn38',
+  nbBulletins: 'numeric_mm9yqhb',
+  heuresComp: 'numeric_mm9y8k2g',
+  handicapesCdi: 'numeric_mm9y2m1x',
+  tauxOeth: 'numeric_mm9ymdr2',
   detailJson: 'long_text_mm9xz987',
 } as const;
 
@@ -64,7 +81,102 @@ export const BDESE_ANNUAL_COLS = {
   outCddYear: 'numeric_mm9xq30m',
   doeth: 'numeric_mm9xndmt',
   seniors50: 'numeric_mm9x1d14',
+  ageMoyenActifs: 'numeric_mm9y9v88',
+  ancienneteMoyenne: 'numeric_mm9y4e7b',
+  masseSalarialeBrute: 'numeric_mm9ycrb2',
+  nbRqth: 'numeric_mm9ymct8',
+  nbEmbauchesContrats: 'numeric_mm9yv6kb',
+  nbStc: 'numeric_mm9y98hx',
   detailJson: 'long_text_mm9xgsd3',
+} as const;
+
+export const BDESE_CONTRACTS_COLS = {
+  year: 'numeric_mm9yew9b',
+  month: 'numeric_mm9yw8nf',
+  monthLabel: 'text_mm9ybzy8',
+  contrat: 'text_mm9y2qh7',
+  effM1: 'numeric_mm9yhccb',
+  entrees: 'numeric_mm9ycmfb',
+  sorties: 'numeric_mm9ynsn3',
+  nbBulletins: 'numeric_mm9ynr7j',
+  effFin: 'numeric_mm9ydaem',
+  etp: 'numeric_mm9yw0cd',
+  handicapes: 'numeric_mm9y1sfx',
+  tauxMoyen: 'numeric_mm9ye7e6',
+  ageMoyen: 'numeric_mm9yq99x',
+  hSupp: 'numeric_mm9y55j8',
+  hComp: 'numeric_mm9yjg69',
+  remMoy: 'numeric_mm9y4dky',
+} as const;
+
+export const BDESE_ABSENCES_COLS = {
+  year: 'numeric_mm9ybez7',
+  month: 'numeric_mm9y633t',
+  monthLabel: 'text_mm9y3g13',
+  motif: 'text_mm9yvg9q',
+  categorie: 'text_mm9ykpn',
+  salaries: 'numeric_mm9ytww7',
+  nbAbsences: 'numeric_mm9yhwg7',
+  lt7: 'numeric_mm9ya0g9',
+  lt42: 'numeric_mm9y23cn',
+  gt42: 'numeric_mm9yspqs',
+  gt6m: 'numeric_mm9y41kj',
+  jours: 'numeric_mm9y6y',
+  heures: 'numeric_mm9yj3js',
+} as const;
+
+export const BDESE_DEMO_GROUPS = {
+  age: 'topics',
+  seniority: 'group_mm9ynybs',
+  qualification: 'group_mm9yrc9d',
+  sortie: 'group_mm9ybhy4',
+  egalite: 'group_mm9y81zx',
+} as const;
+
+export const BDESE_DEMO_COLS = {
+  year: 'numeric_mm9ytm3d',
+  dimension: 'text_mm9ywkb7',
+  total: 'numeric_mm9yqnd1',
+  h: 'numeric_mm9y25k2',
+  f: 'numeric_mm9ybgmg',
+  pct: 'numeric_mm9yzrk6',
+  remH: 'numeric_mm9y9fc2',
+  remF: 'numeric_mm9ytg18',
+  ecartHF: 'numeric_mm9ygjtt',
+  detail: 'text_mm9y8y3s',
+} as const;
+
+export const BDESE_EMPLOYEES_GROUPS = {
+  active: 'topics',
+  exited: 'group_mm9yb1hp',
+} as const;
+
+export const BDESE_EMPLOYEES_COLS = {
+  year: 'numeric_mm9yq11x',
+  code: 'text_mm9yqfnx',
+  sexe: 'text_mm9yyqp4',
+  dob: 'date_mm9ywn3f',
+  age: 'numeric_mm9yhzab',
+  qualification: 'text_mm9yqmw9',
+  statutConv: 'text_mm9ybfnm',
+  profil: 'text_mm9yz6z3',
+  anciennete: 'numeric_mm9ybsgd',
+  nationalite: 'text_mm9yrn0b',
+  entree: 'date_mm9yxmvs',
+  sortie: 'date_mm9ybyc9',
+  motifSortie: 'text_mm9ym1ya',
+  contrat: 'text_mm9yvadk',
+  duree: 'numeric_mm9y1xq2',
+  embauches: 'numeric_mm9ybn8d',
+  stc: 'numeric_mm9y5ztn',
+  rqth: 'text_mm9y3s5g',
+  doeth: 'numeric_mm9yv13v',
+  maj50: 'numeric_mm9ykyeg',
+  totalDoeth: 'numeric_mm9ytntj',
+  moisPres: 'numeric_mm9yw41p',
+  moyenne: 'numeric_mm9yn6qs',
+  brutAbattu: 'numeric_mm9yxmwc',
+  baseCdd: 'numeric_mm9yjpnd',
 } as const;
 
 export interface BdeseLoadedData {
@@ -74,6 +186,7 @@ export interface BdeseLoadedData {
 }
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const round1 = (n: number) => Math.round((n + Number.EPSILON) * 10) / 10;
 
 function parseNum(cv: any): number {
   if (!cv) return 0;
@@ -125,6 +238,9 @@ const EMPTY_DETAIL: BdeseAnnualDetail = {
     remMensuelleEstH: 0,
     remMensuelleEstF: 0,
   },
+  agePyramid: [],
+  seniorityBuckets: [],
+  qualifications: [],
 };
 
 export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
@@ -184,6 +300,8 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
         effTotal: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.effTotal)),
         effCdi: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.effCdi)),
         effCdd: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.effCdd)),
+        effCddr: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.effCddr)),
+        effCdds: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.effCdds)),
         effStage: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.effStage)),
         etp: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.etp)),
         inCdi: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.inCdi)),
@@ -198,6 +316,10 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
         tauxSubi: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.tauxSubi)),
         ageCdi: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.ageCdi)),
         remCdi: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.remCdi)),
+        nbBulletins: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.nbBulletins)),
+        heuresComp: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.heuresComp)),
+        handicapesCdi: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.handicapesCdi)),
+        tauxOeth: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.tauxOeth)),
         breakdown,
       } as BdeseMonthlyRecord;
     })
@@ -219,6 +341,10 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
             detail = {
               motifsSortie: Array.isArray(p.motifsSortie) ? p.motifsSortie : [],
               egalitePro: { ...EMPTY_DETAIL.egalitePro, ...(p.egalitePro || {}) },
+              agePyramid: Array.isArray(p.agePyramid) ? p.agePyramid : [],
+              seniorityBuckets: Array.isArray(p.seniorityBuckets) ? p.seniorityBuckets : [],
+              qualifications: Array.isArray(p.qualifications) ? p.qualifications : [],
+              absTotals: p.absTotals && typeof p.absTotals === 'object' ? p.absTotals : undefined,
               monthsImported: p.monthsImported,
               sourceYear: p.sourceYear,
               updatedAt: p.updatedAt,
@@ -257,6 +383,12 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
         outCddYear: parseNum(map.get(BDESE_ANNUAL_COLS.outCddYear)),
         doeth: parseNum(map.get(BDESE_ANNUAL_COLS.doeth)),
         seniors50: parseNum(map.get(BDESE_ANNUAL_COLS.seniors50)),
+        ageMoyenActifs: parseOptionalNum(map.get(BDESE_ANNUAL_COLS.ageMoyenActifs)),
+        ancienneteMoyenne: parseOptionalNum(map.get(BDESE_ANNUAL_COLS.ancienneteMoyenne)),
+        masseSalarialeBrute: parseOptionalNum(map.get(BDESE_ANNUAL_COLS.masseSalarialeBrute)),
+        nbRqth: parseOptionalNum(map.get(BDESE_ANNUAL_COLS.nbRqth)),
+        nbEmbauchesContrats: parseOptionalNum(map.get(BDESE_ANNUAL_COLS.nbEmbauchesContrats)),
+        nbStc: parseOptionalNum(map.get(BDESE_ANNUAL_COLS.nbStc)),
         detail,
       } as BdeseAnnualRecord;
     })
@@ -266,8 +398,9 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
   return { monthly, annual, monthlyGroupsByYear };
 }
 
-async function ensureYearGroup(
+async function ensureBoardYearGroup(
   monday: any,
+  boardId: string,
   year: number,
   groupsByYear: Record<number, string>
 ): Promise<string> {
@@ -276,23 +409,88 @@ async function ensureYearGroup(
     `mutation ($boardId: ID!, $name: String!) {
       create_group(board_id: $boardId, group_name: $name) { id }
     }`,
-    { variables: { boardId: BDESE_MONTHLY_BOARD_ID, name: String(year) } }
+    { variables: { boardId, name: String(year) } }
   );
   const newId = res?.data?.create_group?.id ? String(res.data.create_group.id) : 'topics';
   groupsByYear[year] = newId;
   return newId;
 }
 
+const gStr = (s: string) => JSON.stringify(String(s ?? ''));
+const gJson = (obj: Record<string, any>) => JSON.stringify(JSON.stringify(obj));
+
+async function fetchBoardKeys(
+  monday: any,
+  boardId: string,
+  colIds: string[]
+): Promise<{
+  groupsByYear: Record<number, string>;
+  items: Array<{ id: string; name: string; cols: Record<string, string> }>;
+}> {
+  const colFilter = colIds.length > 0 ? `(ids: [${colIds.map((c) => `"${c}"`).join(', ')}])` : '';
+  const res: any = await monday.api(`query {
+    boards(ids: [${boardId}]) {
+      groups { id title }
+      items_page(limit: 500) {
+        items {
+          id
+          name
+          column_values${colFilter} { id text }
+        }
+      }
+    }
+  }`);
+  const board = res?.data?.boards?.[0];
+  const groupsByYear: Record<number, string> = {};
+  for (const g of board?.groups || []) {
+    const m = String(g.title || '').match(/\b(202\d|203\d)\b/);
+    if (m) groupsByYear[Number(m[1])] = String(g.id);
+  }
+  const items = (board?.items_page?.items || []).map((it: any) => {
+    const cols: Record<string, string> = {};
+    (it.column_values || []).forEach((c: any) => {
+      cols[c.id] = String(c.text || '').trim();
+    });
+    return { id: String(it.id), name: String(it.name || ''), cols };
+  });
+  return { groupsByYear, items };
+}
+
+async function runBatchedUpsert(
+  monday: any,
+  boardId: string,
+  rows: Array<{ existingId?: string; groupId: string; name: string; cols: Record<string, any> }>,
+  chunkSize = 15
+): Promise<number> {
+  let count = 0;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const statements = chunk
+      .map((r, j) =>
+        r.existingId
+          ? `  u${j}: change_multiple_column_values(board_id: ${boardId}, item_id: ${r.existingId}, column_values: ${gJson(r.cols)}) { id }`
+          : `  c${j}: create_item(board_id: ${boardId}, group_id: ${gStr(r.groupId)}, item_name: ${gStr(r.name)}, column_values: ${gJson(r.cols)}) { id }`
+      )
+      .join('\n');
+    await monday.api(`mutation {\n${statements}\n}`);
+    count += chunk.length;
+  }
+  return count;
+}
+
 export async function upsertBdeseImport(
   monday: any,
   parsed: BdeseParseResult,
-  existing: BdeseLoadedData
-): Promise<{ monthsUpserted: number; annualUpserted: boolean }> {
+  existing: BdeseLoadedData,
+  options?: { syncDetailBoards?: boolean; onProgress?: (step: string) => void }
+): Promise<{ monthsUpserted: number; annualUpserted: boolean; detailRowsSynced: number; detailWarnings: string[] }> {
   const year = parsed.year;
   const groupsCopy = { ...existing.monthlyGroupsByYear };
   let monthsUpserted = 0;
+  let detailRowsSynced = 0;
+  const detailWarnings: string[] = [];
+  const syncDetailBoards = options?.syncDetailBoards !== false;
 
-  // Map des mois existants pour fusion incrémentale (ex: import Absences seul sans écraser Effectifs)
   const existingMonthMap = new Map<string, BdeseMonthlyRecord>();
   existing.monthly.forEach((m) => existingMonthMap.set(`${m.year}-${m.month}`, m));
 
@@ -301,15 +499,16 @@ export async function upsertBdeseImport(
     .filter((m) => m.year === year)
     .forEach((m) => updatedYearMonths.set(m.month, m));
 
+  // 1. Tableau intermédiaire Mensuel (5109854819)
   if (parsed.monthly.length > 0) {
-    const groupId = await ensureYearGroup(monday, year, groupsCopy);
+    options?.onProgress?.(`Mise à jour du suivi mensuel (${parsed.monthly.length} mois)…`);
+    const groupId = await ensureBoardYearGroup(monday, BDESE_MONTHLY_BOARD_ID, year, groupsCopy);
     for (const rec of parsed.monthly) {
       const prev = existingMonthMap.get(`${rec.year}-${rec.month}`);
       const merged: BdeseMonthlyRecord = {
         ...(prev || {}),
         ...rec,
       };
-      // Recalculer automatiquement les taux d'absentéisme si hTheo provient de l'existant ou du nouvel import
       if (merged.hTheo && merged.hTheo > 0) {
         if (merged.absGlobalH !== undefined) {
           merged.tauxGlobal = round2((merged.absGlobalH / merged.hTheo) * 100);
@@ -329,6 +528,8 @@ export async function upsertBdeseImport(
       putNum(BDESE_MONTHLY_COLS.effTotal, merged.effTotal);
       putNum(BDESE_MONTHLY_COLS.effCdi, merged.effCdi);
       putNum(BDESE_MONTHLY_COLS.effCdd, merged.effCdd);
+      putNum(BDESE_MONTHLY_COLS.effCddr, merged.effCddr);
+      putNum(BDESE_MONTHLY_COLS.effCdds, merged.effCdds);
       putNum(BDESE_MONTHLY_COLS.effStage, merged.effStage);
       putNum(BDESE_MONTHLY_COLS.etp, merged.etp);
       putNum(BDESE_MONTHLY_COLS.inCdi, merged.inCdi);
@@ -343,6 +544,10 @@ export async function upsertBdeseImport(
       putNum(BDESE_MONTHLY_COLS.tauxSubi, merged.tauxSubi);
       putNum(BDESE_MONTHLY_COLS.ageCdi, merged.ageCdi);
       putNum(BDESE_MONTHLY_COLS.remCdi, merged.remCdi);
+      putNum(BDESE_MONTHLY_COLS.nbBulletins, merged.nbBulletins);
+      putNum(BDESE_MONTHLY_COLS.heuresComp, merged.heuresComp);
+      putNum(BDESE_MONTHLY_COLS.handicapesCdi, merged.handicapesCdi);
+      putNum(BDESE_MONTHLY_COLS.tauxOeth, merged.tauxOeth);
       if (merged.breakdown && merged.breakdown.length > 0) {
         colVals[BDESE_MONTHLY_COLS.detailJson] = { text: JSON.stringify(merged.breakdown) };
       }
@@ -375,11 +580,13 @@ export async function upsertBdeseImport(
     }
   }
 
-  // Mettre à jour la synthèse annuelle (soit import Tableau salariés, soit recalcul mouvements/turnover annuels)
+  // 2. Tableau intermédiaire Synthèse Annuelle (5109854823)
   const existingAnnual = existing.annual.find((a) => a.year === year);
   let annualUpserted = false;
+  let finalAnnual: BdeseAnnualRecord | undefined;
 
   if (parsed.annual || existingAnnual) {
+    options?.onProgress?.(`Mise à jour de la synthèse annuelle ${year}…`);
     const yearMonthsArr = Array.from(updatedYearMonths.values());
     const turnMonths = yearMonthsArr.filter((m) => m.turnoverCdi !== undefined);
     const turnoverAnnuel =
@@ -391,8 +598,22 @@ export async function upsertBdeseImport(
     const outCdiYear = yearMonthsArr.reduce((s, x) => s + (x.outCdi || 0), 0);
     const outCddYear = yearMonthsArr.reduce((s, x) => s + (x.outCdd || 0), 0);
 
+    // Recalculer absTotals sur tous les mois connus (hors CP/MOD)
+    const computedAbsTotals = { totalAbsences: 0, lt7: 0, lt42: 0, gt42: 0, gt6m: 0 };
+    for (const m of yearMonthsArr) {
+      for (const b of m.breakdown || []) {
+        const up = (b.motif || '').toUpperCase();
+        if (up.includes('(CP)') || up.includes('(MOD)')) continue;
+        computedAbsTotals.totalAbsences += b.nbAbsences || 0;
+        computedAbsTotals.lt7 += b.lt7 || 0;
+        computedAbsTotals.lt42 += b.lt42 || 0;
+        computedAbsTotals.gt42 += b.gt42 || 0;
+        computedAbsTotals.gt6m += b.gt6m || 0;
+      }
+    }
+
     const baseAnnual = parsed.annual || existingAnnual!;
-    const finalAnnual: BdeseAnnualRecord = {
+    finalAnnual = {
       ...baseAnnual,
       turnoverAnnuel,
       inCdiYear,
@@ -401,6 +622,7 @@ export async function upsertBdeseImport(
       outCddYear,
       detail: {
         ...baseAnnual.detail,
+        ...(computedAbsTotals.totalAbsences > 0 ? { absTotals: computedAbsTotals } : {}),
         monthsImported: yearMonthsArr.length,
         sourceYear: year,
         updatedAt: new Date().toISOString(),
@@ -438,6 +660,12 @@ export async function upsertBdeseImport(
       [BDESE_ANNUAL_COLS.seniors50]: String(finalAnnual.seniors50),
       [BDESE_ANNUAL_COLS.detailJson]: { text: JSON.stringify(finalAnnual.detail) },
     };
+    if (finalAnnual.ageMoyenActifs !== undefined) colVals[BDESE_ANNUAL_COLS.ageMoyenActifs] = String(finalAnnual.ageMoyenActifs);
+    if (finalAnnual.ancienneteMoyenne !== undefined) colVals[BDESE_ANNUAL_COLS.ancienneteMoyenne] = String(finalAnnual.ancienneteMoyenne);
+    if (finalAnnual.masseSalarialeBrute !== undefined) colVals[BDESE_ANNUAL_COLS.masseSalarialeBrute] = String(finalAnnual.masseSalarialeBrute);
+    if (finalAnnual.nbRqth !== undefined) colVals[BDESE_ANNUAL_COLS.nbRqth] = String(finalAnnual.nbRqth);
+    if (finalAnnual.nbEmbauchesContrats !== undefined) colVals[BDESE_ANNUAL_COLS.nbEmbauchesContrats] = String(finalAnnual.nbEmbauchesContrats);
+    if (finalAnnual.nbStc !== undefined) colVals[BDESE_ANNUAL_COLS.nbStc] = String(finalAnnual.nbStc);
 
     if (existingAnnual?.itemId) {
       await monday.api(
@@ -470,7 +698,238 @@ export async function upsertBdeseImport(
     annualUpserted = true;
   }
 
-  return { monthsUpserted, annualUpserted };
+  // 3. Synchronisation des 4 tableaux détaillés / sources Excel (avec dédoublonnage strict)
+  if (syncDetailBoards) {
+    // 3a. Effectifs & Paie par Contrat (5109931138)
+    if (parsed.contracts.length > 0) {
+      try {
+        options?.onProgress?.(`Synchronisation détail Contrats & Paie (${parsed.contracts.length} lignes)…`);
+        const snap = await fetchBoardKeys(monday, BDESE_CONTRACTS_BOARD_ID, []);
+        const existingByName = new Map(snap.items.map((it) => [it.name.trim().toUpperCase(), it.id]));
+        const grp = await ensureBoardYearGroup(monday, BDESE_CONTRACTS_BOARD_ID, year, snap.groupsByYear);
+        const rows = parsed.contracts.map((c: BdeseContractRow) => {
+          const itemName = `${c.monthLabel} — ${c.contrat}`;
+          return {
+            existingId: existingByName.get(itemName.trim().toUpperCase()),
+            groupId: grp,
+            name: itemName,
+            cols: {
+              [BDESE_CONTRACTS_COLS.year]: String(c.year),
+              [BDESE_CONTRACTS_COLS.month]: String(c.month),
+              [BDESE_CONTRACTS_COLS.monthLabel]: c.monthLabel,
+              [BDESE_CONTRACTS_COLS.contrat]: c.contrat,
+              [BDESE_CONTRACTS_COLS.effM1]: String(c.effM1),
+              [BDESE_CONTRACTS_COLS.entrees]: String(c.entrees),
+              [BDESE_CONTRACTS_COLS.sorties]: String(c.sorties),
+              [BDESE_CONTRACTS_COLS.nbBulletins]: String(c.nbBulletins),
+              [BDESE_CONTRACTS_COLS.effFin]: String(c.effFin),
+              [BDESE_CONTRACTS_COLS.etp]: String(c.etp),
+              [BDESE_CONTRACTS_COLS.handicapes]: String(c.handicapes),
+              [BDESE_CONTRACTS_COLS.tauxMoyen]: String(c.tauxMoyen),
+              [BDESE_CONTRACTS_COLS.ageMoyen]: String(c.ageMoyen),
+              [BDESE_CONTRACTS_COLS.hSupp]: String(c.hSupp),
+              [BDESE_CONTRACTS_COLS.hComp]: String(c.hComp),
+              [BDESE_CONTRACTS_COLS.remMoy]: String(c.remMoy),
+            },
+          };
+        });
+        detailRowsSynced += await runBatchedUpsert(monday, BDESE_CONTRACTS_BOARD_ID, rows, 15);
+      } catch (err: any) {
+        detailWarnings.push(`Tableau Contrats : ${err?.message || 'non mis à jour'}`);
+      }
+    }
+
+    // 3b. Absentéisme Motifs & Durées (5109931143)
+    if (parsed.absences.length > 0) {
+      try {
+        options?.onProgress?.(`Synchronisation détail Absentéisme (${parsed.absences.length} lignes)…`);
+        const snap = await fetchBoardKeys(monday, BDESE_ABSENCES_BOARD_ID, []);
+        const existingByName = new Map(snap.items.map((it) => [it.name.trim().toUpperCase(), it.id]));
+        const grp = await ensureBoardYearGroup(monday, BDESE_ABSENCES_BOARD_ID, year, snap.groupsByYear);
+        const rows = parsed.absences.map((a: BdeseAbsenceRow) => {
+          const itemName = `${a.monthLabel} — ${a.motif}`;
+          return {
+            existingId: existingByName.get(itemName.trim().toUpperCase()),
+            groupId: grp,
+            name: itemName,
+            cols: {
+              [BDESE_ABSENCES_COLS.year]: String(a.year),
+              [BDESE_ABSENCES_COLS.month]: String(a.month),
+              [BDESE_ABSENCES_COLS.monthLabel]: a.monthLabel,
+              [BDESE_ABSENCES_COLS.motif]: a.motif,
+              [BDESE_ABSENCES_COLS.categorie]: a.categorie,
+              [BDESE_ABSENCES_COLS.salaries]: String(a.salaries),
+              [BDESE_ABSENCES_COLS.nbAbsences]: String(a.nbAbsences),
+              [BDESE_ABSENCES_COLS.lt7]: String(a.lt7),
+              [BDESE_ABSENCES_COLS.lt42]: String(a.lt42),
+              [BDESE_ABSENCES_COLS.gt42]: String(a.gt42),
+              [BDESE_ABSENCES_COLS.gt6m]: String(a.gt6m),
+              [BDESE_ABSENCES_COLS.jours]: String(a.jours),
+              [BDESE_ABSENCES_COLS.heures]: String(a.heures),
+            },
+          };
+        });
+        detailRowsSynced += await runBatchedUpsert(monday, BDESE_ABSENCES_BOARD_ID, rows, 15);
+      } catch (err: any) {
+        detailWarnings.push(`Tableau Absentéisme : ${err?.message || 'non mis à jour'}`);
+      }
+    }
+
+    // 3c. Démographie, Qualifications & Sorties (5109931146)
+    if (parsed.annual && finalAnnual) {
+      try {
+        options?.onProgress?.('Synchronisation Démographie, Qualifications & Égalité H/F…');
+        const snap = await fetchBoardKeys(monday, BDESE_DEMO_BOARD_ID, [BDESE_DEMO_COLS.year, BDESE_DEMO_COLS.dimension]);
+        const existingKeyMap = new Map(
+          snap.items.map((it) => [
+            `${it.cols[BDESE_DEMO_COLS.year] || ''}|${(it.cols[BDESE_DEMO_COLS.dimension] || '').toUpperCase()}|${it.name.trim().toUpperCase()}`,
+            it.id,
+          ])
+        );
+
+        const eq = finalAnnual.detail.egalitePro;
+        const pct = (n: number, d: number) => (d > 0 ? round1((n / d) * 100) : 0);
+        const ecart = (rH?: number, rF?: number) => (rH && rF && rH > 0 ? round1(((rF - rH) / rH) * 100) : 0);
+        const totalSorties = finalAnnual.detail.motifsSortie.reduce((s, m) => s + m.count, 0) || 1;
+
+        const demoRows: Array<{ existingId?: string; groupId: string; name: string; cols: Record<string, any> }> = [];
+        const pushDemo = (groupId: string, dimension: string, name: string, cols: Record<string, any>) => {
+          const key = `${year}|${dimension.toUpperCase()}|${name.trim().toUpperCase()}`;
+          demoRows.push({
+            existingId: existingKeyMap.get(key),
+            groupId,
+            name,
+            cols: {
+              [BDESE_DEMO_COLS.year]: String(year),
+              [BDESE_DEMO_COLS.dimension]: dimension,
+              ...cols,
+            },
+          });
+        };
+
+        for (const x of finalAnnual.detail.agePyramid || []) {
+          pushDemo(BDESE_DEMO_GROUPS.age, 'Pyramide des âges', x.tranche, {
+            [BDESE_DEMO_COLS.total]: String(x.total),
+            [BDESE_DEMO_COLS.h]: String(x.h),
+            [BDESE_DEMO_COLS.f]: String(x.f),
+            [BDESE_DEMO_COLS.pct]: String(x.pct),
+            [BDESE_DEMO_COLS.detail]: `${x.h} H · ${x.f} F`,
+          });
+        }
+        for (const x of finalAnnual.detail.seniorityBuckets || []) {
+          pushDemo(BDESE_DEMO_GROUPS.seniority, 'Ancienneté', x.tranche, {
+            [BDESE_DEMO_COLS.total]: String(x.total),
+            [BDESE_DEMO_COLS.h]: String(x.h),
+            [BDESE_DEMO_COLS.f]: String(x.f),
+            [BDESE_DEMO_COLS.pct]: String(x.pct),
+            [BDESE_DEMO_COLS.detail]: `${x.h} H · ${x.f} F`,
+          });
+        }
+        for (const x of finalAnnual.detail.qualifications || []) {
+          pushDemo(BDESE_DEMO_GROUPS.qualification, 'Qualification', x.label, {
+            [BDESE_DEMO_COLS.total]: String(x.total),
+            [BDESE_DEMO_COLS.h]: String(x.h),
+            [BDESE_DEMO_COLS.f]: String(x.f),
+            [BDESE_DEMO_COLS.pct]: String(x.pct),
+            [BDESE_DEMO_COLS.detail]: `${x.h} H · ${x.f} F`,
+          });
+        }
+        for (const x of finalAnnual.detail.motifsSortie || []) {
+          pushDemo(BDESE_DEMO_GROUPS.sortie, 'Motif de sortie', x.motif, {
+            [BDESE_DEMO_COLS.total]: String(x.count),
+            [BDESE_DEMO_COLS.pct]: String(pct(x.count, totalSorties)),
+            [BDESE_DEMO_COLS.detail]: 'Salariés sortis',
+          });
+        }
+        const eqEntries = [
+          { label: 'Effectif Total au 31/12', h: eq.totalH, f: eq.totalF, rH: eq.remMensuelleEstH, rF: eq.remMensuelleEstF },
+          { label: 'Contrats CDI', h: eq.cdiH, f: eq.cdiF },
+          { label: 'Contrats CDD', h: eq.cddH, f: eq.cddF },
+          { label: 'Temps Plein (≥ 151,6 h)', h: eq.tempsPleinH, f: eq.tempsPleinF, rH: eq.remTpH, rF: eq.remTpF },
+          { label: 'Temps Partiel (< 151,6 h)', h: eq.tempsPartielH, f: eq.tempsPartielF, rH: eq.remPartielH, rF: eq.remPartielF },
+          { label: 'Ouvriers (07)', h: eq.ouvriersH, f: eq.ouvriersF, rH: eq.remOuvriersH, rF: eq.remOuvriersF },
+          { label: 'Employés (06)', h: eq.employesH, f: eq.employesF, rH: eq.remEmployesH, rF: eq.remEmployesF },
+          { label: 'Agents de Maîtrise (05)', h: eq.maitriseH, f: eq.maitriseF },
+        ];
+        for (const row of eqEntries) {
+          const sum = row.h + row.f;
+          const pctF = pct(row.f, sum);
+          const cols: Record<string, any> = {
+            [BDESE_DEMO_COLS.total]: String(sum),
+            [BDESE_DEMO_COLS.h]: String(row.h),
+            [BDESE_DEMO_COLS.f]: String(row.f),
+            [BDESE_DEMO_COLS.pct]: String(pctF),
+            [BDESE_DEMO_COLS.detail]: `${pctF} % Femmes`,
+          };
+          if (row.rH) cols[BDESE_DEMO_COLS.remH] = String(row.rH);
+          if (row.rF) cols[BDESE_DEMO_COLS.remF] = String(row.rF);
+          if (row.rH && row.rF) cols[BDESE_DEMO_COLS.ecartHF] = String(ecart(row.rH, row.rF));
+          pushDemo(BDESE_DEMO_GROUPS.egalite, 'Égalité Pro H/F', row.label, cols);
+        }
+
+        detailRowsSynced += await runBatchedUpsert(monday, BDESE_DEMO_BOARD_ID, demoRows, 15);
+      } catch (err: any) {
+        detailWarnings.push(`Tableau Démographie : ${err?.message || 'non mis à jour'}`);
+      }
+    }
+
+    // 3d. Base Salariés Source RH (5109931148)
+    if (parsed.employees.length > 0) {
+      try {
+        options?.onProgress?.(`Synchronisation Base Salariés RH (${parsed.employees.length} fiches)…`);
+        const snap = await fetchBoardKeys(monday, BDESE_EMPLOYEES_BOARD_ID, [
+          BDESE_EMPLOYEES_COLS.year,
+          BDESE_EMPLOYEES_COLS.code,
+        ]);
+        const existingEmpMap = new Map(
+          snap.items.map((it) => [
+            `${it.cols[BDESE_EMPLOYEES_COLS.year] || ''}|${(it.cols[BDESE_EMPLOYEES_COLS.code] || '').toUpperCase()}`,
+            it.id,
+          ])
+        );
+        const empRows = parsed.employees.map((e: BdeseEmployeeRow) => {
+          const cols: Record<string, any> = {
+            [BDESE_EMPLOYEES_COLS.year]: String(e.year),
+            [BDESE_EMPLOYEES_COLS.code]: e.code,
+            [BDESE_EMPLOYEES_COLS.sexe]: e.sexe,
+            [BDESE_EMPLOYEES_COLS.age]: String(e.age),
+            [BDESE_EMPLOYEES_COLS.qualification]: e.qualification,
+            [BDESE_EMPLOYEES_COLS.statutConv]: e.statutConv,
+            [BDESE_EMPLOYEES_COLS.profil]: e.profil,
+            [BDESE_EMPLOYEES_COLS.anciennete]: String(e.anciennete),
+            [BDESE_EMPLOYEES_COLS.nationalite]: e.nationalite,
+            [BDESE_EMPLOYEES_COLS.motifSortie]: e.motifSortie,
+            [BDESE_EMPLOYEES_COLS.contrat]: e.contrat,
+            [BDESE_EMPLOYEES_COLS.duree]: String(e.duree),
+            [BDESE_EMPLOYEES_COLS.embauches]: String(e.embauches),
+            [BDESE_EMPLOYEES_COLS.stc]: String(e.stc),
+            [BDESE_EMPLOYEES_COLS.rqth]: e.rqth,
+            [BDESE_EMPLOYEES_COLS.doeth]: String(e.doeth),
+            [BDESE_EMPLOYEES_COLS.maj50]: String(e.maj50),
+            [BDESE_EMPLOYEES_COLS.totalDoeth]: String(e.totalDoeth),
+            [BDESE_EMPLOYEES_COLS.moisPres]: String(e.moisPres),
+            [BDESE_EMPLOYEES_COLS.moyenne]: String(e.moyenne),
+            [BDESE_EMPLOYEES_COLS.brutAbattu]: String(e.brutAbattu),
+            [BDESE_EMPLOYEES_COLS.baseCdd]: String(e.baseCdd),
+          };
+          if (e.dob) cols[BDESE_EMPLOYEES_COLS.dob] = { date: e.dob };
+          if (e.entree) cols[BDESE_EMPLOYEES_COLS.entree] = { date: e.entree };
+          if (e.sortie) cols[BDESE_EMPLOYEES_COLS.sortie] = { date: e.sortie };
+          return {
+            existingId: existingEmpMap.get(`${e.year}|${e.code.toUpperCase()}`),
+            groupId: e.isActive ? BDESE_EMPLOYEES_GROUPS.active : BDESE_EMPLOYEES_GROUPS.exited,
+            name: e.nom,
+            cols,
+          };
+        });
+        detailRowsSynced += await runBatchedUpsert(monday, BDESE_EMPLOYEES_BOARD_ID, empRows, 20);
+      } catch (err: any) {
+        detailWarnings.push(`Base Salariés RH : ${err?.message || 'non mise à jour'}`);
+      }
+    }
+  }
+
+  return { monthsUpserted, annualUpserted, detailRowsSynced, detailWarnings };
 }
 
 export function exportBdeseToExcel(
@@ -486,8 +945,12 @@ export function exportBdeseToExcel(
     'Effectif Total': m.effTotal ?? '',
     'Effectif CDI': m.effCdi ?? '',
     'Effectif CDD': m.effCdd ?? '',
+    'Dont CDDR (Rempl.)': m.effCddr ?? '',
+    'Dont CDDS (Surcroît)': m.effCdds ?? '',
     Stagiaires: m.effStage ?? 0,
+    'Nb Bulletins Paie': m.nbBulletins ?? '',
     'ETP Mensuel': m.etp ?? '',
+    'Heures Comp.': m.heuresComp ?? '',
     'Entrées CDI': m.inCdi ?? 0,
     'Sorties CDI': m.outCdi ?? 0,
     'Entrées CDD': m.inCdd ?? 0,
@@ -498,6 +961,8 @@ export function exportBdeseToExcel(
     'Taux Abs. Global (%)': m.tauxGlobal ?? '',
     'Heures Abs. Subies': m.absSubiH ?? '',
     'Taux Abs. Subi (%)': m.tauxSubi ?? '',
+    'Handicapés CDI': m.handicapesCdi ?? '',
+    'Taux OETH (%)': m.tauxOeth ?? '',
     'Âge Moyen CDI': m.ageCdi ?? '',
     'Rémunération Moy. CDI (€)': m.remCdi ?? '',
   }));
@@ -527,17 +992,64 @@ export function exportBdeseToExcel(
       { Indicateur: 'Durée Moyenne Temps Partiel (h/sem)', Valeur: annual.dureeMoyPartiel },
       { Indicateur: 'Temps Partiel Hommes', Valeur: annual.partielH },
       { Indicateur: 'Temps Partiel Femmes', Valeur: annual.partielF },
+      { Indicateur: 'Âge Moyen Actifs (ans)', Valeur: annual.ageMoyenActifs ?? '' },
+      { Indicateur: 'Ancienneté Moyenne Actifs (ans)', Valeur: annual.ancienneteMoyenne ?? '' },
+      { Indicateur: 'Masse Salariale Brute Abattue (€)', Valeur: annual.masseSalarialeBrute ?? '' },
       { Indicateur: 'Taux de Turnover CDI Annuel (%)', Valeur: annual.turnoverAnnuel },
       { Indicateur: 'Total Entrées CDI', Valeur: annual.inCdiYear },
       { Indicateur: 'Total Entrées CDD', Valeur: annual.inCddYear },
       { Indicateur: 'Total Sorties CDI', Valeur: annual.outCdiYear },
       { Indicateur: 'Total Sorties CDD', Valeur: annual.outCddYear },
-      { Indicateur: 'Effectif DOETH', Valeur: annual.doeth },
+      { Indicateur: 'Contrats Embauches (Année)', Valeur: annual.nbEmbauchesContrats ?? '' },
+      { Indicateur: 'Soldes de Tout Compte (STC)', Valeur: annual.nbStc ?? '' },
+      { Indicateur: 'Effectif DOETH (Unités)', Valeur: annual.doeth },
+      { Indicateur: 'Nb Salariés RQTH', Valeur: annual.nbRqth ?? '' },
       { Indicateur: 'Effectif Seniors +50 ans (au 31/12)', Valeur: annual.seniors50 },
     ];
     const wsAnnual = XLSX.utils.json_to_sheet(annualRows);
     XLSX.utils.book_append_sheet(wb, wsAnnual, `Synthèse ${year}`);
 
+    // Feuille 3 : Pyramide des âges & Ancienneté
+    if ((annual.detail.agePyramid?.length || 0) > 0 || (annual.detail.seniorityBuckets?.length || 0) > 0) {
+      const demoSheetRows = [
+        ...(annual.detail.agePyramid || []).map((x) => ({
+          Dimension: 'Pyramide des âges',
+          Tranche: x.tranche,
+          Total: x.total,
+          Hommes: x.h,
+          Femmes: x.f,
+          'Part (%)': x.pct,
+        })),
+        ...(annual.detail.seniorityBuckets || []).map((x) => ({
+          Dimension: 'Ancienneté',
+          Tranche: x.tranche,
+          Total: x.total,
+          Hommes: x.h,
+          Femmes: x.f,
+          'Part (%)': x.pct,
+        })),
+      ];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(demoSheetRows), 'Pyramide & Ancienneté');
+    }
+
+    // Feuille 4 : Qualifications
+    if ((annual.detail.qualifications?.length || 0) > 0) {
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(
+          (annual.detail.qualifications || []).map((q) => ({
+            Qualification: q.label,
+            Total: q.total,
+            Hommes: q.h,
+            Femmes: q.f,
+            'Part (%)': q.pct,
+          }))
+        ),
+        'Qualifications'
+      );
+    }
+
+    // Feuille 5 : Motifs de Sortie
     if (annual.detail.motifsSortie.length > 0) {
       const wsMotifs = XLSX.utils.json_to_sheet(
         annual.detail.motifsSortie.map((m) => ({ 'Motif de sortie': m.motif, Nombre: m.count }))
@@ -545,19 +1057,99 @@ export function exportBdeseToExcel(
       XLSX.utils.book_append_sheet(wb, wsMotifs, 'Motifs de Sortie');
     }
 
+    // Feuille 6 : Égalité Pro H-F
     const eq = annual.detail.egalitePro;
+    const diffPct = (rH?: number, rF?: number) =>
+      rH && rF && rH > 0 ? round1(((rF - rH) / rH) * 100) : '';
     const wsEq = XLSX.utils.json_to_sheet([
-      { Catégorie: 'Effectif Total au 31/12', Hommes: eq.totalH, Femmes: eq.totalF },
+      {
+        Catégorie: 'Effectif Total au 31/12',
+        Hommes: eq.totalH,
+        Femmes: eq.totalF,
+        'Rém. Est. H (€)': eq.remMensuelleEstH,
+        'Rém. Est. F (€)': eq.remMensuelleEstF,
+        'Écart F vs H (%)': diffPct(eq.remMensuelleEstH, eq.remMensuelleEstF),
+      },
       { Catégorie: 'CDI', Hommes: eq.cdiH, Femmes: eq.cdiF },
       { Catégorie: 'CDD', Hommes: eq.cddH, Femmes: eq.cddF },
-      { Catégorie: 'Temps Plein', Hommes: eq.tempsPleinH, Femmes: eq.tempsPleinF },
-      { Catégorie: 'Temps Partiel', Hommes: eq.tempsPartielH, Femmes: eq.tempsPartielF },
-      { Catégorie: 'Ouvriers', Hommes: eq.ouvriersH, Femmes: eq.ouvriersF },
-      { Catégorie: 'Employés', Hommes: eq.employesH, Femmes: eq.employesF },
-      { Catégorie: 'Agents de Maîtrise', Hommes: eq.maitriseH, Femmes: eq.maitriseF },
-      { Catégorie: 'Rémunération Mensuelle Estimée (€)', Hommes: eq.remMensuelleEstH, Femmes: eq.remMensuelleEstF },
+      {
+        Catégorie: 'Temps Plein (≥ 151,6 h)',
+        Hommes: eq.tempsPleinH,
+        Femmes: eq.tempsPleinF,
+        'Rém. Est. H (€)': eq.remTpH ?? '',
+        'Rém. Est. F (€)': eq.remTpF ?? '',
+        'Écart F vs H (%)': diffPct(eq.remTpH, eq.remTpF),
+      },
+      {
+        Catégorie: 'Temps Partiel (< 151,6 h)',
+        Hommes: eq.tempsPartielH,
+        Femmes: eq.tempsPartielF,
+        'Rém. Est. H (€)': eq.remPartielH ?? '',
+        'Rém. Est. F (€)': eq.remPartielF ?? '',
+        'Écart F vs H (%)': diffPct(eq.remPartielH, eq.remPartielF),
+      },
+      {
+        Catégorie: 'Ouvriers (07)',
+        Hommes: eq.ouvriersH,
+        Femmes: eq.ouvriersF,
+        'Rém. Est. H (€)': eq.remOuvriersH ?? '',
+        'Rém. Est. F (€)': eq.remOuvriersF ?? '',
+        'Écart F vs H (%)': diffPct(eq.remOuvriersH, eq.remOuvriersF),
+      },
+      {
+        Catégorie: 'Employés (06)',
+        Hommes: eq.employesH,
+        Femmes: eq.employesF,
+        'Rém. Est. H (€)': eq.remEmployesH ?? '',
+        'Rém. Est. F (€)': eq.remEmployesF ?? '',
+        'Écart F vs H (%)': diffPct(eq.remEmployesH, eq.remEmployesF),
+      },
+      { Catégorie: 'Agents de Maîtrise (05)', Hommes: eq.maitriseH, Femmes: eq.maitriseF },
     ]);
     XLSX.utils.book_append_sheet(wb, wsEq, 'Égalité Pro H-F');
+  }
+
+  // Feuille 7 : Absentéisme (Motifs & Durées cumulées)
+  const absAcc = new Map<string, { motif: string; heures: number; jours: number; nbAbsences: number; lt7: number; lt42: number; gt42: number; gt6m: number }>();
+  for (const m of monthly) {
+    for (const b of m.breakdown || []) {
+      const cur = absAcc.get(b.motif);
+      if (cur) {
+        cur.heures = round2(cur.heures + b.heures);
+        cur.jours = round2(cur.jours + b.jours);
+        cur.nbAbsences += b.nbAbsences || 0;
+        cur.lt7 += b.lt7 || 0;
+        cur.lt42 += b.lt42 || 0;
+        cur.gt42 += b.gt42 || 0;
+        cur.gt6m += b.gt6m || 0;
+      } else {
+        absAcc.set(b.motif, {
+          motif: b.motif,
+          heures: b.heures,
+          jours: b.jours,
+          nbAbsences: b.nbAbsences || 0,
+          lt7: b.lt7 || 0,
+          lt42: b.lt42 || 0,
+          gt42: b.gt42 || 0,
+          gt6m: b.gt6m || 0,
+        });
+      }
+    }
+  }
+  if (absAcc.size > 0) {
+    const absRows = Array.from(absAcc.values())
+      .sort((a, b) => b.heures - a.heures)
+      .map((x) => ({
+        Motif: x.motif,
+        'Nb Absences': x.nbAbsences,
+        '< 7 jours': x.lt7,
+        '< 42 jours': x.lt42,
+        'Longue durée (> 42 j)': x.gt42,
+        '> 6 mois': x.gt6m,
+        Jours: x.jours,
+        Heures: x.heures,
+      }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(absRows), 'Absentéisme Durées');
   }
 
   XLSX.writeFile(wb, `BDESE_Groupe_Facility_${year}.xlsx`);

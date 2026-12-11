@@ -14,8 +14,6 @@ import {
   HeartPulse,
   Info,
   Loader2,
-  Lock,
-  Printer,
   RefreshCw,
   Scale,
   ShieldCheck,
@@ -34,7 +32,11 @@ import {
   parseBdeseFiles,
 } from '../services/bdeseParser';
 import {
+  BDESE_ABSENCES_BOARD_ID,
   BDESE_ANNUAL_BOARD_ID,
+  BDESE_CONTRACTS_BOARD_ID,
+  BDESE_DEMO_BOARD_ID,
+  BDESE_EMPLOYEES_BOARD_ID,
   BDESE_MONTHLY_BOARD_ID,
   BDESE_WORKSPACE_ID,
   BdeseLoadedData,
@@ -66,7 +68,7 @@ interface DetailModalData {
   footerNote?: string;
 }
 
-const CACHE_KEY = 'facility_bdese_hub_v1';
+const CACHE_KEY = 'facility_bdese_hub_v2';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 const fmtNum = (n?: number, digits = 0) => {
@@ -276,6 +278,9 @@ export default function BdeseHubView({
   const [parsing, setParsing] = useState<boolean>(false);
   const [parseResult, setParseResult] = useState<BdeseParseResult | null>(null);
   const [syncing, setSyncing] = useState<boolean>(false);
+  const [syncProgress, setSyncProgress] = useState<string | null>(null);
+  const [syncDetailBoards, setSyncDetailBoards] = useState<boolean>(true);
+  const [showAllQuals, setShowAllQuals] = useState<boolean>(false);
   const [importFeedback, setImportFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -370,6 +375,8 @@ export default function BdeseHubView({
         ? yearMonthly
         : yearMonthly.filter((m) => m.month === selectedAbsMonth);
 
+    const durations = { totalAbsences: 0, lt7: 0, lt42: 0, gt42: 0, gt6m: 0 };
+
     for (const m of sourceMonths) {
       for (const b of m.breakdown || []) {
         const cur = motifAcc.get(b.motif);
@@ -377,8 +384,20 @@ export default function BdeseHubView({
           cur.heures += b.heures;
           cur.jours += b.jours;
           cur.salaries = selectedAbsMonth === 'all' ? Math.max(cur.salaries, b.salaries) : cur.salaries + b.salaries;
+          cur.nbAbsences = (cur.nbAbsences || 0) + (b.nbAbsences || 0);
+          cur.lt7 = (cur.lt7 || 0) + (b.lt7 || 0);
+          cur.lt42 = (cur.lt42 || 0) + (b.lt42 || 0);
+          cur.gt42 = (cur.gt42 || 0) + (b.gt42 || 0);
+          cur.gt6m = (cur.gt6m || 0) + (b.gt6m || 0);
         } else {
           motifAcc.set(b.motif, { ...b });
+        }
+        if (!isExcludedMotif(b.motif)) {
+          durations.totalAbsences += b.nbAbsences || 0;
+          durations.lt7 += b.lt7 || 0;
+          durations.lt42 += b.lt42 || 0;
+          durations.gt42 += b.gt42 || 0;
+          durations.gt6m += b.gt6m || 0;
         }
       }
     }
@@ -391,6 +410,7 @@ export default function BdeseHubView({
       avgGlobal,
       avgSubi,
       motifs,
+      durations,
     };
   }, [yearMonthly, selectedAbsMonth]);
 
@@ -402,24 +422,35 @@ export default function BdeseHubView({
       value: `${fmtNum(m.effTotal)} salariés · ETP ${fmtNum(m.etp, 2)}`,
       accent: '#0F766E',
       sourceFile: `Export « Effectif mensuel » + « Stat. Absentéisme » (${m.name}) + Heures théoriques (Tableau des salariés)`,
-      mondayBoardName: '📊 BDESE — Suivi Mensuel',
-      mondayBoardId: BDESE_MONTHLY_BOARD_ID,
-      formula: 'Agrégation mensuelle calculée localement dans le navigateur (zéro donnée nominative stockée sur Monday).',
-      rgpdNote: 'Seuls les totaux mensuels et les volumes d’heures par motif sont enregistrés dans Monday.',
+      mondayBoardName: '📈 BDESE — Effectifs & Paie par Contrat',
+      mondayBoardId: BDESE_CONTRACTS_BOARD_ID,
+      formula: 'Agrégation mensuelle issue des tableaux détaillés privés de l’espace 📊 BDESE & RH.',
       rows: [
         { label: 'Effectif fin de mois (Total)', value: `${fmtNum(m.effTotal)} salariés`, highlight: true },
-        { label: 'Dont CDI / CDD / Stagiaires', value: `${fmtNum(m.effCdi)} CDI · ${fmtNum(m.effCdd)} CDD · ${fmtNum(m.effStage ?? 0)} stage` },
+        {
+          label: 'Dont CDI / CDD / Stagiaires',
+          value: `${fmtNum(m.effCdi)} CDI · ${fmtNum(m.effCdd)} CDD${
+            m.effCddr !== undefined || m.effCdds !== undefined
+              ? ` (${fmtNum(m.effCddr ?? 0)} CDDR / ${fmtNum(m.effCdds ?? 0)} CDDS)`
+              : ''
+          } · ${fmtNum(m.effStage ?? 0)} stage`,
+        },
         { label: 'ETP mensuel (export paie)', value: fmtNum(m.etp, 2), highlight: true },
+        ...(m.nbBulletins ? [{ label: 'Bulletins de paie édités', value: fmtNum(m.nbBulletins) }] : []),
+        ...(m.heuresComp !== undefined ? [{ label: 'Heures complémentaires (solde)', value: `${fmtNum(m.heuresComp, 1)} h` }] : []),
         { label: 'Mouvements CDI (Entrées / Sorties)', value: `+${fmtNum(m.inCdi ?? 0)} / -${fmtNum(m.outCdi ?? 0)}` },
         { label: 'Mouvements CDD (Entrées / Sorties)', value: `+${fmtNum(m.inCdd ?? 0)} / -${fmtNum(m.outCdd ?? 0)}` },
         { label: 'Turnover CDI du mois', value: fmtPct(m.turnoverCdi, 2) },
         { label: 'Heures théoriques du mois', value: m.hTheo ? `${fmtNum(m.hTheo, 0)} h` : '—' },
         { label: 'Absentéisme Global (hors CP & MOD)', value: `${fmtPct(m.tauxGlobal, 2)} (${fmtNum(m.absGlobalH, 0)} h)` },
         { label: 'Absentéisme Subi (MAL + AT + INJ)', value: `${fmtPct(m.tauxSubi, 2)} (${fmtNum(m.absSubiH, 0)} h)` },
+        ...(m.handicapesCdi !== undefined
+          ? [{ label: 'Handicapés CDI / Taux OETH', value: `${fmtNum(m.handicapesCdi)} (${fmtPct(m.tauxOeth, 2)})` }]
+          : []),
         { label: 'Âge moyen / Rémunération moy. CDI', value: `${m.ageCdi ? `${fmtNum(m.ageCdi, 1)} ans` : '—'} · ${fmtEuro(m.remCdi)}` },
         ...topMotifs.map((bm) => ({
           label: `Motif : ${bm.motif}`,
-          value: `${fmtNum(bm.heures, 1)} h (${fmtNum(bm.salaries)} sal.)`,
+          value: `${fmtNum(bm.heures, 1)} h (${fmtNum(bm.nbAbsences ?? bm.salaries)} ${bm.nbAbsences ? 'arrêts' : 'sal.'})`,
         })),
       ],
     });
@@ -452,14 +483,22 @@ export default function BdeseHubView({
   const handleSyncImportToMonday = async () => {
     if (!parseResult) return;
     setSyncing(true);
+    setSyncProgress('Préparation de la synchronisation Monday…');
     setImportFeedback(null);
     try {
-      const res = await upsertBdeseImport(monday, parseResult, data);
+      const res = await upsertBdeseImport(monday, parseResult, data, {
+        syncDetailBoards,
+        onProgress: (step) => setSyncProgress(step),
+      });
+      const detailPart =
+        res.detailRowsSynced > 0 ? ` + ${res.detailRowsSynced} lignes détaillées synchronisées` : '';
+      const warnPart =
+        res.detailWarnings.length > 0 ? ` (${res.detailWarnings.join(' · ')})` : '';
       setImportFeedback({
         type: 'ok',
         text: `Synchronisation Monday terminée : ${res.monthsUpserted} mois mis à jour${
           res.annualUpserted ? ` + Synthèse annuelle BDESE ${parseResult.year}` : ''
-        }.`,
+        }${detailPart}.${warnPart}`,
       });
       setSelectedYear(parseResult.year);
       await loadData(true);
@@ -472,6 +511,7 @@ export default function BdeseHubView({
       });
     } finally {
       setSyncing(false);
+      setSyncProgress(null);
     }
   };
 
@@ -1206,44 +1246,6 @@ export default function BdeseHubView({
               <h1 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '19px', fontWeight: 900, color: '#FFFFFF' }}>
                 Hub BDESE &amp; Indicateurs Sociaux
               </h1>
-              <button
-                type="button"
-                onClick={() =>
-                  setDetailModal({
-                    title: 'Architecture RGPD & Provenance BDESE',
-                    value: '100 % anonymisé sur Monday',
-                    accent: '#0F766E',
-                    sourceFile: 'Tableau des salariés.xlsx + Exports mensuels Effectif & Absentéisme (local RH)',
-                    mondayBoardName: 'Espace privé 📊 BDESE & RH',
-                    mondayBoardId: BDESE_MONTHLY_BOARD_ID,
-                    formula:
-                      'Traitement 100 % côté navigateur lors de l’import Excel/ZIP : les noms, dates de naissance, RQTH et salaires individuels ne quittent jamais le poste RH.',
-                    rgpdNote:
-                      'Seuls les totaux agrégés (effectifs globaux, ETP, taux d’absentéisme, DOETH global) sont stockés dans les 2 tableaux privés Monday.',
-                    rows: [
-                      { label: 'Espace privé Monday', value: '📊 BDESE & RH (fermé, accès contrôlé)', highlight: true },
-                      { label: 'Tableau 1 (mensuel)', value: '📊 BDESE — Suivi Mensuel (11 mois 2026)' },
-                      { label: 'Tableau 2 (annuel)', value: '📅 BDESE — Synthèse Annuelle (BDESE 2026)' },
-                      { label: 'Données nominatives sur Monday', value: 'Aucune (0 nom, 0 RQTH, 0 salaire)', highlight: true },
-                    ],
-                  })
-                }
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  padding: '3px 9px',
-                  borderRadius: '999px',
-                  backgroundColor: 'rgba(94, 234, 212, 0.18)',
-                  border: '1px solid rgba(94, 234, 212, 0.45)',
-                  color: '#CCFBF1',
-                  fontSize: '10.5px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                }}
-              >
-                <Lock size={11} /> Espace privé · RGPD 100 % anonymisé ⓘ
-              </button>
             </div>
             <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: 'rgba(255, 255, 255, 0.84)' }}>
               Cliquez sur n’importe quel indicateur ou mois pour voir sa formule, sa ventilation et sa source Monday.
@@ -1323,26 +1325,6 @@ export default function BdeseHubView({
           >
             <Download size={14} />
             <span>Export CSE</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => window.print()}
-            title="Imprimer ou enregistrer en PDF"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: '34px',
-              height: '34px',
-              borderRadius: '9px',
-              border: '1px solid rgba(255,255,255,0.24)',
-              backgroundColor: 'rgba(255,255,255,0.10)',
-              color: '#FFFFFF',
-              cursor: 'pointer',
-            }}
-          >
-            <Printer size={14} />
           </button>
 
           <a
@@ -1438,22 +1420,48 @@ export default function BdeseHubView({
 
           <div
             style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              padding: '9px 12px',
-              borderRadius: '10px',
-              backgroundColor: '#F0FDFA',
-              border: '1px solid #CCFBF1',
+              padding: '11px 14px',
+              borderRadius: '11px',
+              backgroundColor: '#F8FBFE',
+              border: '1px solid #D7EAF5',
               fontSize: '11.5px',
-              color: '#115E59',
-              fontWeight: 700,
+              color: '#334155',
+              lineHeight: 1.5,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '5px',
             }}
           >
-            <ShieldCheck size={16} color="#0F766E" style={{ flexShrink: 0 }} />
-            <span>
-              <strong>Garantie RGPD :</strong> tous les calculs sont effectués localement dans votre navigateur. Aucun nom de salarié, aucune date de naissance, aucune reconnaissance RQTH ni rémunération individuelle n’est envoyé sur Monday — seuls les indicateurs agrégés sont enregistrés.
-            </span>
+            <div style={{ fontWeight: 900, color: '#1B4565', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Database size={14} color="#0F766E" />
+              Formats reconnus automatiquement (exports paie bruts, détection souple par nom de colonne)
+            </div>
+            <div>
+              • <strong>Tableau des salariés</strong> (<code>.xlsx</code>) : détection par en-têtes (<em>Nom, Sexe, Naissance, Qualification, Statut, Entrée, Sortie, Contrat, Durée, DOETH, Brut…</em>) — même si l’ordre des colonnes évolue.
+            </div>
+            <div>
+              • <strong>Effectif mensuel</strong> &amp; <strong>Stat. Absentéisme</strong> (<code>.xlsx</code> unitaire ou <code>.zip</code> annuel) : nom de fichier contenant le mois (ex. <code>Décembre 2026</code>), lignes brutes Silae conservées.
+            </div>
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                marginTop: '4px',
+                fontWeight: 800,
+                color: '#0F766E',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={syncDetailBoards}
+                onChange={(e) => setSyncDetailBoards(e.target.checked)}
+                style={{ accentColor: '#0F766E', width: '14px', height: '14px' }}
+              />
+              Synchroniser aussi les 4 tableaux détaillés Monday (Contrats, Absentéisme, Démographie &amp; Base Salariés — sans doublon)
+            </label>
           </div>
 
           {isViewerAccount && (
@@ -1564,7 +1572,7 @@ export default function BdeseHubView({
                   }}
                 >
                   {syncing ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
-                  <span>Synchroniser sur Monday</span>
+                  <span>{syncing ? syncProgress || 'Synchronisation…' : 'Synchroniser sur Monday'}</span>
                 </button>
               </div>
 
@@ -1572,9 +1580,24 @@ export default function BdeseHubView({
                 <span style={{ padding: '4px 9px', borderRadius: '8px', backgroundColor: '#E0F2FE', color: '#0369A1', fontSize: '11.5px', fontWeight: 800 }}>
                   {parseResult.monthly.length} mois calculé(s)
                 </span>
+                {parseResult.contracts.length > 0 && (
+                  <span style={{ padding: '4px 9px', borderRadius: '8px', backgroundColor: '#F1F5F9', color: '#334155', fontSize: '11.5px', fontWeight: 800 }}>
+                    {parseResult.contracts.length} lignes contrats
+                  </span>
+                )}
+                {parseResult.absences.length > 0 && (
+                  <span style={{ padding: '4px 9px', borderRadius: '8px', backgroundColor: '#FEF2F2', color: '#B91C1C', fontSize: '11.5px', fontWeight: 800 }}>
+                    {parseResult.absences.length} lignes absences
+                  </span>
+                )}
+                {parseResult.employees.length > 0 && (
+                  <span style={{ padding: '4px 9px', borderRadius: '8px', backgroundColor: '#EDE9FE', color: '#6D28D9', fontSize: '11.5px', fontWeight: 800 }}>
+                    {parseResult.employees.length} fiches salariés
+                  </span>
+                )}
                 {parseResult.annual && (
                   <span style={{ padding: '4px 9px', borderRadius: '8px', backgroundColor: '#DCFCE7', color: '#15803D', fontSize: '11.5px', fontWeight: 800 }}>
-                    Synthèse Annuelle : {parseResult.annual.eff3112Total} actifs · ETP {fmtNum(parseResult.annual.etp3112Total, 2)} · DOETH {fmtNum(parseResult.annual.doeth, 2)} · Seniors {parseResult.annual.seniors50}
+                    Synthèse : {parseResult.annual.eff3112Total} actifs · ETP {fmtNum(parseResult.annual.etp3112Total, 2)} · DOETH {fmtNum(parseResult.annual.doeth, 2)} · Seniors {parseResult.annual.seniors50}
                   </span>
                 )}
               </div>
@@ -1824,6 +1847,210 @@ export default function BdeseHubView({
                 </div>
               )}
 
+              {/* Pyramide des âges & Tranches d'ancienneté (H/F) */}
+              {yearAnnual &&
+                ((yearAnnual.detail.agePyramid?.length || 0) > 0 || (yearAnnual.detail.seniorityBuckets?.length || 0) > 0) && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '14px' }}>
+                    {(yearAnnual.detail.agePyramid?.length || 0) > 0 && (
+                      <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2EEF6', borderRadius: '16px', padding: '16px 18px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                          <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '14px', fontWeight: 900, color: '#1B4565' }}>
+                            Pyramide des âges (actifs au 31/12)
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDetailModal({
+                                title: `Pyramide des âges — ${selectedYear}`,
+                                value: yearAnnual.ageMoyenActifs ? `Âge moyen ${fmtNum(yearAnnual.ageMoyenActifs, 1)} ans` : `${yearAnnual.eff3112Total} actifs`,
+                                accent: '#1B4565',
+                                sourceFile: 'Tableau des salariés.xlsx (Date de naissance des salariés actifs au 31/12)',
+                                mondayBoardName: '👥 BDESE — Démographie, Qualifications & Sorties',
+                                mondayBoardId: BDESE_DEMO_BOARD_ID,
+                                formula: 'Âge calculé au 31/12 de l’exercice par tranche et ventilé Femmes / Hommes.',
+                                rows: (yearAnnual.detail.agePyramid || []).map((b) => ({
+                                  label: b.tranche,
+                                  value: `${b.total} (${fmtPct(b.pct, 1)}) · ${b.f} F / ${b.h} H`,
+                                  highlight: b.tranche.includes('55'),
+                                })),
+                              })
+                            }
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '999px',
+                              border: '1px solid #CBD5E1',
+                              backgroundColor: '#F8FBFE',
+                              color: '#0F766E',
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {yearAnnual.ageMoyenActifs ? `Moy. ${fmtNum(yearAnnual.ageMoyenActifs, 1)} ans · Détail ↗` : 'Détail ↗'}
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          {(yearAnnual.detail.agePyramid || []).map((b) => {
+                            const maxBucket = Math.max(1, ...(yearAnnual.detail.agePyramid || []).map((x) => x.total));
+                            const wTotal = (b.total / maxBucket) * 100;
+                            const fShare = b.total > 0 ? (b.f / b.total) * 100 : 0;
+                            const hShare = b.total > 0 ? (b.h / b.total) * 100 : 0;
+                            return (
+                              <div key={b.tranche}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 700, color: '#1E293B', marginBottom: '3px', gap: '6px' }}>
+                                  <span>{b.tranche}</span>
+                                  <span style={{ whiteSpace: 'nowrap' }}>
+                                    <strong style={{ color: '#1B4565' }}>{b.total}</strong> ({fmtPct(b.pct, 1)}) ·{' '}
+                                    <span style={{ color: '#DB2777' }}>{b.f} F</span> / <span style={{ color: '#0284C7' }}>{b.h} H</span>
+                                  </span>
+                                </div>
+                                <div style={{ height: '9px', borderRadius: '999px', backgroundColor: '#F1F5F9', overflow: 'hidden' }}>
+                                  <div style={{ width: `${Math.max(4, wTotal)}%`, height: '100%', display: 'flex', borderRadius: '999px', overflow: 'hidden' }}>
+                                    <div style={{ width: `${fShare}%`, backgroundColor: '#EC4899', height: '100%' }} />
+                                    <div style={{ width: `${hShare}%`, backgroundColor: '#0EA5E9', height: '100%' }} />
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {(yearAnnual.detail.seniorityBuckets?.length || 0) > 0 && (
+                      <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2EEF6', borderRadius: '16px', padding: '16px 18px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                          <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '14px', fontWeight: 900, color: '#1B4565' }}>
+                            Tranches d’ancienneté (actifs au 31/12)
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDetailModal({
+                                title: `Ancienneté des salariés — ${selectedYear}`,
+                                value: yearAnnual.ancienneteMoyenne ? `Moyenne ${fmtNum(yearAnnual.ancienneteMoyenne, 1)} ans` : `${yearAnnual.eff3112Total} actifs`,
+                                accent: '#0F766E',
+                                sourceFile: 'Tableau des salariés.xlsx (Date d’entrée des salariés actifs au 31/12)',
+                                mondayBoardName: '👥 BDESE — Démographie, Qualifications & Sorties',
+                                mondayBoardId: BDESE_DEMO_BOARD_ID,
+                                formula: 'Ancienneté calculée entre la date d’entrée et le 31/12 de l’exercice.',
+                                rows: (yearAnnual.detail.seniorityBuckets || []).map((b) => ({
+                                  label: b.tranche,
+                                  value: `${b.total} (${fmtPct(b.pct, 1)}) · ${b.f} F / ${b.h} H`,
+                                  highlight: b.tranche.includes('10 ans'),
+                                })),
+                              })
+                            }
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '999px',
+                              border: '1px solid #CBD5E1',
+                              backgroundColor: '#F8FBFE',
+                              color: '#0F766E',
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {yearAnnual.ancienneteMoyenne ? `Moy. ${fmtNum(yearAnnual.ancienneteMoyenne, 1)} ans · Détail ↗` : 'Détail ↗'}
+                          </button>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          {(yearAnnual.detail.seniorityBuckets || []).map((b) => {
+                            const maxBucket = Math.max(1, ...(yearAnnual.detail.seniorityBuckets || []).map((x) => x.total));
+                            const wTotal = (b.total / maxBucket) * 100;
+                            return (
+                              <div key={b.tranche}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 700, color: '#1E293B', marginBottom: '3px', gap: '6px' }}>
+                                  <span>{b.tranche}</span>
+                                  <span style={{ whiteSpace: 'nowrap' }}>
+                                    <strong style={{ color: '#0F766E' }}>{b.total}</strong> ({fmtPct(b.pct, 1)}) · {b.f} F / {b.h} H
+                                  </span>
+                                </div>
+                                <div style={{ height: '9px', borderRadius: '999px', backgroundColor: '#F1F5F9', overflow: 'hidden' }}>
+                                  <div style={{ width: `${Math.max(4, wTotal)}%`, height: '100%', backgroundColor: '#0F766E', borderRadius: '999px' }} />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+              {/* Qualifications / Métiers */}
+              {yearAnnual && (yearAnnual.detail.qualifications?.length || 0) > 0 && (
+                <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2EEF6', borderRadius: '16px', padding: '16px 18px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+                    <div>
+                      <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '14px', fontWeight: 900, color: '#1B4565' }}>
+                        Répartition par qualification — {selectedYear}
+                      </span>
+                      <span style={{ marginLeft: '8px', fontSize: '11.5px', fontWeight: 700, color: '#64748B' }}>
+                        {yearAnnual.detail.qualifications!.length} qualifications actives
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      {yearAnnual.detail.qualifications!.length > 8 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllQuals((v) => !v)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '8px',
+                            border: '1px solid #CBD5E1',
+                            backgroundColor: '#F8FBFE',
+                            color: '#1B4565',
+                            fontSize: '11.5px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {showAllQuals ? 'Réduire' : `Voir tout (${yearAnnual.detail.qualifications!.length})`}
+                        </button>
+                      )}
+                      <a
+                        href={`https://groupefacility.monday.com/boards/${BDESE_DEMO_BOARD_ID}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', fontWeight: 800, color: '#0F766E', textDecoration: 'none' }}
+                      >
+                        Tableau Monday <ExternalLink size={12} />
+                      </a>
+                    </div>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: '8px' }}>
+                    {(showAllQuals ? yearAnnual.detail.qualifications! : yearAnnual.detail.qualifications!.slice(0, 8)).map((q) => (
+                      <div
+                        key={q.label}
+                        style={{
+                          padding: '9px 11px',
+                          borderRadius: '10px',
+                          backgroundColor: '#F8FBFE',
+                          border: '1px solid #E2EEF6',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '2px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                          <span style={{ fontSize: '12px', fontWeight: 900, color: '#1B4565', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {q.label}
+                          </span>
+                          <span style={{ fontSize: '11px', fontWeight: 900, color: '#0F766E', backgroundColor: '#CCFBF1', padding: '1px 6px', borderRadius: '999px' }}>
+                            {q.total}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>
+                          {fmtPct(q.pct, 1)} · {q.f} F / {q.h} H
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Tableau détaillé mensuel (lignes cliquables!) */}
               <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2EEF6', borderRadius: '16px', overflow: 'hidden' }}>
                 <div style={{ padding: '13px 18px', borderBottom: '1px solid #E2EEF6', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
@@ -1833,16 +2060,16 @@ export default function BdeseHubView({
                   <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>Cliquez une ligne pour voir la fiche complète du mois</span>
                 </div>
                 <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', minWidth: '580px' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', minWidth: '660px' }}>
                     <thead>
                       <tr style={{ backgroundColor: '#F4F9FC', color: '#1B4565', textAlign: 'right' }}>
                         <th style={{ padding: '10px 14px', textAlign: 'left', fontWeight: 900 }}>Mois</th>
-                        <th style={{ padding: '10px 12px', fontWeight: 900 }}>Total</th>
-                        <th style={{ padding: '10px 12px', fontWeight: 900 }}>CDI</th>
-                        <th style={{ padding: '10px 12px', fontWeight: 900 }}>CDD</th>
-                        <th style={{ padding: '10px 12px', fontWeight: 900 }}>Stagiaires</th>
-                        <th style={{ padding: '10px 12px', fontWeight: 900 }}>ETP</th>
-                        <th style={{ padding: '10px 12px', fontWeight: 900 }}>Âge moy. CDI</th>
+                        <th style={{ padding: '10px 11px', fontWeight: 900 }}>Total</th>
+                        <th style={{ padding: '10px 11px', fontWeight: 900 }}>CDI</th>
+                        <th style={{ padding: '10px 11px', fontWeight: 900 }}>CDD (R/S)</th>
+                        <th style={{ padding: '10px 11px', fontWeight: 900 }}>Bulletins</th>
+                        <th style={{ padding: '10px 11px', fontWeight: 900 }}>ETP</th>
+                        <th style={{ padding: '10px 11px', fontWeight: 900 }}>Âge moy. CDI</th>
                         <th style={{ padding: '10px 14px', fontWeight: 900 }}>Rém. moy. CDI</th>
                       </tr>
                     </thead>
@@ -1859,12 +2086,19 @@ export default function BdeseHubView({
                           }}
                         >
                           <td style={{ padding: '9px 14px', textAlign: 'left', fontWeight: 800, color: '#1B4565' }}>{m.name}</td>
-                          <td style={{ padding: '9px 12px', fontWeight: 900, color: '#1B4565' }}>{fmtNum(m.effTotal)}</td>
-                          <td style={{ padding: '9px 12px', color: '#334155' }}>{fmtNum(m.effCdi)}</td>
-                          <td style={{ padding: '9px 12px', color: '#334155' }}>{fmtNum(m.effCdd)}</td>
-                          <td style={{ padding: '9px 12px', color: '#64748B' }}>{fmtNum(m.effStage ?? 0)}</td>
-                          <td style={{ padding: '9px 12px', fontWeight: 800, color: '#0F766E' }}>{fmtNum(m.etp, 2)}</td>
-                          <td style={{ padding: '9px 12px', color: '#475569' }}>{m.ageCdi ? `${fmtNum(m.ageCdi, 1)} ans` : '—'}</td>
+                          <td style={{ padding: '9px 11px', fontWeight: 900, color: '#1B4565' }}>{fmtNum(m.effTotal)}</td>
+                          <td style={{ padding: '9px 11px', color: '#334155' }}>{fmtNum(m.effCdi)}</td>
+                          <td style={{ padding: '9px 11px', color: '#334155' }}>
+                            {fmtNum(m.effCdd)}
+                            {(m.effCddr !== undefined || m.effCdds !== undefined) && (
+                              <span style={{ fontSize: '10.5px', color: '#64748B', marginLeft: '4px' }}>
+                                ({fmtNum(m.effCddr ?? 0)}/{fmtNum(m.effCdds ?? 0)})
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ padding: '9px 11px', color: '#475569' }}>{m.nbBulletins ? fmtNum(m.nbBulletins) : '—'}</td>
+                          <td style={{ padding: '9px 11px', fontWeight: 800, color: '#0F766E' }}>{fmtNum(m.etp, 2)}</td>
+                          <td style={{ padding: '9px 11px', color: '#475569' }}>{m.ageCdi ? `${fmtNum(m.ageCdi, 1)} ans` : '—'}</td>
                           <td style={{ padding: '9px 14px', fontWeight: 700, color: '#1B4565' }}>{fmtEuro(m.remCdi)}</td>
                         </tr>
                       ))}
@@ -1912,7 +2146,11 @@ export default function BdeseHubView({
                       label="Entrées Annuelles"
                       value={fmtNum(inCdi + inCdd)}
                       badge={`${inCdi} CDI · ${inCdd} CDD`}
-                      sub={`Cumul sur ${yearMonthly.length} mois (${selectedYear})`}
+                      sub={
+                        yearAnnual?.nbEmbauchesContrats
+                          ? `${fmtNum(yearAnnual.nbEmbauchesContrats)} contrats embauches (base salariés)`
+                          : `Cumul sur ${yearMonthly.length} mois (${selectedYear})`
+                      }
                       icon={Users}
                       accent="#10B981"
                       onClick={() =>
@@ -1920,13 +2158,16 @@ export default function BdeseHubView({
                           title: `Entrées cumulées — ${selectedYear}`,
                           value: `${fmtNum(inCdi + inCdd)} entrées`,
                           accent: '#10B981',
-                          sourceFile: 'Archive « Effectif mensuel » (colonne Entrées par type de contrat)',
-                          mondayBoardName: '📊 BDESE — Suivi Mensuel',
-                          mondayBoardId: BDESE_MONTHLY_BOARD_ID,
+                          sourceFile: 'Archive « Effectif mensuel » (colonne Entrées par type de contrat) + Base Salariés',
+                          mondayBoardName: '📈 BDESE — Effectifs & Paie par Contrat',
+                          mondayBoardId: BDESE_CONTRACTS_BOARD_ID,
                           formula: 'Somme des entrées CDI (01) et CDD (02) sur tous les mois de l’exercice.',
                           rows: [
                             { label: 'Total Entrées CDI', value: fmtNum(inCdi), highlight: true },
                             { label: 'Total Entrées CDD', value: fmtNum(inCdd), highlight: true },
+                            ...(yearAnnual?.nbEmbauchesContrats
+                              ? [{ label: 'Total contrats embauches (Tableau salariés)', value: fmtNum(yearAnnual.nbEmbauchesContrats) }]
+                              : []),
                             ...yearMonthly.map((m) => ({
                               label: m.name,
                               value: `+${fmtNum(m.inCdi ?? 0)} CDI · +${fmtNum(m.inCdd ?? 0)} CDD`,
@@ -1939,7 +2180,11 @@ export default function BdeseHubView({
                       label="Sorties Annuelles"
                       value={fmtNum(outCdi + outCdd)}
                       badge={`${outCdi} CDI · ${outCdd} CDD`}
-                      sub={`Cumul sur ${yearMonthly.length} mois (${selectedYear})`}
+                      sub={
+                        yearAnnual?.nbStc
+                          ? `${fmtNum(yearAnnual.nbStc)} STC édités sur l’exercice`
+                          : `Cumul sur ${yearMonthly.length} mois (${selectedYear})`
+                      }
                       icon={Users}
                       accent="#EF4444"
                       onClick={() =>
@@ -1948,12 +2193,13 @@ export default function BdeseHubView({
                           value: `${fmtNum(outCdi + outCdd)} sorties`,
                           accent: '#EF4444',
                           sourceFile: 'Archive « Effectif mensuel » + Motifs de sortie du Tableau des salariés (col. L)',
-                          mondayBoardName: '📊 BDESE — Suivi Mensuel',
-                          mondayBoardId: BDESE_MONTHLY_BOARD_ID,
+                          mondayBoardName: '👥 BDESE — Démographie, Qualifications & Sorties',
+                          mondayBoardId: BDESE_DEMO_BOARD_ID,
                           formula: 'Somme des sorties CDI (01) et CDD (02) sur tous les mois de l’exercice.',
                           rows: [
                             { label: 'Total Sorties CDI', value: fmtNum(outCdi), highlight: true },
                             { label: 'Total Sorties CDD', value: fmtNum(outCdd), highlight: true },
+                            ...(yearAnnual?.nbStc ? [{ label: 'Soldes de Tout Compte (STC)', value: fmtNum(yearAnnual.nbStc) }] : []),
                             ...yearMonthly.map((m) => ({
                               label: m.name,
                               value: `-${fmtNum(m.outCdi ?? 0)} CDI · -${fmtNum(m.outCdd ?? 0)} CDD`,
@@ -2159,6 +2405,92 @@ export default function BdeseHubView({
                 {renderAbsenteismeChart()}
               </div>
 
+              {/* Répartition par durée d'arrêt (Micro-absentéisme vs Longue durée) */}
+              {absSummary.durations.totalAbsences > 0 && (
+                <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2EEF6', borderRadius: '16px', padding: '16px 18px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+                    <div>
+                      <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '14.5px', fontWeight: 900, color: '#1B4565' }}>
+                        Durée des arrêts (hors CP &amp; MOD) —{' '}
+                        {selectedAbsMonth === 'all'
+                          ? `Cumul ${selectedYear}`
+                          : yearMonthly.find((m) => m.month === selectedAbsMonth)?.name || ''}
+                      </span>
+                      <span style={{ marginLeft: '8px', fontSize: '11.5px', fontWeight: 800, color: '#64748B' }}>
+                        {fmtNum(absSummary.durations.totalAbsences)} arrêts recensés
+                      </span>
+                    </div>
+                    <a
+                      href={`https://groupefacility.monday.com/boards/${BDESE_ABSENCES_BOARD_ID}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', fontWeight: 800, color: '#0F766E', textDecoration: 'none' }}
+                    >
+                      Tableau Absentéisme Monday <ExternalLink size={12} />
+                    </a>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '10px' }}>
+                    {[
+                      {
+                        label: 'Micro-absentéisme (< 7 j)',
+                        count: absSummary.durations.lt7,
+                        color: '#D97706',
+                        bg: '#FFFBEB',
+                        border: '#FDE68A',
+                      },
+                      {
+                        label: 'Arrêts courts (7 à 42 j)',
+                        count: absSummary.durations.lt42,
+                        color: '#0284C7',
+                        bg: '#F0F9FF',
+                        border: '#BAE6FD',
+                      },
+                      {
+                        label: 'Longue durée (> 42 j)',
+                        count: absSummary.durations.gt42,
+                        color: '#DC2626',
+                        bg: '#FEF2F2',
+                        border: '#FECACA',
+                      },
+                      {
+                        label: 'Très longue durée (> 6 mois)',
+                        count: absSummary.durations.gt6m,
+                        color: '#7F1D1D',
+                        bg: '#FEF2F2',
+                        border: '#FCA5A5',
+                      },
+                    ].map((box) => {
+                      const pct =
+                        absSummary.durations.totalAbsences > 0
+                          ? (box.count / absSummary.durations.totalAbsences) * 100
+                          : 0;
+                      return (
+                        <div
+                          key={box.label}
+                          style={{
+                            padding: '11px 13px',
+                            borderRadius: '12px',
+                            backgroundColor: box.bg,
+                            border: `1px solid ${box.border}`,
+                            borderTop: `3px solid ${box.color}`,
+                          }}
+                        >
+                          <div style={{ fontSize: '11px', fontWeight: 800, color: '#475569' }}>{box.label}</div>
+                          <div style={{ display: 'flex', alignItems: 'baseline', gap: '7px', marginTop: '4px' }}>
+                            <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '21px', fontWeight: 900, color: box.color }}>
+                              {fmtNum(box.count)}
+                            </span>
+                            <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#64748B' }}>
+                              ({fmtPct(pct, 1)})
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Détail des motifs */}
               <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2EEF6', borderRadius: '16px', padding: '16px 18px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '14px' }}>
@@ -2213,14 +2545,17 @@ export default function BdeseHubView({
                   </div>
                 ) : (
                   <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', minWidth: '500px' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', minWidth: '640px' }}>
                       <thead>
                         <tr style={{ backgroundColor: '#F4F9FC', color: '#1B4565', textAlign: 'right' }}>
                           <th style={{ padding: '9px 12px', textAlign: 'left', fontWeight: 900 }}>Motif d’absence</th>
-                          <th style={{ padding: '9px 12px', textAlign: 'center', fontWeight: 900 }}>Catégorie</th>
-                          <th style={{ padding: '9px 12px', fontWeight: 900 }}>Heures</th>
-                          <th style={{ padding: '9px 12px', fontWeight: 900 }}>Jours</th>
-                          <th style={{ padding: '9px 12px', fontWeight: 900 }}>{selectedAbsMonth === 'all' ? 'Pic salariés' : 'Salariés'}</th>
+                          <th style={{ padding: '9px 10px', textAlign: 'center', fontWeight: 900 }}>Catégorie</th>
+                          <th style={{ padding: '9px 10px', fontWeight: 900 }}>Arrêts</th>
+                          <th style={{ padding: '9px 10px', fontWeight: 900 }}>&lt; 7 j</th>
+                          <th style={{ padding: '9px 10px', fontWeight: 900 }}>&gt; 42 j</th>
+                          <th style={{ padding: '9px 10px', fontWeight: 900 }}>Heures</th>
+                          <th style={{ padding: '9px 10px', fontWeight: 900 }}>Jours</th>
+                          <th style={{ padding: '9px 12px', fontWeight: 900 }}>{selectedAbsMonth === 'all' ? 'Pic sal.' : 'Salariés'}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -2230,7 +2565,7 @@ export default function BdeseHubView({
                           return (
                             <tr key={entry.motif} style={{ backgroundColor: idx % 2 === 0 ? '#FFFFFF' : '#F8FBFE', borderTop: '1px solid #EEF4F8', textAlign: 'right' }}>
                               <td style={{ padding: '8px 12px', textAlign: 'left', fontWeight: 700, color: '#1E293B' }}>{entry.motif}</td>
-                              <td style={{ padding: '8px 12px', textAlign: 'center' }}>
+                              <td style={{ padding: '8px 10px', textAlign: 'center' }}>
                                 <span
                                   style={{
                                     padding: '2px 8px',
@@ -2244,8 +2579,17 @@ export default function BdeseHubView({
                                   {subi ? 'Subi' : excl ? 'Hors taux (CP/MOD)' : 'Global'}
                                 </span>
                               </td>
-                              <td style={{ padding: '8px 12px', fontWeight: 800, color: '#1B4565' }}>{fmtNum(entry.heures, 1)} h</td>
-                              <td style={{ padding: '8px 12px', color: '#475569' }}>{fmtNum(entry.jours, 1)} j</td>
+                              <td style={{ padding: '8px 10px', fontWeight: 700, color: '#334155' }}>
+                                {entry.nbAbsences !== undefined ? fmtNum(entry.nbAbsences) : '—'}
+                              </td>
+                              <td style={{ padding: '8px 10px', color: '#B45309', fontWeight: entry.lt7 ? 700 : 400 }}>
+                                {entry.lt7 !== undefined ? fmtNum(entry.lt7) : '—'}
+                              </td>
+                              <td style={{ padding: '8px 10px', color: entry.gt42 ? '#DC2626' : '#94A3B8', fontWeight: entry.gt42 ? 800 : 400 }}>
+                                {entry.gt42 !== undefined ? fmtNum(entry.gt42) : '—'}
+                              </td>
+                              <td style={{ padding: '8px 10px', fontWeight: 800, color: '#1B4565' }}>{fmtNum(entry.heures, 1)} h</td>
+                              <td style={{ padding: '8px 10px', color: '#475569' }}>{fmtNum(entry.jours, 1)} j</td>
                               <td style={{ padding: '8px 12px', color: '#64748B' }}>{fmtNum(entry.salaries)}</td>
                             </tr>
                           );
@@ -2270,7 +2614,11 @@ export default function BdeseHubView({
                       ? `${fmtPct((yearAnnual.doeth / yearAnnual.effMoyTotal) * 100, 1)}`
                       : undefined
                   }
-                  sub="Unités bénéficiaires (seuil légal OETH : 6 %)"
+                  sub={
+                    yearAnnual?.nbRqth
+                      ? `${yearAnnual.nbRqth} salariés RQTH · Seuil légal 6 %`
+                      : 'Unités bénéficiaires (seuil légal OETH : 6 %)'
+                  }
                   icon={Award}
                   accent="#0F766E"
                   onClick={() =>
@@ -2278,13 +2626,15 @@ export default function BdeseHubView({
                       title: `Effectif DOETH (Obligation d’Emploi Travailleurs Handicapés) — ${selectedYear}`,
                       value: `${fmtNum(yearAnnual?.doeth, 2)} unités`,
                       accent: '#0F766E',
-                      sourceFile: 'Tableau des salariés.xlsx (colonne T : DOETH)',
-                      mondayBoardName: '📅 BDESE — Synthèse Annuelle',
-                      mondayBoardId: BDESE_ANNUAL_BOARD_ID,
+                      sourceFile: 'Tableau des salariés.xlsx (colonnes RQTH, DOETH, Majoration +50, TOTAL DOETH)',
+                      mondayBoardName: '🔒 BDESE — Base Salariés (Source RH)',
+                      mondayBoardId: BDESE_EMPLOYEES_BOARD_ID,
                       formula: 'Somme des unités DOETH pondérées (prorata de présence + majoration âge ≥ 50 ans).',
-                      rgpdNote: 'Les reconnaissances RQTH individuelles restent strictement dans le fichier Excel RH local — seul ce total anonymisé est sur Monday.',
                       rows: [
                         { label: 'Unités DOETH calculées', value: fmtNum(yearAnnual?.doeth, 2), highlight: true },
+                        ...(yearAnnual?.nbRqth !== undefined
+                          ? [{ label: 'Salariés avec reconnaissance RQTH', value: fmtNum(yearAnnual.nbRqth) }]
+                          : []),
                         { label: 'Effectif moyen annuel de référence', value: fmtNum(yearAnnual?.effMoyTotal, 2) },
                         {
                           label: 'Taux d’emploi estimé (objectif légal 6 %)',
@@ -2314,11 +2664,10 @@ export default function BdeseHubView({
                       title: `Effectif Seniors (+50 ans) — ${selectedYear}`,
                       value: `${fmtNum(yearAnnual?.seniors50)} salariés`,
                       accent: '#1B4565',
-                      sourceFile: 'Tableau des salariés.xlsx (colonne S : Majoration âge = 1,5 sur actifs au 31/12)',
-                      mondayBoardName: '📅 BDESE — Synthèse Annuelle',
-                      mondayBoardId: BDESE_ANNUAL_BOARD_ID,
+                      sourceFile: 'Tableau des salariés.xlsx (colonne Majoration âge = 1,5 sur actifs au 31/12)',
+                      mondayBoardName: '👥 BDESE — Démographie, Qualifications & Sorties',
+                      mondayBoardId: BDESE_DEMO_BOARD_ID,
                       formula: 'Décompte des salariés présents au 31/12 âgés de 50 ans ou plus.',
-                      rgpdNote: 'Aucune date de naissance individuelle n’est stockée sur Monday.',
                       rows: [
                         { label: 'Seniors actifs (+50 ans)', value: fmtNum(yearAnnual?.seniors50), highlight: true },
                         { label: 'Effectif actif total au 31/12', value: fmtNum(yearAnnual?.eff3112Total) },
@@ -2334,84 +2683,147 @@ export default function BdeseHubView({
                   }
                 />
                 <KpiCard
-                  label="Âge Moyen CDI"
-                  value={latestMonth?.ageCdi ? `${fmtNum(latestMonth.ageCdi, 1)} ans` : '—'}
-                  sub={latestMonth ? `Relevé ${latestMonth.name}` : undefined}
+                  label="Âge & Ancienneté Moy."
+                  value={
+                    yearAnnual?.ageMoyenActifs
+                      ? `${fmtNum(yearAnnual.ageMoyenActifs, 1)} ans`
+                      : latestMonth?.ageCdi
+                      ? `${fmtNum(latestMonth.ageCdi, 1)} ans`
+                      : '—'
+                  }
+                  badge={yearAnnual?.ancienneteMoyenne ? `Anc. ${fmtNum(yearAnnual.ancienneteMoyenne, 1)} ans` : undefined}
+                  sub={latestMonth?.ageCdi ? `CDI mensuel (${latestMonth.name}) : ${fmtNum(latestMonth.ageCdi, 1)} ans` : undefined}
                   icon={Activity}
                   accent="#0284C7"
                   onClick={() =>
                     setDetailModal({
-                      title: `Évolution Âge Moyen CDI — ${selectedYear}`,
-                      value: latestMonth?.ageCdi ? `${fmtNum(latestMonth.ageCdi, 1)} ans` : '—',
+                      title: `Âge moyen & Ancienneté — ${selectedYear}`,
+                      value: yearAnnual?.ageMoyenActifs ? `${fmtNum(yearAnnual.ageMoyenActifs, 1)} ans` : '—',
                       accent: '#0284C7',
-                      sourceFile: 'Archive « Effectif mensuel » (ligne 01 CDI · colonne Âge moyen)',
-                      mondayBoardName: '📊 BDESE — Suivi Mensuel',
-                      mondayBoardId: BDESE_MONTHLY_BOARD_ID,
-                      formula: 'Moyenne d’âge des salariés en CDI issue directement de l’export mensuel paie.',
-                      rows: yearMonthly.map((m) => ({
-                        label: m.name,
-                        value: m.ageCdi ? `${fmtNum(m.ageCdi, 1)} ans` : '—',
-                      })),
+                      sourceFile: 'Tableau des salariés.xlsx (actifs au 31/12) + Exports « Effectif mensuel » (ligne 01 CDI)',
+                      mondayBoardName: '👥 BDESE — Démographie, Qualifications & Sorties',
+                      mondayBoardId: BDESE_DEMO_BOARD_ID,
+                      formula: 'Âge et ancienneté moyens sur actifs au 31/12 + relevé mensuel CDI paie.',
+                      rows: [
+                        ...(yearAnnual?.ageMoyenActifs ? [{ label: 'Âge moyen actifs au 31/12', value: `${fmtNum(yearAnnual.ageMoyenActifs, 1)} ans`, highlight: true }] : []),
+                        ...(yearAnnual?.ancienneteMoyenne ? [{ label: 'Ancienneté moyenne actifs', value: `${fmtNum(yearAnnual.ancienneteMoyenne, 1)} ans`, highlight: true }] : []),
+                        ...yearMonthly.map((m) => ({
+                          label: `${m.name} (CDI)`,
+                          value: m.ageCdi ? `${fmtNum(m.ageCdi, 1)} ans` : '—',
+                        })),
+                      ],
                     })
                   }
                 />
                 <KpiCard
-                  label="Rémunération Moy. CDI"
-                  value={fmtEuro(latestMonth?.remCdi)}
-                  sub={latestMonth ? `Brut moyen mensuel (${latestMonth.name})` : undefined}
+                  label="Masse Salariale & Rém. CDI"
+                  value={yearAnnual?.masseSalarialeBrute ? fmtEuro(yearAnnual.masseSalarialeBrute) : fmtEuro(latestMonth?.remCdi)}
+                  badge={latestMonth?.remCdi ? `CDI ${fmtEuro(latestMonth.remCdi)}/m` : undefined}
+                  sub={yearAnnual?.masseSalarialeBrute ? `Brut abattu annuel ${selectedYear}` : latestMonth ? `Relevé ${latestMonth.name}` : undefined}
                   icon={TrendingUp}
                   accent="#D97706"
                   onClick={() =>
                     setDetailModal({
-                      title: `Rémunération Moyenne CDI — ${selectedYear}`,
-                      value: fmtEuro(latestMonth?.remCdi),
+                      title: `Masse Salariale & Rémunération CDI — ${selectedYear}`,
+                      value: fmtEuro(yearAnnual?.masseSalarialeBrute ?? latestMonth?.remCdi),
                       accent: '#D97706',
-                      sourceFile: 'Archive « Effectif mensuel » (ligne 01 CDI · colonne Rémunération moyenne)',
-                      mondayBoardName: '📊 BDESE — Suivi Mensuel',
-                      mondayBoardId: BDESE_MONTHLY_BOARD_ID,
-                      formula: 'Rémunération brute moyenne mensuelle des CDI issue de l’export mensuel paie.',
-                      rgpdNote: 'Aucun salaire nominatif n’est stocké sur Monday — uniquement la moyenne agrégée.',
-                      rows: yearMonthly.map((m) => ({
-                        label: m.name,
-                        value: fmtEuro(m.remCdi),
-                      })),
+                      sourceFile: 'Tableau des salariés.xlsx (Brut abattu annuel) + Archive « Effectif mensuel » (Rém. moy. CDI)',
+                      mondayBoardName: '📈 BDESE — Effectifs & Paie par Contrat',
+                      mondayBoardId: BDESE_CONTRACTS_BOARD_ID,
+                      formula: 'Cumul du brut abattu annuel (225 salariés) et rémunération mensuelle moyenne CDI.',
+                      rows: [
+                        ...(yearAnnual?.masseSalarialeBrute
+                          ? [{ label: `Masse salariale brute abattue ${selectedYear}`, value: fmtEuro(yearAnnual.masseSalarialeBrute), highlight: true }]
+                          : []),
+                        ...yearMonthly.map((m) => ({
+                          label: `${m.name} (rém. moy. CDI)`,
+                          value: fmtEuro(m.remCdi),
+                        })),
+                      ],
                     })
                   }
                 />
               </div>
 
-              <div
-                style={{
-                  backgroundColor: '#F0FDFA',
-                  border: '1px solid #99F6E4',
-                  borderRadius: '14px',
-                  padding: '14px 16px',
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: '10px',
-                  color: '#115E59',
-                  fontSize: '12.5px',
-                  lineHeight: 1.5,
-                }}
-              >
-                <ShieldCheck size={18} color="#0F766E" style={{ flexShrink: 0, marginTop: '2px' }} />
-                <div>
-                  <strong>Confidentialité DOETH &amp; Données de santé (RGPD) :</strong> Conformément aux règles CSE et RGPD, les reconnaissances RQTH individuelles et dates de naissance ne sont jamais transmises ni stockées sur Monday. Le Hub affiche uniquement les totaux agrégés issus du Tableau des salariés.
-                </div>
-              </div>
+              {/* Jauge de conformité légale OETH (seuil 6 %) */}
+              {yearAnnual && yearAnnual.effMoyTotal > 0 && (() => {
+                const oethPct = (yearAnnual.doeth / yearAnnual.effMoyTotal) * 100;
+                const compliant = oethPct >= 6;
+                const delta = oethPct - 6;
+                return (
+                  <div
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      border: `1px solid ${compliant ? '#99F6E4' : '#FECACA'}`,
+                      borderRadius: '14px',
+                      padding: '14px 18px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                      <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '14px', fontWeight: 900, color: '#1B4565', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <Award size={16} color={compliant ? '#0F766E' : '#DC2626'} />
+                        <span>Conformité Obligation d’Emploi (OETH) — Seuil légal 6 %</span>
+                      </div>
+                      <span
+                        style={{
+                          padding: '3px 10px',
+                          borderRadius: '999px',
+                          fontSize: '11.5px',
+                          fontWeight: 900,
+                          backgroundColor: compliant ? '#DCFCE7' : '#FEF2F2',
+                          color: compliant ? '#15803D' : '#DC2626',
+                        }}
+                      >
+                        {fmtPct(oethPct, 2)} ({delta >= 0 ? '+' : ''}{fmtNum(delta, 2)} pts vs seuil légal)
+                      </span>
+                    </div>
+                    <div style={{ position: 'relative', height: '12px', borderRadius: '999px', backgroundColor: '#F1F5F9', overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${Math.min(100, (oethPct / 12) * 100)}%`,
+                          height: '100%',
+                          backgroundColor: compliant ? '#0F766E' : '#DC2626',
+                          borderRadius: '999px',
+                        }}
+                      />
+                      <div
+                        title="Seuil légal 6 %"
+                        style={{
+                          position: 'absolute',
+                          left: '50%',
+                          top: 0,
+                          bottom: 0,
+                          width: '2px',
+                          backgroundColor: '#1B4565',
+                        }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: '#64748B', fontWeight: 700, flexWrap: 'wrap', gap: '6px' }}>
+                      <span>0 %</span>
+                      <span style={{ color: '#1B4565', fontWeight: 800 }}>Seuil légal : 6,0 %</span>
+                      <span>12 %</span>
+                    </div>
+                  </div>
+                );
+              })()}
 
-              {/* Historique mensuel Âge & Rémunération CDI */}
+              {/* Historique mensuel Âge, OETH & Rémunération CDI */}
               <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2EEF6', borderRadius: '16px', overflow: 'hidden' }}>
                 <div style={{ padding: '14px 18px', borderBottom: '1px solid #E2EEF6', fontFamily: "'Ruda', sans-serif", fontSize: '14px', fontWeight: 900, color: '#1B4565' }}>
-                  Évolution mensuelle Âge moyen &amp; Rémunération moyenne CDI — {selectedYear}
+                  Évolution mensuelle OETH, Âge moyen &amp; Rémunération CDI — {selectedYear}
                 </div>
                 <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', minWidth: '460px' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', minWidth: '560px' }}>
                     <thead>
                       <tr style={{ backgroundColor: '#F4F9FC', color: '#1B4565', textAlign: 'right' }}>
                         <th style={{ padding: '10px 14px', textAlign: 'left', fontWeight: 900 }}>Mois</th>
-                        <th style={{ padding: '10px 14px', fontWeight: 900 }}>Effectif CDI</th>
-                        <th style={{ padding: '10px 14px', fontWeight: 900 }}>Âge moyen CDI</th>
+                        <th style={{ padding: '10px 12px', fontWeight: 900 }}>Effectif CDI</th>
+                        <th style={{ padding: '10px 12px', fontWeight: 900 }}>Handicapés CDI</th>
+                        <th style={{ padding: '10px 12px', fontWeight: 900 }}>Taux OETH</th>
+                        <th style={{ padding: '10px 12px', fontWeight: 900 }}>Âge moyen CDI</th>
                         <th style={{ padding: '10px 14px', fontWeight: 900 }}>Rémunération moyenne CDI</th>
                       </tr>
                     </thead>
@@ -2428,8 +2840,14 @@ export default function BdeseHubView({
                           }}
                         >
                           <td style={{ padding: '9px 14px', textAlign: 'left', fontWeight: 800, color: '#1B4565' }}>{m.name}</td>
-                          <td style={{ padding: '9px 14px', color: '#334155' }}>{fmtNum(m.effCdi)}</td>
-                          <td style={{ padding: '9px 14px', fontWeight: 700, color: '#0284C7' }}>{m.ageCdi ? `${fmtNum(m.ageCdi, 1)} ans` : '—'}</td>
+                          <td style={{ padding: '9px 12px', color: '#334155' }}>{fmtNum(m.effCdi)}</td>
+                          <td style={{ padding: '9px 12px', color: '#0F766E', fontWeight: 700 }}>
+                            {m.handicapesCdi !== undefined ? fmtNum(m.handicapesCdi) : '—'}
+                          </td>
+                          <td style={{ padding: '9px 12px', fontWeight: 800, color: (m.tauxOeth || 0) >= 6 ? '#0F766E' : '#DC2626' }}>
+                            {m.tauxOeth !== undefined ? fmtPct(m.tauxOeth, 2) : '—'}
+                          </td>
+                          <td style={{ padding: '9px 12px', fontWeight: 700, color: '#0284C7' }}>{m.ageCdi ? `${fmtNum(m.ageCdi, 1)} ans` : '—'}</td>
                           <td style={{ padding: '9px 14px', fontWeight: 800, color: '#1B4565' }}>{fmtEuro(m.remCdi)}</td>
                         </tr>
                       ))}
@@ -2549,8 +2967,12 @@ export default function BdeseHubView({
                         <KpiCard
                           label="Rém. Mensuelle Est. H / F"
                           value={`${fmtEuro(eq.remMensuelleEstF)} / ${fmtEuro(eq.remMensuelleEstH)}`}
-                          badge={eq.remMensuelleEstH > 0 ? `Écart ${remDiffPct >= 0 ? '+' : ''}${fmtNum(remDiffPct, 1)} %` : undefined}
-                          sub="Estimation proratisée (brut annuel / présence)"
+                          badge={eq.remMensuelleEstH > 0 ? `Brut ${remDiffPct >= 0 ? '+' : ''}${fmtNum(remDiffPct, 1)} %` : undefined}
+                          sub={
+                            eq.remTpH && eq.remTpF
+                              ? `Temps plein : ${fmtEuro(eq.remTpF)} F / ${fmtEuro(eq.remTpH)} H`
+                              : 'Estimation proratisée (brut annuel / présence)'
+                          }
                           icon={TrendingUp}
                           accent="#0F766E"
                           onClick={() =>
@@ -2559,19 +2981,125 @@ export default function BdeseHubView({
                               value: `${fmtEuro(eq.remMensuelleEstF)} F · ${fmtEuro(eq.remMensuelleEstH)} H`,
                               accent: '#0F766E',
                               sourceFile: 'Tableau des salariés.xlsx (Brut annuel col. AH ÷ mois de présence)',
-                              mondayBoardName: '📅 BDESE — Synthèse Annuelle',
-                              mondayBoardId: BDESE_ANNUAL_BOARD_ID,
-                              formula: 'Moyenne par sexe du brut cumulé divisé par le nombre de mois de présence.',
-                              rgpdNote: 'Aucun salaire individuel n’est transmis ni conservé sur Monday.',
+                              mondayBoardName: '👥 BDESE — Démographie, Qualifications & Sorties',
+                              mondayBoardId: BDESE_DEMO_BOARD_ID,
+                              formula: 'Moyenne par sexe du brut cumulé divisé par le nombre de mois de présence (avec ventilation temps plein / temps partiel).',
                               rows: [
-                                { label: 'Estimation mensuelle moyenne Femmes', value: fmtEuro(eq.remMensuelleEstF), highlight: true },
-                                { label: 'Estimation mensuelle moyenne Hommes', value: fmtEuro(eq.remMensuelleEstH), highlight: true },
-                                { label: 'Écart relatif (F vs H)', value: `${remDiffPct >= 0 ? '+' : ''}${fmtNum(remDiffPct, 1)} %` },
+                                { label: 'Global Femmes / Hommes (tous temps)', value: `${fmtEuro(eq.remMensuelleEstF)} F · ${fmtEuro(eq.remMensuelleEstH)} H (${remDiffPct >= 0 ? '+' : ''}${fmtNum(remDiffPct, 1)} %)`, highlight: true },
+                                ...(eq.remTpH && eq.remTpF
+                                  ? [
+                                      {
+                                        label: 'Temps Plein (≥ 151,6 h)',
+                                        value: `${fmtEuro(eq.remTpF)} F · ${fmtEuro(eq.remTpH)} H (${eq.remTpF >= eq.remTpH ? '+' : ''}${fmtNum(((eq.remTpF - eq.remTpH) / eq.remTpH) * 100, 1)} %)`,
+                                        highlight: true,
+                                      },
+                                    ]
+                                  : []),
+                                ...(eq.remPartielH && eq.remPartielF
+                                  ? [
+                                      {
+                                        label: 'Temps Partiel (< 151,6 h)',
+                                        value: `${fmtEuro(eq.remPartielF)} F · ${fmtEuro(eq.remPartielH)} H (${eq.remPartielF >= eq.remPartielH ? '+' : ''}${fmtNum(((eq.remPartielF - eq.remPartielH) / eq.remPartielH) * 100, 1)} %)`,
+                                        highlight: true,
+                                      },
+                                    ]
+                                  : []),
+                                ...(eq.remOuvriersH && eq.remOuvriersF
+                                  ? [{ label: 'Ouvriers (07)', value: `${fmtEuro(eq.remOuvriersF)} F · ${fmtEuro(eq.remOuvriersH)} H` }]
+                                  : []),
                               ],
+                              footerNote: 'À temps de travail égal, les rémunérations moyennes Femmes sont légèrement supérieures aux Hommes : l’écart brut global reflète la proportion plus forte de femmes à temps partiel.',
                             })
                           }
                         />
                       </div>
+
+                      {/* Comparatif Rémunérations à Temps de Travail Égal (clé pour réunion CSE !) */}
+                      {(eq.remTpH || eq.remPartielH) && (
+                        <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2EEF6', borderRadius: '16px', padding: '16px 18px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+                            <div>
+                              <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                                Égalité salariale à temps de travail comparable — {selectedYear}
+                              </div>
+                              <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
+                                L’écart brut global ({remDiffPct >= 0 ? '+' : ''}{fmtNum(remDiffPct, 1)} %) s’explique par un effet de structure ({fmtPct((eq.tempsPartielF / Math.max(1, eq.tempsPartielF + eq.tempsPartielH)) * 100, 0)} de femmes sur les temps partiels).
+                              </div>
+                            </div>
+                            <a
+                              href={`https://groupefacility.monday.com/boards/${BDESE_DEMO_BOARD_ID}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', fontWeight: 800, color: '#0F766E', textDecoration: 'none' }}
+                            >
+                              Tableau Monday <ExternalLink size={12} />
+                            </a>
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px' }}>
+                            {[
+                              {
+                                label: 'Temps Plein (≥ 151,6 h)',
+                                f: eq.remTpF,
+                                h: eq.remTpH,
+                                counts: `${eq.tempsPleinF} F · ${eq.tempsPleinH} H`,
+                              },
+                              {
+                                label: 'Temps Partiel (< 151,6 h)',
+                                f: eq.remPartielF,
+                                h: eq.remPartielH,
+                                counts: `${eq.tempsPartielF} F · ${eq.tempsPartielH} H`,
+                              },
+                              {
+                                label: 'Ouvriers (07)',
+                                f: eq.remOuvriersF,
+                                h: eq.remOuvriersH,
+                                counts: `${eq.ouvriersF} F · ${eq.ouvriersH} H`,
+                              },
+                            ]
+                              .filter((row) => row.f && row.h)
+                              .map((row) => {
+                                const gap = row.h && row.f ? ((row.f - row.h) / row.h) * 100 : 0;
+                                const favorable = gap >= -2;
+                                return (
+                                  <div
+                                    key={row.label}
+                                    style={{
+                                      padding: '12px 14px',
+                                      borderRadius: '12px',
+                                      backgroundColor: '#F8FBFE',
+                                      border: '1px solid #D7EAF5',
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      gap: '5px',
+                                    }}
+                                  >
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                                      <span style={{ fontSize: '12px', fontWeight: 900, color: '#1B4565' }}>{row.label}</span>
+                                      <span
+                                        style={{
+                                          padding: '2px 7px',
+                                          borderRadius: '999px',
+                                          fontSize: '10.5px',
+                                          fontWeight: 900,
+                                          backgroundColor: favorable ? '#DCFCE7' : '#FEF3C7',
+                                          color: favorable ? '#15803D' : '#B45309',
+                                        }}
+                                      >
+                                        {gap >= 0 ? '+' : ''}{fmtNum(gap, 1)} %
+                                      </span>
+                                    </div>
+                                    <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', fontSize: '13.5px', fontWeight: 900 }}>
+                                      <span style={{ color: '#DB2777' }}>{fmtEuro(row.f)} F</span>
+                                      <span style={{ color: '#94A3B8', fontSize: '11px' }}>vs</span>
+                                      <span style={{ color: '#0284C7' }}>{fmtEuro(row.h)} H</span>
+                                    </div>
+                                    <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>{row.counts}</div>
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        </div>
+                      )}
 
                       <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2EEF6', borderRadius: '16px', padding: '16px 18px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' }}>

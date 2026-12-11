@@ -6,6 +6,102 @@ export interface AbsenceMotifEntry {
   heures: number;
   jours: number;
   salaries: number;
+  nbAbsences?: number;
+  lt7?: number;
+  lt42?: number;
+  gt42?: number;
+  gt6m?: number;
+  categorie?: string;
+}
+
+export interface BdeseContractRow {
+  year: number;
+  month: number;
+  monthLabel: string;
+  contrat: string;
+  effM1: number;
+  entrees: number;
+  sorties: number;
+  nbBulletins: number;
+  effFin: number;
+  etp: number;
+  handicapes: number;
+  tauxMoyen: number;
+  ageMoyen: number;
+  hSupp: number;
+  hComp: number;
+  remMoy: number;
+}
+
+export interface BdeseAbsenceRow {
+  year: number;
+  month: number;
+  monthLabel: string;
+  motif: string;
+  categorie: string;
+  salaries: number;
+  nbAbsences: number;
+  lt7: number;
+  lt42: number;
+  gt42: number;
+  gt6m: number;
+  jours: number;
+  heures: number;
+}
+
+export interface BdeseEmployeeRow {
+  year: number;
+  code: string;
+  nom: string;
+  sexe: string;
+  dob: string;
+  age: number;
+  qualification: string;
+  statutConv: string;
+  profil: string;
+  anciennete: number;
+  nationalite: string;
+  entree: string;
+  sortie: string;
+  isActive: boolean;
+  motifSortie: string;
+  contrat: string;
+  duree: number;
+  embauches: number;
+  stc: number;
+  rqth: string;
+  hasRqth: boolean;
+  doeth: number;
+  maj50: number;
+  totalDoeth: number;
+  moisPres: number;
+  moyenne: number;
+  brutAbattu: number;
+  baseCdd: number;
+}
+
+export interface DemographicBucket {
+  tranche: string;
+  total: number;
+  h: number;
+  f: number;
+  pct: number;
+}
+
+export interface QualificationEntry {
+  label: string;
+  total: number;
+  h: number;
+  f: number;
+  pct: number;
+}
+
+export interface AbsenceDurationTotals {
+  totalAbsences: number;
+  lt7: number;
+  lt42: number;
+  gt42: number;
+  gt6m: number;
 }
 
 export interface BdeseMonthlyRecord {
@@ -16,6 +112,8 @@ export interface BdeseMonthlyRecord {
   effTotal?: number;
   effCdi?: number;
   effCdd?: number;
+  effCddr?: number;
+  effCdds?: number;
   effStage?: number;
   etp?: number;
   inCdi?: number;
@@ -30,6 +128,10 @@ export interface BdeseMonthlyRecord {
   tauxSubi?: number;
   ageCdi?: number;
   remCdi?: number;
+  nbBulletins?: number;
+  heuresComp?: number;
+  handicapesCdi?: number;
+  tauxOeth?: number;
   breakdown?: AbsenceMotifEntry[];
 }
 
@@ -57,11 +159,23 @@ export interface EgaliteProDetail {
   maitriseF: number;
   remMensuelleEstH: number;
   remMensuelleEstF: number;
+  remTpH?: number;
+  remTpF?: number;
+  remPartielH?: number;
+  remPartielF?: number;
+  remOuvriersH?: number;
+  remOuvriersF?: number;
+  remEmployesH?: number;
+  remEmployesF?: number;
 }
 
 export interface BdeseAnnualDetail {
   motifsSortie: MotifSortieEntry[];
   egalitePro: EgaliteProDetail;
+  agePyramid?: DemographicBucket[];
+  seniorityBuckets?: DemographicBucket[];
+  qualifications?: QualificationEntry[];
+  absTotals?: AbsenceDurationTotals;
   monthsImported?: number;
   sourceYear?: number;
   updatedAt?: string;
@@ -98,6 +212,12 @@ export interface BdeseAnnualRecord {
   outCddYear: number;
   doeth: number;
   seniors50: number;
+  ageMoyenActifs?: number;
+  ancienneteMoyenne?: number;
+  masseSalarialeBrute?: number;
+  nbRqth?: number;
+  nbEmbauchesContrats?: number;
+  nbStc?: number;
   detail: BdeseAnnualDetail;
 }
 
@@ -111,12 +231,15 @@ export interface BdeseParseResult {
   }>;
   monthly: BdeseMonthlyRecord[];
   annual?: BdeseAnnualRecord;
+  contracts: BdeseContractRow[];
+  absences: BdeseAbsenceRow[];
+  employees: BdeseEmployeeRow[];
   warnings: string[];
 }
 
 export const FRENCH_MONTHS = [
-  { num: 1, name: 'Janvier', short: 'Jan', keys: ['JANVIER', 'JAN'] },
-  { num: 2, name: 'Février', short: 'Fév', keys: ['FEVRIER', 'FEV'] },
+  { num: 1, name: 'Janvier', short: 'Jan', keys: ['JANVIER', 'JANV', 'JAN'] },
+  { num: 2, name: 'Février', short: 'Fév', keys: ['FEVRIER', 'FEVR', 'FEV'] },
   { num: 3, name: 'Mars', short: 'Mar', keys: ['MARS', 'MAR'] },
   { num: 4, name: 'Avril', short: 'Avr', keys: ['AVRIL', 'AVR'] },
   { num: 5, name: 'Mai', short: 'Mai', keys: ['MAI'] },
@@ -149,6 +272,30 @@ const normUp = (s: string) =>
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
 
+const excelDateToIso = (v: unknown): string => {
+  if (v === '' || v === null || v === undefined) return '';
+  if (typeof v === 'number' && v > 1000 && v < 80000) {
+    return new Date(Math.round((v - 25569) * 86400 * 1000)).toISOString().slice(0, 10);
+  }
+  const s = String(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  return '';
+};
+
+/**
+ * Résout une colonne par intitulé d'en-tête normalisé (insensible aux accents/casse),
+ * avec repli sécurisé sur l'index historique Silae / export paie.
+ */
+function findCol(headers: string[], predicates: Array<(h: string) => boolean>, fallbackIdx: number): number {
+  for (const pred of predicates) {
+    const idx = headers.findIndex((h) => h !== '' && pred(h));
+    if (idx !== -1) return idx;
+  }
+  return fallbackIdx;
+}
+
 function pickDataSheet(wb: XLSX.WorkBook): XLSX.WorkSheet {
   const nonMonday = wb.SheetNames.find((s) => !s.toLowerCase().includes('monday'));
   return wb.Sheets[nonMonday || wb.SheetNames[0]];
@@ -162,7 +309,10 @@ function detectYear(text: string): number | undefined {
 function detectMonth(text: string): number | undefined {
   const up = normUp(text);
   for (const mo of FRENCH_MONTHS) {
-    if (mo.keys.some((k) => new RegExp(`(^|[^A-Z])${k}([^A-Z]|$)`).test(up) || up.includes(mo.name.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')))) {
+    if (
+      mo.keys.some((k) => new RegExp(`(^|[^A-Z])${k}([^A-Z]|$)`).test(up)) ||
+      up.includes(mo.name.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
+    ) {
       return mo.num;
     }
   }
@@ -172,7 +322,10 @@ function detectMonth(text: string): number | undefined {
 function detectWorkbookKind(rows: unknown[][]): 'salaries' | 'effectif' | 'absences' | 'unknown' {
   const header = (rows[0] || []).map((c) => normUp(String(c || ''))).join(' | ');
   if (header.includes('MOTIF ABSENCE') || header.includes('NB HEURES ABS')) return 'absences';
-  if (header.includes('TYPE CONTRAT') && (header.includes('EFFECTIF M-1') || header.includes('EFFECTIC FIN MOIS') || header.includes('EFFECTIF FIN MOIS'))) {
+  if (
+    header.includes('TYPE CONTRAT') &&
+    (header.includes('EFFECTIF M-1') || header.includes('EFFECTIC FIN MOIS') || header.includes('EFFECTIF FIN MOIS'))
+  ) {
     return 'effectif';
   }
   if (header.includes('STATUT CONV') || header.includes('NOM DU SALARIE') || header.includes('DOETH')) {
@@ -212,34 +365,62 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
   const heuresTheoByMonth = new Map<number, number>();
   const effByMonth = new Map<number, Partial<BdeseMonthlyRecord>>();
   const absByMonth = new Map<number, Partial<BdeseMonthlyRecord>>();
+  const contracts: BdeseContractRow[] = [];
+  const absences: BdeseAbsenceRow[] = [];
+  const absTotals: AbsenceDurationTotals = { totalAbsences: 0, lt7: 0, lt42: 0, gt42: 0, gt6m: 0 };
+
   let detectedYear: number | undefined;
-  let employeesRows: unknown[][] | null = null;
+  let salariesHeader: string[] = [];
+  let employeesRawRows: unknown[][] | null = null;
+
+  // Pré-détecter l'année prioritaire sur tous les fichiers
+  for (const item of extractedEntries) {
+    const fy = detectYear(item.fileName);
+    if (fy && !detectedYear) detectedYear = fy;
+  }
 
   for (const item of extractedEntries) {
     try {
       const wb = XLSX.read(item.buffer, { type: 'array', cellDates: false });
       const ws = pickDataSheet(wb);
       const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+      const header = (rows[0] || []).map((c) => normUp(String(c || '')));
       const kind = detectWorkbookKind(rows);
-      const fileYear = detectYear(item.fileName) || detectYear((rows[0] || []).map(String).join(' '));
+      const fileYear = detectYear(item.fileName) || detectYear(header.join(' '));
       if (fileYear && !detectedYear) detectedYear = fileYear;
+      const effYear = fileYear || detectedYear || new Date().getFullYear();
       const month = detectMonth(item.fileName);
 
       detectedFiles.push({ fileName: item.fileName, kind, month, year: fileYear });
 
       if (kind === 'salaries') {
-        employeesRows = rows
-          .slice(1)
-          .filter((r) => String(r[0] || '').trim() !== '' && String(r[1] || '').trim() !== '');
+        salariesHeader = header;
+        const cCode = findCol(header, [(h) => h.includes('CODE') || h.includes('MATRICULE')], 0);
+        const cNom = findCol(header, [(h) => h.includes('NOM')], 1);
+        const cDuree = findCol(header, [(h) => h.includes('DUREE')], 13);
 
-        // Heures théoriques mensuelles (colonnes U=20 .. AF=31, Durée = N=13)
+        employeesRawRows = rows
+          .slice(1)
+          .filter((r) => String(r[cCode] || '').trim() !== '' && String(r[cNom] || '').trim() !== '');
+
+        // Heures théoriques mensuelles (colonnes mois Janv→Déc détectées par intitulé ou repli col. U=20..AF=31)
         for (let m = 1; m <= 12; m++) {
-          const colIdx = 19 + m;
+          const mo = FRENCH_MONTHS[m - 1];
+          const colIdx = findCol(
+            header,
+            [
+              (h) =>
+                mo.keys.some((k) => new RegExp(`(^|[^A-Z])${k}([^A-Z]|$)`).test(h)) &&
+                !h.includes('ENTREE') &&
+                !h.includes('SORTIE'),
+            ],
+            19 + m
+          );
           let sum = 0;
-          for (const r of employeesRows) {
+          for (const r of employeesRawRows) {
             const v = r[colIdx];
             if (typeof v === 'number' && !Number.isNaN(v) && v > 0) {
-              sum += toNum(r[13]);
+              sum += toNum(r[cDuree]);
             }
           }
           if (sum > 0) {
@@ -251,41 +432,97 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
           warnings.push(`Mois non reconnu dans le nom du fichier « ${item.fileName} ».`);
           continue;
         }
+        const moName = FRENCH_MONTHS[month - 1].name;
+        const cContrat = findCol(header, [(h) => h.includes('TYPE CONTRAT') || h.includes('CONTRAT')], 0);
+        const cM1 = findCol(header, [(h) => h.includes('M-1') || h.includes('M - 1')], 1);
+        const cEnt = findCol(header, [(h) => h.includes('ENTREE')], 2);
+        const cSor = findCol(header, [(h) => h.includes('SORTIE')], 3);
+        const cBul = findCol(header, [(h) => h.includes('BULLETIN')], 4);
+        const cFin = findCol(header, [(h) => h.includes('FIN MOIS') || h.includes('EFFECTIC')], 5);
+        const cEtp = findCol(header, [(h) => h.includes('EQUIV') || h.includes('ETP') || h.includes('TEMPS PLEIN')], 6);
+        const cHand = findCol(header, [(h) => h.includes('HANDICAP')], 7);
+        const cTaux = findCol(header, [(h) => h.includes('TAUX')], 8);
+        const cAge = findCol(header, [(h) => h.includes('AGE')], 9);
+        const cHSupp = findCol(header, [(h) => h.includes('SUPP')], 10);
+        const cHComp = findCol(header, [(h) => h.includes('COMP')], 11);
+        const cRem = findCol(header, [(h) => h.includes('REMUNER') || h.includes('SALAIRE')], 12);
+
         let cdiM1 = 0;
         let cdiFin = 0;
         let cdiIn = 0;
         let cdiOut = 0;
         let cdiAge = 0;
         let cdiRem = 0;
+        let cdiHand = 0;
+        let cdiTauxOeth = 0;
         let cddFin = 0;
+        let cddrFin = 0;
+        let cddsFin = 0;
         let cddIn = 0;
         let cddOut = 0;
         let stageFin = 0;
         let totalFin = 0;
         let totalEtp = 0;
+        let totalBulletins = 0;
+        let totalHComp = 0;
 
         for (const r of rows.slice(1)) {
-          const label = normUp(String(r[0] || ''));
+          const rawLabel = String(r[cContrat] || '').trim();
+          const label = normUp(rawLabel);
           if (!label) continue;
           if (label.startsWith('TOTAL')) {
-            totalFin = toNum(r[5]);
-            totalEtp = toNum(r[6]);
-          } else if (label.startsWith('01')) {
-            cdiM1 += toNum(r[1]);
-            cdiIn += toNum(r[2]);
-            cdiOut += toNum(r[3]);
-            cdiFin += toNum(r[5]);
-            cdiAge = toNum(r[9]);
-            cdiRem = toNum(r[12]);
+            totalFin = toNum(r[cFin]);
+            totalEtp = toNum(r[cEtp]);
+            totalBulletins = toNum(r[cBul]);
+            continue;
+          }
+
+          const rowObj: BdeseContractRow = {
+            year: effYear,
+            month,
+            monthLabel: `${moName} ${effYear}`,
+            contrat: rawLabel,
+            effM1: round2(toNum(r[cM1])),
+            entrees: round2(toNum(r[cEnt])),
+            sorties: round2(toNum(r[cSor])),
+            nbBulletins: round2(toNum(r[cBul])),
+            effFin: round2(toNum(r[cFin])),
+            etp: round2(toNum(r[cEtp])),
+            handicapes: round2(toNum(r[cHand])),
+            tauxMoyen: round2(toNum(r[cTaux])),
+            ageMoyen: round1(toNum(r[cAge])),
+            hSupp: round2(toNum(r[cHSupp])),
+            hComp: round2(toNum(r[cHComp])),
+            remMoy: round2(toNum(r[cRem])),
+          };
+          contracts.push(rowObj);
+          totalHComp += rowObj.hComp;
+
+          if (label.startsWith('01')) {
+            cdiM1 += rowObj.effM1;
+            cdiIn += rowObj.entrees;
+            cdiOut += rowObj.sorties;
+            cdiFin += rowObj.effFin;
+            cdiAge = rowObj.ageMoyen;
+            cdiRem = rowObj.remMoy;
+            cdiHand = rowObj.handicapes;
+            cdiTauxOeth = rowObj.tauxMoyen;
           } else if (label.startsWith('02')) {
-            cddIn += toNum(r[2]);
-            cddOut += toNum(r[3]);
-            cddFin += toNum(r[5]);
+            cddIn += rowObj.entrees;
+            cddOut += rowObj.sorties;
+            cddFin += rowObj.effFin;
+            if (label.includes('CDDR')) cddrFin += rowObj.effFin;
+            else if (label.includes('CDDS')) cddsFin += rowObj.effFin;
           } else if (label.includes('STAGE')) {
-            stageFin += toNum(r[5]);
+            stageFin += rowObj.effFin;
           }
         }
         if (!totalFin) totalFin = cdiFin + cddFin + stageFin;
+        if (!totalBulletins) {
+          totalBulletins = contracts
+            .filter((c) => c.month === month && c.year === effYear)
+            .reduce((s, c) => s + c.nbBulletins, 0);
+        }
         const avgCdi = (cdiM1 + cdiFin) / 2;
         const turnoverCdi = avgCdi > 0 ? round2((((cdiIn + cdiOut) / 2) / avgCdi) * 100) : 0;
 
@@ -293,6 +530,8 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
           effTotal: round2(totalFin),
           effCdi: round2(cdiFin),
           effCdd: round2(cddFin),
+          effCddr: round2(cddrFin),
+          effCdds: round2(cddsFin),
           effStage: round2(stageFin),
           etp: round2(totalEtp),
           inCdi: round2(cdiIn),
@@ -300,6 +539,10 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
           inCdd: round2(cddIn),
           outCdd: round2(cddOut),
           turnoverCdi,
+          nbBulletins: round2(totalBulletins),
+          heuresComp: round2(totalHComp),
+          handicapesCdi: round2(cdiHand),
+          tauxOeth: round2(cdiTauxOeth),
           ageCdi: round1(cdiAge),
           remCdi: round2(cdiRem),
         });
@@ -308,6 +551,17 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
           warnings.push(`Mois non reconnu dans le nom du fichier « ${item.fileName} ».`);
           continue;
         }
+        const moName = FRENCH_MONTHS[month - 1].name;
+        const cMotif = findCol(header, [(h) => h.includes('MOTIF')], 0);
+        const cSal = findCol(header, [(h) => h.includes('SALARIE')], 1);
+        const cNbAbs = findCol(header, [(h) => h.includes('NB ABS') || h.includes('NOMBRE')], 2);
+        const cLt7 = findCol(header, [(h) => h.includes('< 7') || h.includes('<7') || h.includes('7 J')], 3);
+        const cLt42 = findCol(header, [(h) => h.includes('< 42') || h.includes('<42') || h.includes('42')], 4);
+        const cGt42 = findCol(header, [(h) => h.includes('LONGUE') || h.includes('> 42') || h.includes('>42')], 5);
+        const cGt6m = findCol(header, [(h) => h.includes('6 MOIS') || h.includes('6M')], 6);
+        const cJours = findCol(header, [(h) => h.includes('JOUR') && !h.includes('7') && !h.includes('42')], 7);
+        const cHeures = findCol(header, [(h) => h.includes('HEURE')], 8);
+
         let totalAllH = 0;
         let cpH = 0;
         let modH = 0;
@@ -315,21 +569,64 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
         const breakdown: AbsenceMotifEntry[] = [];
 
         for (const r of rows.slice(1)) {
-          const motif = String(r[0] || '').trim();
+          const motif = String(r[cMotif] || '').trim();
           if (!motif) continue;
           const up = normUp(motif);
           if (up === 'SOMME' || up.startsWith('TOTAL')) continue;
-          const h = toNum(r[8]);
-          const j = toNum(r[7]);
-          const nbSal = toNum(r[1]);
+
+          const isExclu = up.includes('(CP)') || up.includes('(MOD)');
+          const isSubi = up.includes('(MAL)') || up.includes('(AT)') || up.includes('(INJ)') || up.includes('NON JUSTIFI');
+          const categorie = isExclu ? 'Exclu (CP/MOD)' : isSubi ? 'Subi (MAL/AT/INJ)' : 'Global (autres)';
+
+          const h = round2(toNum(r[cHeures]));
+          const j = round2(toNum(r[cJours]));
+          const nbSal = toNum(r[cSal]);
+          const nbAbsences = toNum(r[cNbAbs]);
+          const lt7 = toNum(r[cLt7]);
+          const lt42 = toNum(r[cLt42]);
+          const gt42 = toNum(r[cGt42]);
+          const gt6m = toNum(r[cGt6m]);
+
+          absences.push({
+            year: effYear,
+            month,
+            monthLabel: `${moName} ${effYear}`,
+            motif,
+            categorie,
+            salaries: nbSal,
+            nbAbsences,
+            lt7,
+            lt42,
+            gt42,
+            gt6m,
+            jours: j,
+            heures: h,
+          });
+
           totalAllH += h;
           if (up.includes('(CP)')) cpH += h;
           if (up.includes('(MOD)')) modH += h;
-          if (up.includes('(MAL)') || up.includes('(AT)') || up.includes('(INJ)') || up.includes('NON JUSTIFI')) {
-            subiH += h;
+          if (isSubi) subiH += h;
+          if (!isExclu) {
+            absTotals.totalAbsences += nbAbsences;
+            absTotals.lt7 += lt7;
+            absTotals.lt42 += lt42;
+            absTotals.gt42 += gt42;
+            absTotals.gt6m += gt6m;
           }
           if (h > 0) {
-            breakdown.push({ motif, heures: round2(h), jours: round2(j), salaries: nbSal });
+            breakdown.push({
+              motif,
+              heures: h,
+              jours: j,
+              salaries: nbSal,
+              nbAbsences,
+              lt7,
+              lt42,
+              gt42,
+              gt6m,
+              categorie,
+            });
           }
         }
 
@@ -350,11 +647,18 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
 
   const year = detectedYear || new Date().getFullYear();
 
+  // Normaliser l'année sur contracts / absences au cas où certains noms de fichiers n'avaient pas l'année
+  contracts.forEach((c) => {
+    c.year = year;
+    c.monthLabel = `${FRENCH_MONTHS[c.month - 1].name} ${year}`;
+  });
+  absences.forEach((a) => {
+    a.year = year;
+    a.monthLabel = `${FRENCH_MONTHS[a.month - 1].name} ${year}`;
+  });
+
   // Fusionner les mois détectés
-  const allMonths = new Set<number>([
-    ...Array.from(effByMonth.keys()),
-    ...Array.from(absByMonth.keys()),
-  ]);
+  const allMonths = new Set<number>([...Array.from(effByMonth.keys()), ...Array.from(absByMonth.keys())]);
   const monthly: BdeseMonthlyRecord[] = Array.from(allMonths)
     .sort((a, b) => a - b)
     .map((m) => {
@@ -378,48 +682,139 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
       };
     });
 
-  // Calcul synthèse annuelle si Tableau des salariés fourni
+  // Calcul synthèse annuelle + base salariés structurée si Tableau des salariés fourni
   let annual: BdeseAnnualRecord | undefined;
-  if (employeesRows && employeesRows.length > 0) {
-    const active = employeesRows.filter((r) => String(r[10] || '').trim() === '');
-    const exited = employeesRows.filter((r) => String(r[10] || '').trim() !== '');
-    const isCdi = (r: unknown[]) => normUp(String(r[12] || '')).startsWith('01');
-    const isCdd = (r: unknown[]) => normUp(String(r[12] || '')).startsWith('02');
-    const etpOf = (r: unknown[]) => Math.min(1, toNum(r[13]) / 151.67);
-    const empAvgYear = (r: unknown[]) => {
-      let cnt = 0;
-      for (let c = 20; c <= 31; c++) {
-        if (typeof r[c] === 'number' && !Number.isNaN(r[c]) && (r[c] as number) > 0) cnt++;
+  const employees: BdeseEmployeeRow[] = [];
+
+  if (employeesRawRows && employeesRawRows.length > 0) {
+    const h = salariesHeader;
+    const cCode = findCol(h, [(x) => x.includes('CODE') || x.includes('MATRICULE')], 0);
+    const cNom = findCol(h, [(x) => x.includes('NOM')], 1);
+    const cSexe = findCol(h, [(x) => x.includes('SEXE') || x.includes('GENRE')], 2);
+    const cDob = findCol(h, [(x) => x.includes('NAISSANCE')], 3);
+    const cQual = findCol(h, [(x) => x.includes('QUALIF')], 4);
+    const cStatut = findCol(h, [(x) => x.includes('STATUT')], 5);
+    const cProfil = findCol(h, [(x) => x.includes('PROFIL')], 6);
+    const cAnc = findCol(h, [(x) => x.includes('ANCIENNETE')], 7);
+    const cNat = findCol(h, [(x) => x.includes('NATIONALIT')], 8);
+    const cEnt = findCol(h, [(x) => x.includes('ENTREE')], 9);
+    const cSor = findCol(h, [(x) => x.includes('SORTIE') && !x.includes('MOTIF')], 10);
+    const cMotif = findCol(h, [(x) => x.includes('MOTIF') && x.includes('SORTIE')], 11);
+    const cContrat = findCol(h, [(x) => x.includes('CONTRAT') && !x.includes('BASE')], 12);
+    const cDuree = findCol(h, [(x) => x.includes('DUREE')], 13);
+    const cEmb = findCol(h, [(x) => x.includes('EMBAUCHE')], 14);
+    const cStc = findCol(h, [(x) => x.includes('STC')], 15);
+    const cRqth = findCol(h, [(x) => x.includes('RQTH') || x.includes('RECONNAIS')], 16);
+    const cDoeth = findCol(h, [(x) => x.includes('DOETH') && !x.includes('TOTAL')], 17);
+    const cMaj50 = findCol(h, [(x) => x.includes('MAJ') || x.includes('50')], 18);
+    const cTotDoeth = findCol(h, [(x) => x.includes('TOTAL') && x.includes('DOETH')], 19);
+    const cMoy = findCol(h, [(x) => x.includes('MOYENNE') || x.includes('ETP')], 32);
+    const cBrut = findCol(h, [(x) => x.includes('BRUT')], 33);
+    const cBaseCdd = findCol(h, [(x) => x.includes('BASE') && x.includes('CDD')], 34);
+
+    const monthColIdxs: number[] = [];
+    for (let m = 1; m <= 12; m++) {
+      const mo = FRENCH_MONTHS[m - 1];
+      monthColIdxs.push(
+        findCol(
+          h,
+          [
+            (x) =>
+              mo.keys.some((k) => new RegExp(`(^|[^A-Z])${k}([^A-Z]|$)`).test(x)) &&
+              !x.includes('ENTREE') &&
+              !x.includes('SORTIE'),
+          ],
+          19 + m
+        )
+      );
+    }
+
+    const refDate = new Date(`${year}-12-31T00:00:00Z`).getTime();
+
+    for (const r of employeesRawRows) {
+      const dob = excelDateToIso(r[cDob]);
+      const entree = excelDateToIso(r[cEnt]);
+      const sortie = excelDateToIso(r[cSor]);
+      const rqthDate = excelDateToIso(r[cRqth]);
+      const age = dob ? Math.max(0, round1((refDate - new Date(`${dob}T00:00:00Z`).getTime()) / (365.25 * 86400000))) : 0;
+      const endForAnc = sortie ? new Date(`${sortie}T00:00:00Z`).getTime() : refDate;
+      const ancYears = entree
+        ? Math.max(0, round1((endForAnc - new Date(`${entree}T00:00:00Z`).getTime()) / (365.25 * 86400000)))
+        : parseInt(String(r[cAnc] || '0'), 10) || 0;
+      let moisPres = 0;
+      for (const mc of monthColIdxs) {
+        const val = r[mc];
+        if (typeof val === 'number' && !Number.isNaN(val) && val > 0) moisPres++;
       }
-      return cnt / 12;
-    };
+      employees.push({
+        year,
+        code: String(r[cCode] || '').trim(),
+        nom: String(r[cNom] || '').trim(),
+        sexe: normUp(String(r[cSexe] || '')),
+        dob,
+        age,
+        qualification: String(r[cQual] || '').trim(),
+        statutConv: String(r[cStatut] || '').trim(),
+        profil: String(r[cProfil] || '').trim(),
+        anciennete: ancYears,
+        nationalite: String(r[cNat] || '').trim(),
+        entree,
+        sortie,
+        isActive: !sortie,
+        motifSortie: String(r[cMotif] || '').trim(),
+        contrat: String(r[cContrat] || '').trim(),
+        duree: round2(toNum(r[cDuree])),
+        embauches: toNum(r[cEmb]),
+        stc: toNum(r[cStc]),
+        rqth: rqthDate ? `Oui (${rqthDate})` : '',
+        hasRqth: Boolean(rqthDate),
+        doeth: round2(toNum(r[cDoeth])),
+        maj50: round2(toNum(r[cMaj50])),
+        totalDoeth: round2(toNum(r[cTotDoeth])),
+        moisPres,
+        moyenne: round2(toNum(r[cMoy])),
+        brutAbattu: round2(toNum(r[cBrut])),
+        baseCdd: round2(toNum(r[cBaseCdd])),
+      });
+    }
+
+    const active = employees.filter((e) => e.isActive);
+    const exited = employees.filter((e) => !e.isActive);
+    const isCdi = (e: BdeseEmployeeRow) => normUp(e.contrat).startsWith('01');
+    const isCdd = (e: BdeseEmployeeRow) => normUp(e.contrat).startsWith('02');
+    const isTp = (e: BdeseEmployeeRow) => e.duree >= 151.6;
+    const isOuv = (e: BdeseEmployeeRow) => e.statutConv.startsWith('07');
+    const isEmp = (e: BdeseEmployeeRow) => e.statutConv.startsWith('06');
+    const isMait = (e: BdeseEmployeeRow) => e.statutConv.startsWith('05');
+    const etpOf = (e: BdeseEmployeeRow) => Math.min(1, e.duree / 151.67);
+    const pct = (n: number, denom: number) => (denom > 0 ? round1((n / denom) * 100) : 0);
 
     const eff3112Total = active.length;
     const eff3112Cdi = active.filter(isCdi).length;
     const eff3112Cdd = active.filter(isCdd).length;
-    const etp3112Total = round2(active.reduce((s, r) => s + etpOf(r), 0));
-    const etp3112Cdi = round2(active.filter(isCdi).reduce((s, r) => s + etpOf(r), 0));
-    const etp3112Cdd = round2(active.filter(isCdd).reduce((s, r) => s + etpOf(r), 0));
+    const etp3112Total = round2(active.reduce((s, e) => s + etpOf(e), 0));
+    const etp3112Cdi = round2(active.filter(isCdi).reduce((s, e) => s + etpOf(e), 0));
+    const etp3112Cdd = round2(active.filter(isCdd).reduce((s, e) => s + etpOf(e), 0));
 
-    const effMoyTotal = round2(employeesRows.reduce((s, r) => s + empAvgYear(r), 0));
-    const effMoyCdi = round2(employeesRows.filter(isCdi).reduce((s, r) => s + toNum(r[32]), 0));
-    const effMoyCdd = round2(employeesRows.filter(isCdd).reduce((s, r) => s + toNum(r[32]), 0));
-    const effMoyTp = round2(employeesRows.filter((r) => toNum(r[13]) >= 151.6).reduce((s, r) => s + toNum(r[32]), 0));
-    const effMoyPartiel = round2(employeesRows.filter((r) => toNum(r[13]) < 151.6).reduce((s, r) => s + toNum(r[32]), 0));
+    const effMoyTotal = round2(employees.reduce((s, e) => s + e.moisPres / 12, 0));
+    const effMoyCdi = round2(employees.filter(isCdi).reduce((s, e) => s + e.moyenne, 0));
+    const effMoyCdd = round2(employees.filter(isCdd).reduce((s, e) => s + e.moyenne, 0));
+    const effMoyTp = round2(employees.filter(isTp).reduce((s, e) => s + e.moyenne, 0));
+    const effMoyPartiel = round2(employees.filter((e) => !isTp(e)).reduce((s, e) => s + e.moyenne, 0));
 
-    const ouvriers = active.filter((r) => String(r[5] || '').trim().startsWith('07')).length;
-    const employes = active.filter((r) => String(r[5] || '').trim().startsWith('06')).length;
-    const agentsMaitrise = active.filter((r) => String(r[5] || '').trim().startsWith('05')).length;
+    const ouvriers = active.filter(isOuv).length;
+    const employes = active.filter(isEmp).length;
+    const agentsMaitrise = active.filter(isMait).length;
 
-    const activeTp = active.filter((r) => toNum(r[13]) >= 151.6);
-    const activePartiel = active.filter((r) => toNum(r[13]) < 151.6);
+    const activeTp = active.filter(isTp);
+    const activePartiel = active.filter((e) => !isTp(e));
     const partTempsPartiel = eff3112Total > 0 ? round2((activePartiel.length / eff3112Total) * 100) : 0;
     const dureeMoyPartiel =
       activePartiel.length > 0
-        ? round1((activePartiel.reduce((s, r) => s + toNum(r[13]), 0) / activePartiel.length) * (12 / 52))
+        ? round1((activePartiel.reduce((s, e) => s + e.duree, 0) / activePartiel.length) * (12 / 52))
         : 0;
-    const partielH = activePartiel.filter((r) => normUp(String(r[2] || '')) === 'H').length;
-    const partielF = activePartiel.filter((r) => normUp(String(r[2] || '')) === 'F').length;
+    const partielH = activePartiel.filter((e) => e.sexe === 'H').length;
+    const partielF = activePartiel.filter((e) => e.sexe === 'F').length;
 
     const monthsWithTurnover = monthly.filter((m) => m.turnoverCdi !== undefined);
     const turnoverAnnuel =
@@ -430,26 +825,65 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
     const inCddYear = monthly.reduce((s, x) => s + (x.inCdd || 0), 0);
     const outCdiYear = monthly.reduce((s, x) => s + (x.outCdi || 0), 0);
     const outCddYear = monthly.reduce((s, x) => s + (x.outCdd || 0), 0);
-    const doeth = round2(employeesRows.reduce((s, r) => s + toNum(r[19]), 0));
-    const seniors50 = active.filter((r) => toNum(r[18]) === 1.5).length;
+    const doeth = round2(employees.reduce((s, e) => s + e.totalDoeth, 0));
+    const seniors50 = active.filter((e) => e.maj50 === 1.5 || e.age >= 50).length;
 
     const motifMap: Record<string, number> = {};
-    for (const r of exited) {
-      const m = String(r[11] || '').trim() || 'Non renseigné';
+    for (const e of exited) {
+      const m = e.motifSortie || 'Non renseigné';
       motifMap[m] = (motifMap[m] || 0) + 1;
     }
     const motifsSortie = Object.entries(motifMap)
       .map(([motif, count]) => ({ motif, count }))
       .sort((a, b) => b.count - a.count);
 
-    const activeH = active.filter((r) => normUp(String(r[2] || '')) === 'H');
-    const activeF = active.filter((r) => normUp(String(r[2] || '')) === 'F');
-    const avgPay = (arr: unknown[][]) => {
-      const valid = arr.filter((r) => toNum(r[33]) > 0 && toNum(r[32]) > 0);
+    // Pyramide des âges, ancienneté, qualifications
+    const ageBins = [
+      { label: 'Moins de 25 ans', test: (a: number) => a > 0 && a < 25 },
+      { label: '25 – 34 ans', test: (a: number) => a >= 25 && a < 35 },
+      { label: '35 – 44 ans', test: (a: number) => a >= 35 && a < 45 },
+      { label: '45 – 54 ans', test: (a: number) => a >= 45 && a < 55 },
+      { label: '55 ans et plus', test: (a: number) => a >= 55 },
+    ];
+    const agePyramid: DemographicBucket[] = ageBins.map((b) => {
+      const sub = active.filter((e) => b.test(e.age));
+      const hCount = sub.filter((e) => e.sexe === 'H').length;
+      const fCount = sub.filter((e) => e.sexe === 'F').length;
+      return { tranche: b.label, total: sub.length, h: hCount, f: fCount, pct: pct(sub.length, active.length) };
+    });
+
+    const ancBins = [
+      { label: 'Moins d’1 an', test: (a: number) => a < 1 },
+      { label: '1 – 3 ans', test: (a: number) => a >= 1 && a < 3 },
+      { label: '3 – 5 ans', test: (a: number) => a >= 3 && a < 5 },
+      { label: '5 – 10 ans', test: (a: number) => a >= 5 && a < 10 },
+      { label: '10 ans et plus', test: (a: number) => a >= 10 },
+    ];
+    const seniorityBuckets: DemographicBucket[] = ancBins.map((b) => {
+      const sub = active.filter((e) => b.test(e.anciennete));
+      const hCount = sub.filter((e) => e.sexe === 'H').length;
+      const fCount = sub.filter((e) => e.sexe === 'F').length;
+      return { tranche: b.label, total: sub.length, h: hCount, f: fCount, pct: pct(sub.length, active.length) };
+    });
+
+    const qualAcc: Record<string, { label: string; total: number; h: number; f: number }> = {};
+    for (const e of active) {
+      const k = e.qualification || 'Non renseignée';
+      if (!qualAcc[k]) qualAcc[k] = { label: k, total: 0, h: 0, f: 0 };
+      qualAcc[k].total++;
+      if (e.sexe === 'H') qualAcc[k].h++;
+      else if (e.sexe === 'F') qualAcc[k].f++;
+    }
+    const qualifications: QualificationEntry[] = Object.values(qualAcc)
+      .map((q) => ({ ...q, pct: pct(q.total, active.length) }))
+      .sort((a, b) => b.total - a.total);
+
+    const activeH = active.filter((e) => e.sexe === 'H');
+    const activeF = active.filter((e) => e.sexe === 'F');
+    const avgPay = (arr: BdeseEmployeeRow[]) => {
+      const valid = arr.filter((e) => e.brutAbattu > 0 && e.moyenne > 0);
       if (!valid.length) return 0;
-      return round2(
-        valid.reduce((s, r) => s + toNum(r[33]) / Math.max(1, toNum(r[32]) * 12), 0) / valid.length
-      );
+      return round2(valid.reduce((s, e) => s + e.brutAbattu / Math.max(1, e.moyenne * 12), 0) / valid.length);
     };
 
     const egalitePro: EgaliteProDetail = {
@@ -459,19 +893,39 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
       cdiF: activeF.filter(isCdi).length,
       cddH: activeH.filter(isCdd).length,
       cddF: activeF.filter(isCdd).length,
-      tempsPleinH: activeH.filter((r) => toNum(r[13]) >= 151.6).length,
-      tempsPleinF: activeF.filter((r) => toNum(r[13]) >= 151.6).length,
+      tempsPleinH: activeH.filter(isTp).length,
+      tempsPleinF: activeF.filter(isTp).length,
       tempsPartielH: partielH,
       tempsPartielF: partielF,
-      ouvriersH: activeH.filter((r) => String(r[5] || '').startsWith('07')).length,
-      ouvriersF: activeF.filter((r) => String(r[5] || '').startsWith('07')).length,
-      employesH: activeH.filter((r) => String(r[5] || '').startsWith('06')).length,
-      employesF: activeF.filter((r) => String(r[5] || '').startsWith('06')).length,
-      maitriseH: activeH.filter((r) => String(r[5] || '').startsWith('05')).length,
-      maitriseF: activeF.filter((r) => String(r[5] || '').startsWith('05')).length,
+      ouvriersH: activeH.filter(isOuv).length,
+      ouvriersF: activeF.filter(isOuv).length,
+      employesH: activeH.filter(isEmp).length,
+      employesF: activeF.filter(isEmp).length,
+      maitriseH: activeH.filter(isMait).length,
+      maitriseF: activeF.filter(isMait).length,
       remMensuelleEstH: avgPay(activeH),
       remMensuelleEstF: avgPay(activeF),
+      remTpH: avgPay(activeH.filter(isTp)),
+      remTpF: avgPay(activeF.filter(isTp)),
+      remPartielH: avgPay(activeH.filter((e) => !isTp(e))),
+      remPartielF: avgPay(activeF.filter((e) => !isTp(e))),
+      remOuvriersH: avgPay(activeH.filter(isOuv)),
+      remOuvriersF: avgPay(activeF.filter(isOuv)),
+      remEmployesH: avgPay(activeH.filter(isEmp)),
+      remEmployesF: avgPay(activeF.filter(isEmp)),
     };
+
+    const activeWithAge = active.filter((e) => e.age > 0);
+    const ageMoyenActifs = activeWithAge.length
+      ? round1(activeWithAge.reduce((s, e) => s + e.age, 0) / activeWithAge.length)
+      : 0;
+    const ancienneteMoyenne = active.length
+      ? round1(active.reduce((s, e) => s + e.anciennete, 0) / active.length)
+      : 0;
+    const masseSalarialeBrute = round2(employees.reduce((s, e) => s + e.brutAbattu, 0));
+    const nbRqth = employees.filter((e) => e.hasRqth).length;
+    const nbEmbauchesContrats = employees.reduce((s, e) => s + e.embauches, 0);
+    const nbStc = employees.reduce((s, e) => s + e.stc, 0);
 
     annual = {
       year,
@@ -503,9 +957,19 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
       outCddYear,
       doeth,
       seniors50,
+      ageMoyenActifs,
+      ancienneteMoyenne,
+      masseSalarialeBrute,
+      nbRqth,
+      nbEmbauchesContrats,
+      nbStc,
       detail: {
         motifsSortie,
         egalitePro,
+        agePyramid,
+        seniorityBuckets,
+        qualifications,
+        ...(absTotals.totalAbsences > 0 ? { absTotals } : {}),
         monthsImported: monthly.length,
         sourceYear: year,
         updatedAt: new Date().toISOString(),
@@ -518,6 +982,9 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
     detectedFiles,
     monthly,
     annual,
+    contracts,
+    absences,
+    employees,
     warnings,
   };
 }
