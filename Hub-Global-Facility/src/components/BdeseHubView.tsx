@@ -68,7 +68,7 @@ interface DetailModalData {
   footerNote?: string;
 }
 
-const CACHE_KEY = 'facility_bdese_hub_v2';
+const CACHE_KEY = 'facility_bdese_hub_v3';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 const fmtNum = (n?: number, digits = 0) => {

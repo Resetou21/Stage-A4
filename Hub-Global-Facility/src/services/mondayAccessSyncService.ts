@@ -120,6 +120,10 @@ export const HUB_MONDAY_RESOURCES: Record<
     boards: [
       { id: '5109854819', name: '📊 BDESE — Suivi Mensuel', isClosedOrPrivate: true },
       { id: '5109854823', name: '📅 BDESE — Synthèse Annuelle', isClosedOrPrivate: true },
+      { id: '5109931138', name: '📈 BDESE — Effectifs & Paie par Contrat', isClosedOrPrivate: true },
+      { id: '5109931143', name: '🏥 BDESE — Absentéisme (Motifs & Durées)', isClosedOrPrivate: true },
+      { id: '5109931146', name: '👥 BDESE — Démographie, Qualifications & Sorties', isClosedOrPrivate: true },
+      { id: '5109931148', name: '🔒 BDESE — Base Salariés (Source RH)', isClosedOrPrivate: true },
     ],
   },
 };

@@ -264,6 +264,16 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
         }
       }
     }
+    demoBoard: boards(ids: [${BDESE_DEMO_BOARD_ID}]) {
+      items_page(limit: 250) {
+        items {
+          id
+          name
+          group { id title }
+          column_values { id text }
+        }
+      }
+    }
   }`;
 
   const res: any = await monday.api(query);
@@ -273,6 +283,58 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
 
   const mBoard = res?.data?.monthlyBoard?.[0];
   const aBoard = res?.data?.annualBoard?.[0];
+  const dBoard = res?.data?.demoBoard?.[0];
+
+  // Indexer les lignes du tableau Démographie, Qualifications & Sorties (5109931146) par année
+  // Évite toute troncature liée à la limite de 2 000 caractères des colonnes long_text Monday !
+  const demoByYear = new Map<
+    number,
+    {
+      agePyramid: NonNullable<BdeseAnnualDetail['agePyramid']>;
+      seniorityBuckets: NonNullable<BdeseAnnualDetail['seniorityBuckets']>;
+      qualifications: NonNullable<BdeseAnnualDetail['qualifications']>;
+      motifsSortie: BdeseAnnualDetail['motifsSortie'];
+      egaliteRows: Map<string, { h: number; f: number; remH: number; remF: number }>;
+    }
+  >();
+
+  for (const it of dBoard?.items_page?.items || []) {
+    const map = new Map<string, any>();
+    (it.column_values || []).forEach((c: any) => map.set(c.id, c));
+    const yr = parseNum(map.get(BDESE_DEMO_COLS.year));
+    if (yr <= 2000) continue;
+    if (!demoByYear.has(yr)) {
+      demoByYear.set(yr, {
+        agePyramid: [],
+        seniorityBuckets: [],
+        qualifications: [],
+        motifsSortie: [],
+        egaliteRows: new Map(),
+      });
+    }
+    const bucket = demoByYear.get(yr)!;
+    const dim = String(map.get(BDESE_DEMO_COLS.dimension)?.text || '').trim().toLowerCase();
+    const grpId = String(it.group?.id || '');
+    const name = String(it.name || '').trim();
+    const total = parseNum(map.get(BDESE_DEMO_COLS.total));
+    const h = parseNum(map.get(BDESE_DEMO_COLS.h));
+    const f = parseNum(map.get(BDESE_DEMO_COLS.f));
+    const pct = parseNum(map.get(BDESE_DEMO_COLS.pct));
+    const remH = parseNum(map.get(BDESE_DEMO_COLS.remH));
+    const remF = parseNum(map.get(BDESE_DEMO_COLS.remF));
+
+    if (dim.includes('pyramide') || dim.includes('âge') || dim.includes('age') || grpId === BDESE_DEMO_GROUPS.age) {
+      bucket.agePyramid.push({ tranche: name, total, h, f, pct });
+    } else if (dim.includes('anciennet') || grpId === BDESE_DEMO_GROUPS.seniority) {
+      bucket.seniorityBuckets.push({ tranche: name, total, h, f, pct });
+    } else if (dim.includes('qualif') || grpId === BDESE_DEMO_GROUPS.qualification) {
+      bucket.qualifications.push({ label: name, total, h, f, pct });
+    } else if (dim.includes('sortie') || grpId === BDESE_DEMO_GROUPS.sortie) {
+      bucket.motifsSortie.push({ motif: name, count: total });
+    } else if (dim.includes('galit') || grpId === BDESE_DEMO_GROUPS.egalite) {
+      bucket.egaliteRows.set(name.toLowerCase(), { h, f, remH, remF });
+    }
+  }
 
   const monthlyGroupsByYear: Record<number, string> = {};
   for (const g of mBoard?.groups || []) {
@@ -352,10 +414,49 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
           }
         } catch {}
       }
+      const yr = parseNum(map.get(BDESE_ANNUAL_COLS.year));
+      const demo = demoByYear.get(yr);
+      if (demo) {
+        if (demo.agePyramid.length > 0) detail.agePyramid = demo.agePyramid;
+        if (demo.seniorityBuckets.length > 0) detail.seniorityBuckets = demo.seniorityBuckets;
+        if (demo.qualifications.length > 0) {
+          detail.qualifications = [...demo.qualifications].sort((a, b) => b.total - a.total);
+        }
+        if (demo.motifsSortie.length > 0 && detail.motifsSortie.length === 0) {
+          detail.motifsSortie = [...demo.motifsSortie].sort((a, b) => b.count - a.count);
+        }
+        if (demo.egaliteRows.size > 0) {
+          const findEq = (needle: string) => {
+            for (const [k, v] of demo.egaliteRows.entries()) {
+              if (k.includes(needle)) return v;
+            }
+            return undefined;
+          };
+          const totR = findEq('effectif total');
+          const cdiR = findEq('contrats cdi');
+          const cddR = findEq('contrats cdd');
+          const tpR = findEq('temps plein');
+          const partR = findEq('temps partiel');
+          const ouvR = findEq('ouvriers');
+          const empR = findEq('employ');
+          const maitR = findEq('maîtrise') || findEq('maitrise');
+          detail.egalitePro = {
+            ...detail.egalitePro,
+            ...(totR ? { totalH: totR.h, totalF: totR.f, remMensuelleEstH: totR.remH || detail.egalitePro.remMensuelleEstH, remMensuelleEstF: totR.remF || detail.egalitePro.remMensuelleEstF } : {}),
+            ...(cdiR ? { cdiH: cdiR.h, cdiF: cdiR.f } : {}),
+            ...(cddR ? { cddH: cddR.h, cddF: cddR.f } : {}),
+            ...(tpR ? { tempsPleinH: tpR.h, tempsPleinF: tpR.f, remTpH: tpR.remH || detail.egalitePro.remTpH, remTpF: tpR.remF || detail.egalitePro.remTpF } : {}),
+            ...(partR ? { tempsPartielH: partR.h, tempsPartielF: partR.f, remPartielH: partR.remH || detail.egalitePro.remPartielH, remPartielF: partR.remF || detail.egalitePro.remPartielF } : {}),
+            ...(ouvR ? { ouvriersH: ouvR.h, ouvriersF: ouvR.f, remOuvriersH: ouvR.remH || detail.egalitePro.remOuvriersH, remOuvriersF: ouvR.remF || detail.egalitePro.remOuvriersF } : {}),
+            ...(empR ? { employesH: empR.h, employesF: empR.f, remEmployesH: empR.remH || detail.egalitePro.remEmployesH, remEmployesF: empR.remF || detail.egalitePro.remEmployesF } : {}),
+            ...(maitR ? { maitriseH: maitR.h, maitriseF: maitR.f } : {}),
+          };
+        }
+      }
       return {
         itemId: String(it.id),
         name: String(it.name || ''),
-        year: parseNum(map.get(BDESE_ANNUAL_COLS.year)),
+        year: yr,
         eff3112Total: parseNum(map.get(BDESE_ANNUAL_COLS.eff3112Total)),
         eff3112Cdi: parseNum(map.get(BDESE_ANNUAL_COLS.eff3112Cdi)),
         eff3112Cdd: parseNum(map.get(BDESE_ANNUAL_COLS.eff3112Cdd)),
@@ -549,7 +650,36 @@ export async function upsertBdeseImport(
       putNum(BDESE_MONTHLY_COLS.handicapesCdi, merged.handicapesCdi);
       putNum(BDESE_MONTHLY_COLS.tauxOeth, merged.tauxOeth);
       if (merged.breakdown && merged.breakdown.length > 0) {
-        colVals[BDESE_MONTHLY_COLS.detailJson] = { text: JSON.stringify(merged.breakdown) };
+        // Compacter le JSON mensuel (omettre les champs nuls/vides) pour rester largement sous la limite Monday de 2 000 car.
+        const compactBreakdown = merged.breakdown.map((b) => {
+          const obj: Record<string, any> = {
+            motif: b.motif,
+            heures: b.heures,
+            jours: b.jours,
+            salaries: b.salaries,
+          };
+          if (b.nbAbsences) obj.nbAbsences = b.nbAbsences;
+          if (b.lt7) obj.lt7 = b.lt7;
+          if (b.lt42) obj.lt42 = b.lt42;
+          if (b.gt42) obj.gt42 = b.gt42;
+          if (b.gt6m) obj.gt6m = b.gt6m;
+          return obj;
+        });
+        let raw = JSON.stringify(compactBreakdown);
+        if (raw.length > 1950) {
+          raw = JSON.stringify(
+            compactBreakdown.map(({ motif, heures, jours, salaries, nbAbsences, lt7, gt42 }) => ({
+              motif,
+              heures,
+              jours,
+              salaries,
+              ...(nbAbsences ? { nbAbsences } : {}),
+              ...(lt7 ? { lt7 } : {}),
+              ...(gt42 ? { gt42 } : {}),
+            }))
+          );
+        }
+        colVals[BDESE_MONTHLY_COLS.detailJson] = { text: raw.slice(0, 1990) };
       }
 
       if (prev?.itemId) {
@@ -658,7 +788,18 @@ export async function upsertBdeseImport(
       [BDESE_ANNUAL_COLS.outCddYear]: String(finalAnnual.outCddYear),
       [BDESE_ANNUAL_COLS.doeth]: String(finalAnnual.doeth),
       [BDESE_ANNUAL_COLS.seniors50]: String(finalAnnual.seniors50),
-      [BDESE_ANNUAL_COLS.detailJson]: { text: JSON.stringify(finalAnnual.detail) },
+      // Conserver detailJson compact (< 1 200 car., limite Monday long_text = 2 000 car.)
+      // Pyramide des âges, ancienneté et qualifications sont lus directement depuis le tableau dédié 5109931146.
+      [BDESE_ANNUAL_COLS.detailJson]: {
+        text: JSON.stringify({
+          motifsSortie: finalAnnual.detail.motifsSortie,
+          egalitePro: finalAnnual.detail.egalitePro,
+          ...(finalAnnual.detail.absTotals ? { absTotals: finalAnnual.detail.absTotals } : {}),
+          monthsImported: finalAnnual.detail.monthsImported,
+          sourceYear: finalAnnual.detail.sourceYear,
+          updatedAt: finalAnnual.detail.updatedAt,
+        }),
+      },
     };
     if (finalAnnual.ageMoyenActifs !== undefined) colVals[BDESE_ANNUAL_COLS.ageMoyenActifs] = String(finalAnnual.ageMoyenActifs);
     if (finalAnnual.ancienneteMoyenne !== undefined) colVals[BDESE_ANNUAL_COLS.ancienneteMoyenne] = String(finalAnnual.ancienneteMoyenne);
