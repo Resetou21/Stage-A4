@@ -111,7 +111,6 @@ const PEOPLE_COL_ID = 'multiple_person_mm9njpgb';
 const GROUP_TODO_ID = 'group_mm7y5mjp'; // Tache à faire
 const GROUP_DONE_ID = 'group_mm7y1vv8'; // Tâches effectuées
 const ROADMAP_WORKFORM_EMBED_BASE = 'https://forms.monday.com/forms/embed/d7bf2544dbc4eed8edcdfeed4954216c?r=euc1';
-const ROADMAP_WORKFORM_DIRECT_URL = 'https://forms.monday.com/forms/d7bf2544dbc4eed8edcdfeed4954216c?r=euc1';
 
 const ROADMAP_ICON_MAP: Record<string, any> = {
   globe: Globe,
@@ -171,7 +170,12 @@ export default function RoadmapModal({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
-  const [useWorkFormFallback, setUseWorkFormFallback] = useState(false);
+  const [workFormStep, setWorkFormStep] = useState<{
+    titre: string;
+    desc: string;
+    pole: string;
+    prio: string;
+  } | null>(null);
   const [successSent, setSuccessSent] = useState(false);
   const [successMode, setSuccessMode] = useState<'create' | 'edit'>('create');
   const [editingItem, setEditingItem] = useState<RoadmapItem | null>(null);
@@ -980,12 +984,28 @@ export default function RoadmapModal({
     e.preventDefault();
     if (!titre.trim()) return;
 
+    const typeObj = TYPE_OPTIONS.find((t) => t.id === typeDemande);
+    const formattedTitle = `[${typeObj?.label.split('/')[0].trim() || 'Demande'}] ${titre.trim()}`;
+    const cleanDesc = description.trim();
+    const senderName = currentUserName && currentUserName !== 'Utilisateur' ? currentUserName.trim() : '';
+
+    // Compte Observateur : même formulaire Boîte à Idées, puis validation 1 clic dans le WorkForm officiel prérempli (reste 100 % dans le Hub)
+    if (isViewerAccount && !editingItem) {
+      setSubmitError(null);
+      setWorkFormStep({
+        titre: formattedTitle,
+        desc: senderName
+          ? `Proposé par ${senderName}${cleanDesc ? ` : ${cleanDesc}` : ''}`
+          : cleanDesc,
+        pole: poleConcerne,
+        prio: priorite,
+      });
+      return;
+    }
+
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const typeObj = TYPE_OPTIONS.find((t) => t.id === typeDemande);
-      const formattedTitle = `[${typeObj?.label.split('/')[0].trim() || 'Demande'}] ${titre.trim()}`;
-      const cleanDesc = description.trim();
 
       // Fusion des personnes sélectionnées + des @Mentions dans le titre / description
       const { mentioned: inlineMentioned } = buildMentionHtmlBody(`${formattedTitle} ${cleanDesc}`, directoryUsers);
@@ -1099,12 +1119,12 @@ export default function RoadmapModal({
       }
 
       // MODE CRÉATION : auteur automatiquement injecté via la colonne dédiée "Personne concerné"
-      const senderName = currentUserName && currentUserName !== 'Utilisateur' ? currentUserName.trim() : 'Collaborateur';
+      const authorForCol = senderName || 'Collaborateur';
       const nowIso = new Date().toISOString().slice(0, 10);
 
       const colValsObj: any = {
         short_text2v8w5gvp: cleanDesc,
-        dropdown_mm978xpa: { labels: [senderName] },
+        dropdown_mm978xpa: { labels: [authorForCol] },
         color_mm7yntfh: { label: priorite },
         status: { label: 'En cours' },
         date_mm7yphvc: { date: nowIso },
@@ -1188,7 +1208,7 @@ export default function RoadmapModal({
           monday,
           finalAssigneeUsers,
           newItemId,
-          `${senderName} vous a identifié sur une nouvelle demande « ${formattedTitle} »`
+          `${authorForCol} vous a identifié sur une nouvelle demande « ${formattedTitle} »`
         );
       }
 
@@ -1217,7 +1237,14 @@ export default function RoadmapModal({
           : msg || 'Impossible d’enregistrer la demande sur Monday. Réessayez ou utilisez le formulaire officiel.'
       );
       if (isPermErr && !editingItem) {
-        setUseWorkFormFallback(true);
+        setWorkFormStep({
+          titre: formattedTitle,
+          desc: senderName
+            ? `Proposé par ${senderName}${cleanDesc ? ` : ${cleanDesc}` : ''}`
+            : cleanDesc,
+          pole: poleConcerne,
+          prio: priorite,
+        });
       }
     } finally {
       setSubmitting(false);
@@ -1695,18 +1722,19 @@ export default function RoadmapModal({
         {/* ============================================================== */}
         <div className="roadmap-body-scroll" style={{ flex: 1, overflowY: 'auto', padding: '20px 24px', backgroundColor: '#FFFFFF' }}>
           {/* ------------------------------------------------------------ */}
-          {/* ONGLET 1 : FORMULAIRE DE DEMANDE (API MEMBRES / WORKFORM OBSERVATEURS) */}
+          {/* ONGLET 1 : MÊME FORMULAIRE POUR TOUS (+ VALIDATION WORKFORM PRÉREMPLI POUR OBSERVATEURS) */}
           {/* ------------------------------------------------------------ */}
           {activeTab === 'form' && (
-            <div style={{ maxWidth: (isViewerAccount || useWorkFormFallback) && !editingItem ? '740px' : '680px', margin: '0 auto' }}>
-              {(isViewerAccount || useWorkFormFallback) && !editingItem ? (
+            <div style={{ maxWidth: workFormStep && !editingItem ? '740px' : '680px', margin: '0 auto' }}>
+              {workFormStep && !editingItem ? (
                 (() => {
-                  const sender = currentUserName && currentUserName !== 'Utilisateur' ? currentUserName.trim() : '';
                   const prefillParams = new URLSearchParams();
-                  if (sender) prefillParams.set('desc', `Proposé par ${sender} : `);
+                  if (workFormStep.titre) prefillParams.set('titre', workFormStep.titre);
+                  if (workFormStep.desc) prefillParams.set('desc', workFormStep.desc);
+                  if (workFormStep.pole) prefillParams.set('pole', workFormStep.pole);
+                  if (workFormStep.prio) prefillParams.set('prio', workFormStep.prio);
                   const qs = prefillParams.toString();
                   const embedUrl = qs ? `${ROADMAP_WORKFORM_EMBED_BASE}&${qs}` : ROADMAP_WORKFORM_EMBED_BASE;
-                  const directUrl = qs ? `${ROADMAP_WORKFORM_DIRECT_URL}&${qs}` : ROADMAP_WORKFORM_DIRECT_URL;
                   return (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                       <div
@@ -1716,7 +1744,7 @@ export default function RoadmapModal({
                           justifyContent: 'space-between',
                           flexWrap: 'wrap',
                           gap: '10px',
-                          padding: '11px 14px',
+                          padding: '12px 14px',
                           borderRadius: '12px',
                           backgroundColor: '#F0F9FF',
                           border: '1px solid #BAE6FD',
@@ -1724,55 +1752,56 @@ export default function RoadmapModal({
                           color: '#0C4A6E',
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                          <Lightbulb size={16} color="#0284C7" style={{ flexShrink: 0 }} />
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: '1 1 260px' }}>
+                          <CheckCircle2 size={16} color="#0284C7" style={{ flexShrink: 0 }} />
                           <span>
-                            <strong>Formulaire Boîte à Idées :</strong> complétez ci-dessous puis cliquez sur <em>Envoyer ma demande</em> — votre idée arrive directement dans la Roadmap.
+                            <strong>Dernière étape (1 clic) :</strong> vos infos sont déjà préremplies ci-dessous — cliquez sur <em>Envoyer ma demande</em> pour enregistrer dans la Roadmap.
                           </span>
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
                           <button
                             type="button"
-                            onClick={() => {
-                              roadmapCache = null;
-                              void loadRoadmap(true);
-                              setActiveTab('company_ideas');
-                            }}
+                            onClick={() => setWorkFormStep(null)}
                             style={{
-                              padding: '5px 10px',
+                              padding: '6px 11px',
                               borderRadius: '8px',
-                              border: '1px solid #7DD3FC',
+                              border: '1px solid #CBD5E1',
                               backgroundColor: '#FFFFFF',
-                              color: '#0369A1',
+                              color: '#334155',
                               fontSize: '11.5px',
                               fontWeight: 800,
                               cursor: 'pointer',
                             }}
                           >
-                            Actualiser la liste
+                            ← Modifier
                           </button>
-                          <a
-                            href={directUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWorkFormStep(null);
+                              resetForm();
+                              roadmapCache = null;
+                              void loadRoadmap(true);
+                              setActiveTab('company_ideas');
+                            }}
                             style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
+                              padding: '6px 12px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              backgroundColor: '#1B4565',
+                              color: '#FFFFFF',
                               fontSize: '11.5px',
-                              fontWeight: 700,
-                              color: '#0369A1',
-                              textDecoration: 'none',
+                              fontWeight: 800,
+                              cursor: 'pointer',
                             }}
                           >
-                            <span>Plein écran</span>
-                            <ExternalLink size={12} />
-                          </a>
+                            J’ai envoyé · Voir la liste
+                          </button>
                         </div>
                       </div>
                       <iframe
                         src={embedUrl}
-                        title="Boîte à Idées — Formulaire officiel Monday"
+                        title="Validation Boîte à Idées — Formulaire officiel Monday"
                         style={{
                           width: '100%',
                           height: '620px',
@@ -1846,8 +1875,18 @@ export default function RoadmapModal({
                         <button
                           type="button"
                           onClick={() => {
+                            const typeObj = TYPE_OPTIONS.find((t) => t.id === typeDemande);
+                            const formatted = `[${typeObj?.label.split('/')[0].trim() || 'Demande'}] ${titre.trim()}`;
+                            const sender = currentUserName && currentUserName !== 'Utilisateur' ? currentUserName.trim() : '';
                             setSubmitError(null);
-                            setUseWorkFormFallback(true);
+                            setWorkFormStep({
+                              titre: formatted,
+                              desc: sender
+                                ? `Proposé par ${sender}${description.trim() ? ` : ${description.trim()}` : ''}`
+                                : description.trim(),
+                              pole: poleConcerne,
+                              prio: priorite,
+                            });
                           }}
                           style={{
                             padding: '5px 10px',
@@ -1860,7 +1899,7 @@ export default function RoadmapModal({
                             cursor: 'pointer',
                           }}
                         >
-                          Ouvrir le formulaire officiel
+                          Valider via le formulaire officiel
                         </button>
                       )}
                     </div>
