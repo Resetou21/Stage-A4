@@ -97,6 +97,7 @@ interface RoadmapModalProps {
   currentUserName?: string;
   currentUserEmail?: string;
   isAdmin?: boolean;
+  isViewerAccount?: boolean;
   branding?: BrandingMap;
   canManageConfig?: boolean;
   onOpenRoadmapConfig?: () => void;
@@ -109,6 +110,8 @@ const SUBITEM_STATUS_COL_ID = 'color_mm7y3ada';
 const PEOPLE_COL_ID = 'multiple_person_mm9njpgb';
 const GROUP_TODO_ID = 'group_mm7y5mjp'; // Tache à faire
 const GROUP_DONE_ID = 'group_mm7y1vv8'; // Tâches effectuées
+const ROADMAP_WORKFORM_EMBED_BASE = 'https://forms.monday.com/forms/embed/d7bf2544dbc4eed8edcdfeed4954216c?r=euc1';
+const ROADMAP_WORKFORM_DIRECT_URL = 'https://forms.monday.com/forms/d7bf2544dbc4eed8edcdfeed4954216c?r=euc1';
 
 const ROADMAP_ICON_MAP: Record<string, any> = {
   globe: Globe,
@@ -147,6 +150,7 @@ export default function RoadmapModal({
   currentUserName = '',
   currentUserEmail = '',
   isAdmin = false,
+  isViewerAccount = false,
   branding,
   canManageConfig = false,
   onOpenRoadmapConfig,
@@ -165,6 +169,9 @@ export default function RoadmapModal({
   const [items, setItems] = useState<RoadmapItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [useWorkFormFallback, setUseWorkFormFallback] = useState(false);
   const [successSent, setSuccessSent] = useState(false);
   const [successMode, setSuccessMode] = useState<'create' | 'edit'>('create');
   const [editingItem, setEditingItem] = useState<RoadmapItem | null>(null);
@@ -923,6 +930,7 @@ export default function RoadmapModal({
       prev.map((it) => (it.id === itemId ? { ...it, updatesCount: (it.updatesCount || 0) + 1 } : it))
     );
 
+    setCommentError(null);
     try {
       const { html, mentioned } = buildMentionHtmlBody(text, directoryUsers);
       const bodyWithAuthor = `<p><strong>${author} :</strong></p>${html}`;
@@ -931,37 +939,37 @@ export default function RoadmapModal({
           id
         }
       }`;
-      await monday.api(mutation, {
+      const res: any = await monday.api(mutation, {
         variables: {
           itemId,
           body: bodyWithAuthor,
         },
       });
+      if (res?.errors?.length || !res?.data?.create_update?.id) {
+        throw new Error(res?.errors?.[0]?.message || 'Impossible de publier le commentaire (vérifiez vos droits Monday).');
+      }
       if (mentioned.length > 0) {
         await notifyMentionedUsers(monday, mentioned, itemId, `${author} vous a mentionné : ${text}`);
       }
       roadmapCache = null;
       // Rechargement frais des commentaires pour obtenir l'id officiel Monday
       await handleLoadItemComments(itemId);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Erreur ajout commentaire sur Monday:', err);
-      // Fallback avec format direct texte
-      try {
-        const fallbackMutation = `mutation ($itemId: ID!, $body: String!) {
-          create_update(item_id: $itemId, body: $body) {
-            id
-          }
-        }`;
-        await monday.api(fallbackMutation, {
-          variables: {
-            itemId,
-            body: `${author} : ${text}`,
-          },
-        });
-        await handleLoadItemComments(itemId);
-      } catch (fbErr) {
-        console.error('Échec critique fallback create_update:', fbErr);
-      }
+      // Annuler le commentaire optimiste et informer clairement l'utilisateur
+      setItemComments((prev) => ({
+        ...prev,
+        [itemId]: (prev[itemId] || []).filter((c) => c.id !== optimisticComment.id),
+      }));
+      setItems((prev) =>
+        prev.map((it) => (it.id === itemId ? { ...it, updatesCount: Math.max(0, (it.updatesCount || 1) - 1) } : it))
+      );
+      setNewCommentText((prev) => ({ ...prev, [itemId]: text }));
+      setCommentError(
+        isViewerAccount
+          ? 'Compte en mode Observateur (lecture seule) : les commentaires directs sont réservés aux comptes Utilisateur sur Monday.'
+          : err?.message || 'Impossible de publier ce commentaire sur Monday.'
+      );
     } finally {
       setSubmittingCommentItemId(null);
     }
@@ -973,6 +981,7 @@ export default function RoadmapModal({
     if (!titre.trim()) return;
 
     setSubmitting(true);
+    setSubmitError(null);
     try {
       const typeObj = TYPE_OPTIONS.find((t) => t.id === typeDemande);
       const formattedTitle = `[${typeObj?.label.split('/')[0].trim() || 'Demande'}] ${titre.trim()}`;
@@ -1141,6 +1150,10 @@ export default function RoadmapModal({
       });
 
       const newItemId = res?.data?.create_item?.id;
+      if (res?.errors?.length || !newItemId) {
+        const rawErr = res?.errors?.map((e: any) => e?.message).filter(Boolean).join(' | ');
+        throw new Error(rawErr || 'Monday a refusé la création de la demande (vérifiez vos droits d’écriture).');
+      }
 
       // Si une pièce jointe a été sélectionnée, on l'upload directement vers la colonne file_mm7wtnz1
       if (newItemId && attachedFile) {
@@ -1192,14 +1205,26 @@ export default function RoadmapModal({
         setSuccessSent(false);
         setActiveTab('my_ideas');
       }, 1500);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Erreur enregistrement suggestion:', err);
+      const msg = String(err?.message || '');
+      const isPermErr =
+        isViewerAccount ||
+        /unauthoriz|permission|view.?only|forbidden|not allowed/i.test(msg);
+      setSubmitError(
+        isPermErr
+          ? 'Votre compte Monday est en mode Observateur (lecture seule) : utilisez le formulaire officiel intégré ci-dessous pour envoyer votre idée directement dans le tableau.'
+          : msg || 'Impossible d’enregistrer la demande sur Monday. Réessayez ou utilisez le formulaire officiel.'
+      );
+      if (isPermErr && !editingItem) {
+        setUseWorkFormFallback(true);
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
-  // Helper strict d'identification des idées appartenant au collaborateur connecté (uniquement colonne Auteur, jamais le texte)
+  // Helper d'identification des idées appartenant au collaborateur connecté (colonne Auteur ou préfixe WorkForm "Proposé par ...")
   const isItemMine = (it: RoadmapItem) => {
     const norm = (s: string) =>
       (s || '')
@@ -1211,7 +1236,11 @@ export default function RoadmapModal({
         .trim();
 
     const u = norm(currentUserName);
-    const auth = norm(it.author);
+    let auth = norm(it.author);
+    if (!auth && it.description) {
+      const m = it.description.match(/propos[ée]\s+par\s+([^\n:–—-]{2,60})/i);
+      if (m?.[1]) auth = norm(m[1]);
+    }
     if (!u || u === 'utilisateur' || u === 'collaborateur' || !auth) return false;
     if (auth === u) return true;
 
@@ -1666,11 +1695,96 @@ export default function RoadmapModal({
         {/* ============================================================== */}
         <div className="roadmap-body-scroll" style={{ flex: 1, overflowY: 'auto', padding: '20px 24px', backgroundColor: '#FFFFFF' }}>
           {/* ------------------------------------------------------------ */}
-          {/* ONGLET 1 : FORMULAIRE DE DEMANDE (ÉPURÉ & SANS CHAMP NOM)     */}
+          {/* ONGLET 1 : FORMULAIRE DE DEMANDE (API MEMBRES / WORKFORM OBSERVATEURS) */}
           {/* ------------------------------------------------------------ */}
           {activeTab === 'form' && (
-            <div style={{ maxWidth: '680px', margin: '0 auto' }}>
-              {successSent ? (
+            <div style={{ maxWidth: (isViewerAccount || useWorkFormFallback) && !editingItem ? '740px' : '680px', margin: '0 auto' }}>
+              {(isViewerAccount || useWorkFormFallback) && !editingItem ? (
+                (() => {
+                  const sender = currentUserName && currentUserName !== 'Utilisateur' ? currentUserName.trim() : '';
+                  const prefillParams = new URLSearchParams();
+                  if (sender) prefillParams.set('desc', `Proposé par ${sender} : `);
+                  const qs = prefillParams.toString();
+                  const embedUrl = qs ? `${ROADMAP_WORKFORM_EMBED_BASE}&${qs}` : ROADMAP_WORKFORM_EMBED_BASE;
+                  const directUrl = qs ? `${ROADMAP_WORKFORM_DIRECT_URL}&${qs}` : ROADMAP_WORKFORM_DIRECT_URL;
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: '10px',
+                          padding: '11px 14px',
+                          borderRadius: '12px',
+                          backgroundColor: '#F0F9FF',
+                          border: '1px solid #BAE6FD',
+                          fontSize: '12px',
+                          color: '#0C4A6E',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                          <Lightbulb size={16} color="#0284C7" style={{ flexShrink: 0 }} />
+                          <span>
+                            <strong>Formulaire Boîte à Idées :</strong> complétez ci-dessous puis cliquez sur <em>Envoyer ma demande</em> — votre idée arrive directement dans la Roadmap.
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              roadmapCache = null;
+                              void loadRoadmap(true);
+                              setActiveTab('company_ideas');
+                            }}
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid #7DD3FC',
+                              backgroundColor: '#FFFFFF',
+                              color: '#0369A1',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Actualiser la liste
+                          </button>
+                          <a
+                            href={directUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              color: '#0369A1',
+                              textDecoration: 'none',
+                            }}
+                          >
+                            <span>Plein écran</span>
+                            <ExternalLink size={12} />
+                          </a>
+                        </div>
+                      </div>
+                      <iframe
+                        src={embedUrl}
+                        title="Boîte à Idées — Formulaire officiel Monday"
+                        style={{
+                          width: '100%',
+                          height: '620px',
+                          border: '1px solid #E2EEF6',
+                          borderRadius: '14px',
+                          backgroundColor: '#FFFFFF',
+                        }}
+                      />
+                    </div>
+                  );
+                })()
+              ) : successSent ? (
                 <div
                   style={{
                     padding: '40px 20px',
@@ -1707,6 +1821,50 @@ export default function RoadmapModal({
                 </div>
               ) : (
                 <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                  {submitError && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        justifyContent: 'space-between',
+                        gap: '10px',
+                        flexWrap: 'wrap',
+                        padding: '12px 14px',
+                        borderRadius: '10px',
+                        backgroundColor: '#FEF2F2',
+                        border: '1px solid #FECACA',
+                        color: '#B91C1C',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', flex: '1 1 260px' }}>
+                        <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                        <span>{submitError}</span>
+                      </div>
+                      {!editingItem && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubmitError(null);
+                            setUseWorkFormFallback(true);
+                          }}
+                          style={{
+                            padding: '5px 10px',
+                            borderRadius: '7px',
+                            border: '1px solid #FCA5A5',
+                            backgroundColor: '#FFFFFF',
+                            color: '#B91C1C',
+                            fontSize: '11.5px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Ouvrir le formulaire officiel
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {/* Bandeau mode édition OU Badge d'identification automatique */}
                   {editingItem ? (
                     <div
@@ -2480,6 +2638,43 @@ export default function RoadmapModal({
           {/* ------------------------------------------------------------ */}
           {(activeTab === 'my_ideas' || activeTab === 'company_ideas') && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {commentError && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                    padding: '10px 13px',
+                    borderRadius: '10px',
+                    backgroundColor: '#FEF2F2',
+                    border: '1px solid #FECACA',
+                    color: '#B91C1C',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                    <AlertTriangle size={15} />
+                    <span>{commentError}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCommentError(null)}
+                    aria-label="Fermer"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#B91C1C',
+                      cursor: 'pointer',
+                      padding: '2px',
+                      display: 'inline-flex',
+                    }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
               {/* Barre de filtres & recherche (sticky en haut au scroll) */}
               <div
                 className="roadmap-filter-bar"

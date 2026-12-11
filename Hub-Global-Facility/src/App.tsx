@@ -4519,6 +4519,7 @@ export default function App() {
             currentUserName={userName}
             currentUserEmail={userEmail}
             isAdmin={isAdmin}
+            isViewerAccount={isViewerAccount}
             branding={branding}
             canManageConfig={isCommManager}
             onOpenRoadmapConfig={() => {
