@@ -68,7 +68,7 @@ interface DetailModalData {
   footerNote?: string;
 }
 
-const CACHE_KEY = 'facility_bdese_hub_v3';
+const CACHE_KEY = 'facility_bdese_hub_v4';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 const fmtNum = (n?: number, digits = 0) => {
@@ -1460,7 +1460,7 @@ export default function BdeseHubView({
                 onChange={(e) => setSyncDetailBoards(e.target.checked)}
                 style={{ accentColor: '#0F766E', width: '14px', height: '14px' }}
               />
-              Synchroniser aussi les 4 tableaux détaillés Monday (Contrats, Absentéisme, Démographie &amp; Base Salariés — sans doublon)
+              Synchroniser aussi les archives détaillées (Contrats par mois &amp; Base Salariés RH — sans doublon)
             </label>
           </div>
 

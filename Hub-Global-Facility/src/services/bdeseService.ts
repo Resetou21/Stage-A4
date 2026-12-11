@@ -265,11 +265,21 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
       }
     }
     demoBoard: boards(ids: [${BDESE_DEMO_BOARD_ID}]) {
-      items_page(limit: 250) {
+      items_page(limit: 500) {
         items {
           id
           name
           group { id title }
+          column_values { id text }
+        }
+      }
+    }
+    absencesBoard: boards(ids: [${BDESE_ABSENCES_BOARD_ID}]) {
+      items_page(limit: 500) {
+        cursor
+        items {
+          id
+          name
           column_values { id text }
         }
       }
@@ -284,6 +294,83 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
   const mBoard = res?.data?.monthlyBoard?.[0];
   const aBoard = res?.data?.annualBoard?.[0];
   const dBoard = res?.data?.demoBoard?.[0];
+  const absPage = res?.data?.absencesBoard?.[0]?.items_page;
+
+  // Pagination transparente si le tableau Absentéisme dépasse 500 lignes (multi-années)
+  const rawAbsenceItems: any[] = [...(absPage?.items || [])];
+  let absCursor: string | null = absPage?.cursor || null;
+  let absGuard = 0;
+  while (absCursor && absGuard < 10) {
+    absGuard++;
+    const nextRes: any = await monday.api(
+      `query ($cursor: String!) {
+        next_items_page(limit: 500, cursor: $cursor) {
+          cursor
+          items { id name column_values { id text } }
+        }
+      }`,
+      { variables: { cursor: absCursor } }
+    );
+    const nextPage = nextRes?.data?.next_items_page;
+    if (nextPage?.items?.length) rawAbsenceItems.push(...nextPage.items);
+    absCursor = nextPage?.cursor || null;
+  }
+
+  // Indexer les lignes du tableau Absentéisme (Motifs & Durées — 5109931143) par année-mois
+  const absByYearMonth = new Map<string, AbsenceMotifEntry[]>();
+  const absTotalsByYear = new Map<number, { totalAbsences: number; lt7: number; lt42: number; gt42: number; gt6m: number }>();
+
+  for (const it of rawAbsenceItems) {
+    const map = new Map<string, any>();
+    (it.column_values || []).forEach((c: any) => map.set(c.id, c));
+    const yr = parseNum(map.get(BDESE_ABSENCES_COLS.year));
+    const mo = parseNum(map.get(BDESE_ABSENCES_COLS.month));
+    const motif = String(map.get(BDESE_ABSENCES_COLS.motif)?.text || '').trim();
+    if (yr <= 2000 || mo < 1 || mo > 12 || !motif) continue;
+
+    const categorie = String(map.get(BDESE_ABSENCES_COLS.categorie)?.text || '').trim();
+    const salaries = parseNum(map.get(BDESE_ABSENCES_COLS.salaries));
+    const nbAbsences = parseNum(map.get(BDESE_ABSENCES_COLS.nbAbsences));
+    const lt7 = parseNum(map.get(BDESE_ABSENCES_COLS.lt7));
+    const lt42 = parseNum(map.get(BDESE_ABSENCES_COLS.lt42));
+    const gt42 = parseNum(map.get(BDESE_ABSENCES_COLS.gt42));
+    const gt6m = parseNum(map.get(BDESE_ABSENCES_COLS.gt6m));
+    const jours = parseNum(map.get(BDESE_ABSENCES_COLS.jours));
+    const heures = parseNum(map.get(BDESE_ABSENCES_COLS.heures));
+
+    const entry: AbsenceMotifEntry = {
+      motif,
+      heures,
+      jours,
+      salaries,
+      nbAbsences,
+      lt7,
+      lt42,
+      gt42,
+      gt6m,
+      ...(categorie ? { categorie } : {}),
+    };
+
+    const key = `${yr}-${mo}`;
+    if (!absByYearMonth.has(key)) absByYearMonth.set(key, []);
+    if (heures > 0 || nbAbsences > 0) {
+      absByYearMonth.get(key)!.push(entry);
+    }
+
+    const up = motif.toUpperCase();
+    if (!up.includes('(CP)') && !up.includes('(MOD)')) {
+      if (!absTotalsByYear.has(yr)) {
+        absTotalsByYear.set(yr, { totalAbsences: 0, lt7: 0, lt42: 0, gt42: 0, gt6m: 0 });
+      }
+      const tot = absTotalsByYear.get(yr)!;
+      tot.totalAbsences += nbAbsences;
+      tot.lt7 += lt7;
+      tot.lt42 += lt42;
+      tot.gt42 += gt42;
+      tot.gt6m += gt6m;
+    }
+  }
+  absByYearMonth.forEach((list) => list.sort((a, b) => b.heures - a.heures));
 
   // Indexer les lignes du tableau Démographie, Qualifications & Sorties (5109931146) par année
   // Évite toute troncature liée à la limite de 2 000 caractères des colonnes long_text Monday !
@@ -346,19 +433,25 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
     .map((it: any) => {
       const map = new Map<string, any>();
       (it.column_values || []).forEach((c: any) => map.set(c.id, c));
-      let breakdown: AbsenceMotifEntry[] = [];
-      const rawJson = parseLongText(map.get(BDESE_MONTHLY_COLS.detailJson));
-      if (rawJson) {
-        try {
-          const p = JSON.parse(rawJson);
-          if (Array.isArray(p)) breakdown = p;
-        } catch {}
+      const yr = parseNum(map.get(BDESE_MONTHLY_COLS.year));
+      const mo = parseNum(map.get(BDESE_MONTHLY_COLS.month));
+
+      // Priorité absolue aux vraies colonnes du tableau 🏥 Absentéisme (5109931143) ; repli JSON uniquement si vide
+      let breakdown: AbsenceMotifEntry[] = absByYearMonth.get(`${yr}-${mo}`) || [];
+      if (breakdown.length === 0) {
+        const rawJson = parseLongText(map.get(BDESE_MONTHLY_COLS.detailJson));
+        if (rawJson) {
+          try {
+            const p = JSON.parse(rawJson);
+            if (Array.isArray(p)) breakdown = p;
+          } catch {}
+        }
       }
       return {
         itemId: String(it.id),
         name: String(it.name || ''),
-        year: parseNum(map.get(BDESE_MONTHLY_COLS.year)),
-        month: parseNum(map.get(BDESE_MONTHLY_COLS.month)),
+        year: yr,
+        month: mo,
         effTotal: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.effTotal)),
         effCdi: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.effCdi)),
         effCdd: parseOptionalNum(map.get(BDESE_MONTHLY_COLS.effCdd)),
@@ -415,6 +508,10 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
         } catch {}
       }
       const yr = parseNum(map.get(BDESE_ANNUAL_COLS.year));
+      const absTot = absTotalsByYear.get(yr);
+      if (absTot && absTot.totalAbsences > 0) {
+        detail.absTotals = absTot;
+      }
       const demo = demoByYear.get(yr);
       if (demo) {
         if (demo.agePyramid.length > 0) detail.agePyramid = demo.agePyramid;
@@ -422,7 +519,7 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
         if (demo.qualifications.length > 0) {
           detail.qualifications = [...demo.qualifications].sort((a, b) => b.total - a.total);
         }
-        if (demo.motifsSortie.length > 0 && detail.motifsSortie.length === 0) {
+        if (demo.motifsSortie.length > 0) {
           detail.motifsSortie = [...demo.motifsSortie].sort((a, b) => b.count - a.count);
         }
         if (demo.egaliteRows.size > 0) {
@@ -839,9 +936,144 @@ export async function upsertBdeseImport(
     annualUpserted = true;
   }
 
-  // 3. Synchronisation des 4 tableaux détaillés / sources Excel (avec dédoublonnage strict)
+  // 3. Synchronisation des tableaux structurés natifs lus par le Hub (TOUJOURS synchronisés, sans doublon)
+  // 3a. Absentéisme Motifs & Durées (5109931143)
+  if (parsed.absences.length > 0) {
+    try {
+      options?.onProgress?.(`Synchronisation détail Absentéisme (${parsed.absences.length} lignes)…`);
+      const snap = await fetchBoardKeys(monday, BDESE_ABSENCES_BOARD_ID, []);
+      const existingByName = new Map(snap.items.map((it) => [it.name.trim().toUpperCase(), it.id]));
+      const grp = await ensureBoardYearGroup(monday, BDESE_ABSENCES_BOARD_ID, year, snap.groupsByYear);
+      const rows = parsed.absences.map((a: BdeseAbsenceRow) => {
+        const itemName = `${a.monthLabel} — ${a.motif}`;
+        return {
+          existingId: existingByName.get(itemName.trim().toUpperCase()),
+          groupId: grp,
+          name: itemName,
+          cols: {
+            [BDESE_ABSENCES_COLS.year]: String(a.year),
+            [BDESE_ABSENCES_COLS.month]: String(a.month),
+            [BDESE_ABSENCES_COLS.monthLabel]: a.monthLabel,
+            [BDESE_ABSENCES_COLS.motif]: a.motif,
+            [BDESE_ABSENCES_COLS.categorie]: a.categorie,
+            [BDESE_ABSENCES_COLS.salaries]: String(a.salaries),
+            [BDESE_ABSENCES_COLS.nbAbsences]: String(a.nbAbsences),
+            [BDESE_ABSENCES_COLS.lt7]: String(a.lt7),
+            [BDESE_ABSENCES_COLS.lt42]: String(a.lt42),
+            [BDESE_ABSENCES_COLS.gt42]: String(a.gt42),
+            [BDESE_ABSENCES_COLS.gt6m]: String(a.gt6m),
+            [BDESE_ABSENCES_COLS.jours]: String(a.jours),
+            [BDESE_ABSENCES_COLS.heures]: String(a.heures),
+          },
+        };
+      });
+      detailRowsSynced += await runBatchedUpsert(monday, BDESE_ABSENCES_BOARD_ID, rows, 15);
+    } catch (err: any) {
+      detailWarnings.push(`Tableau Absentéisme : ${err?.message || 'non mis à jour'}`);
+    }
+  }
+
+  // 3b. Démographie, Qualifications & Sorties (5109931146)
+  if (parsed.annual && finalAnnual) {
+    try {
+      options?.onProgress?.('Synchronisation Démographie, Qualifications & Égalité H/F…');
+      const snap = await fetchBoardKeys(monday, BDESE_DEMO_BOARD_ID, [BDESE_DEMO_COLS.year, BDESE_DEMO_COLS.dimension]);
+      const existingKeyMap = new Map(
+        snap.items.map((it) => [
+          `${it.cols[BDESE_DEMO_COLS.year] || ''}|${(it.cols[BDESE_DEMO_COLS.dimension] || '').toUpperCase()}|${it.name.trim().toUpperCase()}`,
+          it.id,
+        ])
+      );
+
+      const eq = finalAnnual.detail.egalitePro;
+      const pct = (n: number, d: number) => (d > 0 ? round1((n / d) * 100) : 0);
+      const ecart = (rH?: number, rF?: number) => (rH && rF && rH > 0 ? round1(((rF - rH) / rH) * 100) : 0);
+      const totalSorties = finalAnnual.detail.motifsSortie.reduce((s, m) => s + m.count, 0) || 1;
+
+      const demoRows: Array<{ existingId?: string; groupId: string; name: string; cols: Record<string, any> }> = [];
+      const pushDemo = (groupId: string, dimension: string, name: string, cols: Record<string, any>) => {
+        const key = `${year}|${dimension.toUpperCase()}|${name.trim().toUpperCase()}`;
+        demoRows.push({
+          existingId: existingKeyMap.get(key),
+          groupId,
+          name,
+          cols: {
+            [BDESE_DEMO_COLS.year]: String(year),
+            [BDESE_DEMO_COLS.dimension]: dimension,
+            ...cols,
+          },
+        });
+      };
+
+      for (const x of finalAnnual.detail.agePyramid || []) {
+        pushDemo(BDESE_DEMO_GROUPS.age, 'Pyramide des âges', x.tranche, {
+          [BDESE_DEMO_COLS.total]: String(x.total),
+          [BDESE_DEMO_COLS.h]: String(x.h),
+          [BDESE_DEMO_COLS.f]: String(x.f),
+          [BDESE_DEMO_COLS.pct]: String(x.pct),
+          [BDESE_DEMO_COLS.detail]: `${x.h} H · ${x.f} F`,
+        });
+      }
+      for (const x of finalAnnual.detail.seniorityBuckets || []) {
+        pushDemo(BDESE_DEMO_GROUPS.seniority, 'Ancienneté', x.tranche, {
+          [BDESE_DEMO_COLS.total]: String(x.total),
+          [BDESE_DEMO_COLS.h]: String(x.h),
+          [BDESE_DEMO_COLS.f]: String(x.f),
+          [BDESE_DEMO_COLS.pct]: String(x.pct),
+          [BDESE_DEMO_COLS.detail]: `${x.h} H · ${x.f} F`,
+        });
+      }
+      for (const x of finalAnnual.detail.qualifications || []) {
+        pushDemo(BDESE_DEMO_GROUPS.qualification, 'Qualification', x.label, {
+          [BDESE_DEMO_COLS.total]: String(x.total),
+          [BDESE_DEMO_COLS.h]: String(x.h),
+          [BDESE_DEMO_COLS.f]: String(x.f),
+          [BDESE_DEMO_COLS.pct]: String(x.pct),
+          [BDESE_DEMO_COLS.detail]: `${x.h} H · ${x.f} F`,
+        });
+      }
+      for (const x of finalAnnual.detail.motifsSortie || []) {
+        pushDemo(BDESE_DEMO_GROUPS.sortie, 'Motif de sortie', x.motif, {
+          [BDESE_DEMO_COLS.total]: String(x.count),
+          [BDESE_DEMO_COLS.pct]: String(pct(x.count, totalSorties)),
+          [BDESE_DEMO_COLS.detail]: 'Salariés sortis',
+        });
+      }
+      const eqEntries = [
+        { label: 'Effectif Total au 31/12', h: eq.totalH, f: eq.totalF, rH: eq.remMensuelleEstH, rF: eq.remMensuelleEstF },
+        { label: 'Contrats CDI', h: eq.cdiH, f: eq.cdiF },
+        { label: 'Contrats CDD', h: eq.cddH, f: eq.cddF },
+        { label: 'Temps Plein (≥ 151,6 h)', h: eq.tempsPleinH, f: eq.tempsPleinF, rH: eq.remTpH, rF: eq.remTpF },
+        { label: 'Temps Partiel (< 151,6 h)', h: eq.tempsPartielH, f: eq.tempsPartielF, rH: eq.remPartielH, rF: eq.remPartielF },
+        { label: 'Ouvriers (07)', h: eq.ouvriersH, f: eq.ouvriersF, rH: eq.remOuvriersH, rF: eq.remOuvriersF },
+        { label: 'Employés (06)', h: eq.employesH, f: eq.employesF, rH: eq.remEmployesH, rF: eq.remEmployesF },
+        { label: 'Agents de Maîtrise (05)', h: eq.maitriseH, f: eq.maitriseF },
+      ];
+      for (const row of eqEntries) {
+        const sum = row.h + row.f;
+        const pctF = pct(row.f, sum);
+        const cols: Record<string, any> = {
+          [BDESE_DEMO_COLS.total]: String(sum),
+          [BDESE_DEMO_COLS.h]: String(row.h),
+          [BDESE_DEMO_COLS.f]: String(row.f),
+          [BDESE_DEMO_COLS.pct]: String(pctF),
+          [BDESE_DEMO_COLS.detail]: `${pctF} % Femmes`,
+        };
+        if (row.rH) cols[BDESE_DEMO_COLS.remH] = String(row.rH);
+        if (row.rF) cols[BDESE_DEMO_COLS.remF] = String(row.rF);
+        if (row.rH && row.rF) cols[BDESE_DEMO_COLS.ecartHF] = String(ecart(row.rH, row.rF));
+        pushDemo(BDESE_DEMO_GROUPS.egalite, 'Égalité Pro H/F', row.label, cols);
+      }
+
+      detailRowsSynced += await runBatchedUpsert(monday, BDESE_DEMO_BOARD_ID, demoRows, 15);
+    } catch (err: any) {
+      detailWarnings.push(`Tableau Démographie : ${err?.message || 'non mis à jour'}`);
+    }
+  }
+
+  // 4. Archives détaillées optionnelles (Contrats par mois & Base Salariés RH — cochées par défaut)
   if (syncDetailBoards) {
-    // 3a. Effectifs & Paie par Contrat (5109931138)
+    // 4a. Effectifs & Paie par Contrat (5109931138)
     if (parsed.contracts.length > 0) {
       try {
         options?.onProgress?.(`Synchronisation détail Contrats & Paie (${parsed.contracts.length} lignes)…`);
@@ -880,141 +1112,7 @@ export async function upsertBdeseImport(
       }
     }
 
-    // 3b. Absentéisme Motifs & Durées (5109931143)
-    if (parsed.absences.length > 0) {
-      try {
-        options?.onProgress?.(`Synchronisation détail Absentéisme (${parsed.absences.length} lignes)…`);
-        const snap = await fetchBoardKeys(monday, BDESE_ABSENCES_BOARD_ID, []);
-        const existingByName = new Map(snap.items.map((it) => [it.name.trim().toUpperCase(), it.id]));
-        const grp = await ensureBoardYearGroup(monday, BDESE_ABSENCES_BOARD_ID, year, snap.groupsByYear);
-        const rows = parsed.absences.map((a: BdeseAbsenceRow) => {
-          const itemName = `${a.monthLabel} — ${a.motif}`;
-          return {
-            existingId: existingByName.get(itemName.trim().toUpperCase()),
-            groupId: grp,
-            name: itemName,
-            cols: {
-              [BDESE_ABSENCES_COLS.year]: String(a.year),
-              [BDESE_ABSENCES_COLS.month]: String(a.month),
-              [BDESE_ABSENCES_COLS.monthLabel]: a.monthLabel,
-              [BDESE_ABSENCES_COLS.motif]: a.motif,
-              [BDESE_ABSENCES_COLS.categorie]: a.categorie,
-              [BDESE_ABSENCES_COLS.salaries]: String(a.salaries),
-              [BDESE_ABSENCES_COLS.nbAbsences]: String(a.nbAbsences),
-              [BDESE_ABSENCES_COLS.lt7]: String(a.lt7),
-              [BDESE_ABSENCES_COLS.lt42]: String(a.lt42),
-              [BDESE_ABSENCES_COLS.gt42]: String(a.gt42),
-              [BDESE_ABSENCES_COLS.gt6m]: String(a.gt6m),
-              [BDESE_ABSENCES_COLS.jours]: String(a.jours),
-              [BDESE_ABSENCES_COLS.heures]: String(a.heures),
-            },
-          };
-        });
-        detailRowsSynced += await runBatchedUpsert(monday, BDESE_ABSENCES_BOARD_ID, rows, 15);
-      } catch (err: any) {
-        detailWarnings.push(`Tableau Absentéisme : ${err?.message || 'non mis à jour'}`);
-      }
-    }
-
-    // 3c. Démographie, Qualifications & Sorties (5109931146)
-    if (parsed.annual && finalAnnual) {
-      try {
-        options?.onProgress?.('Synchronisation Démographie, Qualifications & Égalité H/F…');
-        const snap = await fetchBoardKeys(monday, BDESE_DEMO_BOARD_ID, [BDESE_DEMO_COLS.year, BDESE_DEMO_COLS.dimension]);
-        const existingKeyMap = new Map(
-          snap.items.map((it) => [
-            `${it.cols[BDESE_DEMO_COLS.year] || ''}|${(it.cols[BDESE_DEMO_COLS.dimension] || '').toUpperCase()}|${it.name.trim().toUpperCase()}`,
-            it.id,
-          ])
-        );
-
-        const eq = finalAnnual.detail.egalitePro;
-        const pct = (n: number, d: number) => (d > 0 ? round1((n / d) * 100) : 0);
-        const ecart = (rH?: number, rF?: number) => (rH && rF && rH > 0 ? round1(((rF - rH) / rH) * 100) : 0);
-        const totalSorties = finalAnnual.detail.motifsSortie.reduce((s, m) => s + m.count, 0) || 1;
-
-        const demoRows: Array<{ existingId?: string; groupId: string; name: string; cols: Record<string, any> }> = [];
-        const pushDemo = (groupId: string, dimension: string, name: string, cols: Record<string, any>) => {
-          const key = `${year}|${dimension.toUpperCase()}|${name.trim().toUpperCase()}`;
-          demoRows.push({
-            existingId: existingKeyMap.get(key),
-            groupId,
-            name,
-            cols: {
-              [BDESE_DEMO_COLS.year]: String(year),
-              [BDESE_DEMO_COLS.dimension]: dimension,
-              ...cols,
-            },
-          });
-        };
-
-        for (const x of finalAnnual.detail.agePyramid || []) {
-          pushDemo(BDESE_DEMO_GROUPS.age, 'Pyramide des âges', x.tranche, {
-            [BDESE_DEMO_COLS.total]: String(x.total),
-            [BDESE_DEMO_COLS.h]: String(x.h),
-            [BDESE_DEMO_COLS.f]: String(x.f),
-            [BDESE_DEMO_COLS.pct]: String(x.pct),
-            [BDESE_DEMO_COLS.detail]: `${x.h} H · ${x.f} F`,
-          });
-        }
-        for (const x of finalAnnual.detail.seniorityBuckets || []) {
-          pushDemo(BDESE_DEMO_GROUPS.seniority, 'Ancienneté', x.tranche, {
-            [BDESE_DEMO_COLS.total]: String(x.total),
-            [BDESE_DEMO_COLS.h]: String(x.h),
-            [BDESE_DEMO_COLS.f]: String(x.f),
-            [BDESE_DEMO_COLS.pct]: String(x.pct),
-            [BDESE_DEMO_COLS.detail]: `${x.h} H · ${x.f} F`,
-          });
-        }
-        for (const x of finalAnnual.detail.qualifications || []) {
-          pushDemo(BDESE_DEMO_GROUPS.qualification, 'Qualification', x.label, {
-            [BDESE_DEMO_COLS.total]: String(x.total),
-            [BDESE_DEMO_COLS.h]: String(x.h),
-            [BDESE_DEMO_COLS.f]: String(x.f),
-            [BDESE_DEMO_COLS.pct]: String(x.pct),
-            [BDESE_DEMO_COLS.detail]: `${x.h} H · ${x.f} F`,
-          });
-        }
-        for (const x of finalAnnual.detail.motifsSortie || []) {
-          pushDemo(BDESE_DEMO_GROUPS.sortie, 'Motif de sortie', x.motif, {
-            [BDESE_DEMO_COLS.total]: String(x.count),
-            [BDESE_DEMO_COLS.pct]: String(pct(x.count, totalSorties)),
-            [BDESE_DEMO_COLS.detail]: 'Salariés sortis',
-          });
-        }
-        const eqEntries = [
-          { label: 'Effectif Total au 31/12', h: eq.totalH, f: eq.totalF, rH: eq.remMensuelleEstH, rF: eq.remMensuelleEstF },
-          { label: 'Contrats CDI', h: eq.cdiH, f: eq.cdiF },
-          { label: 'Contrats CDD', h: eq.cddH, f: eq.cddF },
-          { label: 'Temps Plein (≥ 151,6 h)', h: eq.tempsPleinH, f: eq.tempsPleinF, rH: eq.remTpH, rF: eq.remTpF },
-          { label: 'Temps Partiel (< 151,6 h)', h: eq.tempsPartielH, f: eq.tempsPartielF, rH: eq.remPartielH, rF: eq.remPartielF },
-          { label: 'Ouvriers (07)', h: eq.ouvriersH, f: eq.ouvriersF, rH: eq.remOuvriersH, rF: eq.remOuvriersF },
-          { label: 'Employés (06)', h: eq.employesH, f: eq.employesF, rH: eq.remEmployesH, rF: eq.remEmployesF },
-          { label: 'Agents de Maîtrise (05)', h: eq.maitriseH, f: eq.maitriseF },
-        ];
-        for (const row of eqEntries) {
-          const sum = row.h + row.f;
-          const pctF = pct(row.f, sum);
-          const cols: Record<string, any> = {
-            [BDESE_DEMO_COLS.total]: String(sum),
-            [BDESE_DEMO_COLS.h]: String(row.h),
-            [BDESE_DEMO_COLS.f]: String(row.f),
-            [BDESE_DEMO_COLS.pct]: String(pctF),
-            [BDESE_DEMO_COLS.detail]: `${pctF} % Femmes`,
-          };
-          if (row.rH) cols[BDESE_DEMO_COLS.remH] = String(row.rH);
-          if (row.rF) cols[BDESE_DEMO_COLS.remF] = String(row.rF);
-          if (row.rH && row.rF) cols[BDESE_DEMO_COLS.ecartHF] = String(ecart(row.rH, row.rF));
-          pushDemo(BDESE_DEMO_GROUPS.egalite, 'Égalité Pro H/F', row.label, cols);
-        }
-
-        detailRowsSynced += await runBatchedUpsert(monday, BDESE_DEMO_BOARD_ID, demoRows, 15);
-      } catch (err: any) {
-        detailWarnings.push(`Tableau Démographie : ${err?.message || 'non mis à jour'}`);
-      }
-    }
-
-    // 3d. Base Salariés Source RH (5109931148)
+    // 4b. Base Salariés Source RH (5109931148)
     if (parsed.employees.length > 0) {
       try {
         options?.onProgress?.(`Synchronisation Base Salariés RH (${parsed.employees.length} fiches)…`);
