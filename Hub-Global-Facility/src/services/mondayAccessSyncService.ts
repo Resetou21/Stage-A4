@@ -197,6 +197,177 @@ function detectMissingScope(errMsg: string): string | null {
   return null;
 }
 
+interface PreflightWorkspace {
+  id: string;
+  kind: string;
+  ownerIds: Set<string>;
+  ownerNames: string[];
+  subscriberIds: Set<string>;
+}
+
+interface PreflightBoard {
+  id: string;
+  boardKind: string;
+  ownerIds: Set<string>;
+  ownerNames: string[];
+  subscriberIds: Set<string>;
+}
+
+async function preflightAccessResources(
+  monday: any,
+  wsIds: string[],
+  boardIds: string[]
+): Promise<{
+  meId: string;
+  workspaces: Map<string, PreflightWorkspace>;
+  boards: Map<string, PreflightBoard>;
+}> {
+  const workspaces = new Map<string, PreflightWorkspace>();
+  const boards = new Map<string, PreflightBoard>();
+  let meId = '';
+  try {
+    const parts: string[] = ['me { id }'];
+    if (wsIds.length > 0) {
+      parts.push(
+        `workspaces(ids: [${wsIds.join(', ')}]) { id kind owners_subscribers { id name } users_subscribers { id } }`
+      );
+    }
+    if (boardIds.length > 0) {
+      parts.push(
+        `boards(ids: [${boardIds.join(', ')}]) { id board_kind owners { id name } subscribers { id } }`
+      );
+    }
+    const res: any = await monday.api(`query { ${parts.join('\n')} }`);
+    meId = String(res?.data?.me?.id || '');
+    for (const w of res?.data?.workspaces || []) {
+      const owners: any[] = w.owners_subscribers || [];
+      const subs: any[] = w.users_subscribers || [];
+      workspaces.set(String(w.id), {
+        id: String(w.id),
+        kind: String(w.kind || '').toLowerCase(),
+        ownerIds: new Set(owners.map((o) => String(o.id))),
+        ownerNames: owners.map((o) => String(o.name || '')).filter(Boolean),
+        subscriberIds: new Set([...owners, ...subs].map((u) => String(u.id))),
+      });
+    }
+    for (const b of res?.data?.boards || []) {
+      const owners: any[] = b.owners || [];
+      const subs: any[] = b.subscribers || [];
+      boards.set(String(b.id), {
+        id: String(b.id),
+        boardKind: String(b.board_kind || '').toLowerCase(),
+        ownerIds: new Set(owners.map((o) => String(o.id))),
+        ownerNames: owners.map((o) => String(o.name || '')).filter(Boolean),
+        subscriberIds: new Set([...owners, ...subs].map((u) => String(u.id))),
+      });
+    }
+  } catch {
+    // Repli silencieux si le pré-contrôle échoue
+  }
+  return { meId, workspaces, boards };
+}
+
+function extractReadableGraphQLError(err: any, fallback: string): string {
+  const gqlMsg =
+    err?.data?.errors?.[0]?.message ||
+    err?.errors?.[0]?.message ||
+    err?.message ||
+    String(err || '');
+  if (/user unauthorized|not authorized|permission|graphql validation errors/i.test(gqlMsg)) {
+    return 'droits insuffisants (seul le propriétaire du tableau/espace peut ajouter ce membre)';
+  }
+  return gqlMsg || fallback;
+}
+
+async function addWorkspacesAndBoardsSafely(
+  monday: any,
+  targetUser: MondayDirectoryUser,
+  wsList: MondayResourceRef[],
+  boardList: MondayResourceRef[],
+  summary: AccessSyncSummary,
+  scopeSet: Set<string>
+): Promise<void> {
+  const pf = await preflightAccessResources(
+    monday,
+    wsList.map((w) => w.id),
+    boardList.map((b) => b.id)
+  );
+
+  for (const ws of wsList) {
+    const info = pf.workspaces.get(ws.id);
+    // Espace ouvert : accessible à tous par défaut -> inutile d'appeler add_users_to_workspace (évite les 403 inutiles)
+    if (info && info.kind === 'open') continue;
+    // Déjà abonné
+    if (info && info.subscriberIds.has(String(targetUser.id))) continue;
+    // Espace privé dont l'utilisateur courant n'est pas propriétaire
+    if (info && info.kind === 'closed' && pf.meId && info.ownerIds.size > 0 && !info.ownerIds.has(pf.meId)) {
+      const ownerLbl = info.ownerNames.slice(0, 2).join(' / ') || 'le propriétaire';
+      summary.errors.push(`${ws.name} (espace privé — demander à ${ownerLbl})`);
+      continue;
+    }
+
+    try {
+      const res: any = await monday.api(
+        `mutation ($wsId: ID!, $uids: [ID!]!) {
+          add_users_to_workspace(workspace_id: $wsId, user_ids: $uids, kind: subscriber) { id }
+        }`,
+        { variables: { wsId: ws.id, uids: [targetUser.id] } }
+      );
+      if (res?.errors?.length) {
+        const raw = res.errors[0]?.message || 'Erreur workspace';
+        const sc = detectMissingScope(raw);
+        if (sc && raw.toLowerCase().includes('scope')) scopeSet.add('workspaces:write');
+        else summary.errors.push(`${ws.name} : ${extractReadableGraphQLError(res, raw)}`);
+      } else {
+        summary.addedWorkspaces.push(ws.name);
+      }
+    } catch (err: any) {
+      const raw = err?.message || String(err);
+      if (raw.toLowerCase().includes('scope') || raw.toLowerCase().includes('workspaces:write')) {
+        scopeSet.add('workspaces:write');
+      } else {
+        summary.errors.push(`${ws.name} : ${extractReadableGraphQLError(err, 'accès refusé')}`);
+      }
+    }
+  }
+
+  for (const b of boardList) {
+    const info = pf.boards.get(b.id);
+    // Déjà abonné ou propriétaire -> rien à faire !
+    if (info && info.subscriberIds.has(String(targetUser.id))) continue;
+    // Tableau privé dont l'utilisateur courant n'est pas propriétaire -> message humain clair, zéro erreur 403 en console
+    if (info && info.boardKind === 'private' && pf.meId && info.ownerIds.size > 0 && !info.ownerIds.has(pf.meId)) {
+      const ownerLbl = info.ownerNames.slice(0, 2).join(' / ') || 'le propriétaire';
+      summary.errors.push(`${b.name} (tableau privé — demander à ${ownerLbl})`);
+      continue;
+    }
+
+    try {
+      const res: any = await monday.api(
+        `mutation ($bId: ID!, $uids: [ID!]!) {
+          add_users_to_board(board_id: $bId, user_ids: $uids, kind: subscriber) { id }
+        }`,
+        { variables: { bId: b.id, uids: [targetUser.id] } }
+      );
+      if (res?.errors?.length) {
+        const raw = res.errors[0]?.message || 'Erreur tableau';
+        const sc = detectMissingScope(raw);
+        if (sc && raw.toLowerCase().includes('scope')) scopeSet.add('boards:write');
+        else summary.errors.push(`${b.name} : ${extractReadableGraphQLError(res, raw)}`);
+      } else {
+        summary.addedBoards.push(b.name);
+      }
+    } catch (err: any) {
+      const raw = err?.message || String(err);
+      if (raw.toLowerCase().includes('scope') || raw.toLowerCase().includes('boards:write')) {
+        scopeSet.add('boards:write');
+      } else {
+        summary.errors.push(`${b.name} : ${extractReadableGraphQLError(err, 'accès refusé')}`);
+      }
+    }
+  }
+}
+
 async function isUserBoardOwner(monday: any, boardId: string, userId: string): Promise<boolean> {
   try {
     const res: any = await monday.api(`query { boards(ids: [${boardId}]) { owners { id } } }`);
@@ -248,58 +419,8 @@ export async function syncHubToggleToMonday(
   const scopeSet = new Set<string>();
 
   if (params.nextEnabled) {
-    // AJOUT : abonner aux workspaces & tableaux de ce Hub
-    for (const ws of hubRes.workspaces) {
-      try {
-        const res: any = await monday.api(
-          `mutation ($wsId: ID!, $uids: [ID!]!) {
-            add_users_to_workspace(workspace_id: $wsId, user_ids: $uids, kind: subscriber) { id }
-          }`,
-          { variables: { wsId: ws.id, uids: [targetUser.id] } }
-        );
-        if (res?.errors?.length) {
-          const msg = res.errors[0]?.message || 'Erreur workspace';
-          const sc = detectMissingScope(msg);
-          if (sc) scopeSet.add(sc.includes('workspaces') ? 'workspaces:write' : sc);
-          else summary.errors.push(`${ws.name} : ${msg}`);
-        } else {
-          summary.addedWorkspaces.push(ws.name);
-        }
-      } catch (err: any) {
-        const msg = err?.message || String(err);
-        if (msg.toLowerCase().includes('workspace') || msg.toLowerCase().includes('scope')) {
-          scopeSet.add('workspaces:write');
-        } else {
-          summary.errors.push(`${ws.name} : ${msg}`);
-        }
-      }
-    }
-
-    for (const b of hubRes.boards) {
-      try {
-        const res: any = await monday.api(
-          `mutation ($bId: ID!, $uids: [ID!]!) {
-            add_users_to_board(board_id: $bId, user_ids: $uids, kind: subscriber) { id }
-          }`,
-          { variables: { bId: b.id, uids: [targetUser.id] } }
-        );
-        if (res?.errors?.length) {
-          const msg = res.errors[0]?.message || 'Erreur tableau';
-          const sc = detectMissingScope(msg);
-          if (sc) scopeSet.add(sc.includes('boards') ? 'boards:write' : sc);
-          else summary.errors.push(`${b.name} : ${msg}`);
-        } else {
-          summary.addedBoards.push(b.name);
-        }
-      } catch (err: any) {
-        const msg = err?.message || String(err);
-        if (msg.toLowerCase().includes('board') || msg.toLowerCase().includes('scope')) {
-          scopeSet.add('boards:write');
-        } else {
-          summary.errors.push(`${b.name} : ${msg}`);
-        }
-      }
-    }
+    // AJOUT : pré-contrôle propre (saute les espaces ouverts, les déjà abonnés, et explique les tableaux privés)
+    await addWorkspacesAndBoardsSafely(monday, targetUser, hubRes.workspaces, hubRes.boards, summary, scopeSet);
   } else if (params.allowRemovals !== false && !isTargetAdmin) {
     // RETRAIT SÉCURISÉ : uniquement les tableaux/espaces qui ne sont requis par AUCUN autre Hub actif !
     const { boardMap: stillNeededBoards, wsMap: stillNeededWs } = collectDesiredResources(
@@ -405,53 +526,14 @@ export async function syncAllAllowedHubsForUser(
   const { boardMap, wsMap } = collectDesiredResources(params.permissions);
   const scopeSet = new Set<string>();
 
-  for (const ws of wsMap.values()) {
-    try {
-      const res: any = await monday.api(
-        `mutation ($wsId: ID!, $uids: [ID!]!) {
-          add_users_to_workspace(workspace_id: $wsId, user_ids: $uids, kind: subscriber) { id }
-        }`,
-        { variables: { wsId: ws.id, uids: [targetUser.id] } }
-      );
-      if (res?.errors?.length) {
-        const msg = res.errors[0]?.message || 'Erreur workspace';
-        const sc = detectMissingScope(msg);
-        if (sc) scopeSet.add(sc.includes('workspaces') ? 'workspaces:write' : sc);
-        else summary.errors.push(`${ws.name} : ${msg}`);
-      } else {
-        summary.addedWorkspaces.push(ws.name);
-      }
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      const sc = detectMissingScope(msg);
-      if (sc) scopeSet.add('workspaces:write');
-      else summary.errors.push(`${ws.name} : ${msg}`);
-    }
-  }
-
-  for (const b of boardMap.values()) {
-    try {
-      const res: any = await monday.api(
-        `mutation ($bId: ID!, $uids: [ID!]!) {
-          add_users_to_board(board_id: $bId, user_ids: $uids, kind: subscriber) { id }
-        }`,
-        { variables: { bId: b.id, uids: [targetUser.id] } }
-      );
-      if (res?.errors?.length) {
-        const msg = res.errors[0]?.message || 'Erreur tableau';
-        const sc = detectMissingScope(msg);
-        if (sc) scopeSet.add(sc.includes('boards') ? 'boards:write' : sc);
-        else summary.errors.push(`${b.name} : ${msg}`);
-      } else {
-        summary.addedBoards.push(b.name);
-      }
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      const sc = detectMissingScope(msg);
-      if (sc) scopeSet.add('boards:write');
-      else summary.errors.push(`${b.name} : ${msg}`);
-    }
-  }
+  await addWorkspacesAndBoardsSafely(
+    monday,
+    targetUser,
+    Array.from(wsMap.values()),
+    Array.from(boardMap.values()),
+    summary,
+    scopeSet
+  );
 
   summary.missingScopes = Array.from(scopeSet);
   return summary;
