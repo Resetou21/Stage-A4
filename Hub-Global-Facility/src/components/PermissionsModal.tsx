@@ -296,7 +296,7 @@ export default function PermissionsModal({
         if (nextVal && acc?.isViewOnly && writeHubs.includes(hubKey)) {
           setSyncNotice({
             type: 'warn',
-            text: `${feedback.text} — 👁️ ${row.userName} est « Observateur » (lecture seule) sur Monday : s’il/elle doit saisir ou importer des données, passez son rôle en « Utilisateur » via Rôles Monday.`,
+            text: `${feedback.text} — 👁️ ${row.userName} est « Observateur » (lecture seule) sur Monday : s’il/elle doit saisir ou importer des données, passez son rôle en « Utilisateur » dans l’administration Monday.`,
             missingScopes: feedback.missingScopes,
           });
         } else {
@@ -509,29 +509,6 @@ export default function PermissionsModal({
               {syncingDirectory ? <Loader2 size={13} className="animate-spin" /> : <UserPlus size={13} />}
               <span>Sync comptes Monday</span>
             </button>
-
-            <a
-              href="https://groupefacility.monday.com/admin/users"
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Basculer un compte Observateur en Utilisateur dans l'administration Monday"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '6px 11px',
-                borderRadius: '9px',
-                border: '1px solid rgba(254, 243, 199, 0.35)',
-                backgroundColor: 'rgba(247, 172, 55, 0.18)',
-                color: '#FEF3C7',
-                fontSize: '11.5px',
-                fontWeight: 800,
-                textDecoration: 'none',
-              }}
-            >
-              <span>Rôles Monday</span>
-              <ExternalLink size={12} />
-            </a>
 
             <a
               href={PERMISSIONS_BOARD_URL}

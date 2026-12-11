@@ -1399,7 +1399,11 @@ export default function App() {
 
             {/* ONGLET INDICATEURS QHSE (11 graphiques complets) */}
             {activeTab === 'indicateurs' && (
-              <IndicateursQhseSection accidents={data.accidents} paItems={data.paItems} />
+              <IndicateursQhseSection
+                accidents={data.accidents}
+                paItems={data.paItems}
+                onSelectAccident={(a) => setSelectedAt(a)}
+              />
             )}
 
             {/* ONGLET PLANS DE PRÉVENTION (PDP) */}
