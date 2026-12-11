@@ -19,6 +19,7 @@ interface FacilitySelectProps {
   disabled?: boolean;
   compact?: boolean;
   usePortal?: boolean;
+  variant?: 'light' | 'dark';
 }
 
 export default function FacilitySelect({
@@ -32,6 +33,7 @@ export default function FacilitySelect({
   disabled = false,
   compact = false,
   usePortal = true,
+  variant = 'light',
 }: FacilitySelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -272,25 +274,47 @@ export default function FacilitySelect({
         onClick={() => {
           if (!disabled) setOpen((prev) => !prev);
         }}
-        style={{
-          width: '100%',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: compact ? '6px' : '8px',
-          padding: compact ? '5px 9px' : '7px 11px',
-          borderRadius: compact ? '8px' : '10px',
-          border: open ? '1.5px solid #39A9DC' : '1px solid #B7D8EA',
-          backgroundColor: disabled ? '#F1F5F9' : open ? '#FFFFFF' : '#F4F9FC',
-          boxShadow: open ? '0 0 0 3px rgba(57, 169, 220, 0.16)' : 'none',
-          color: disabled ? '#94A3B8' : '#1B4565',
-          fontSize: compact ? '11.5px' : '12px',
-          fontWeight: 700,
-          cursor: disabled ? 'not-allowed' : 'pointer',
-          opacity: disabled ? 0.65 : 1,
-          transition: 'all 0.16s ease',
-          textAlign: 'left',
-        }}
+        style={
+          variant === 'dark'
+            ? {
+                width: '100%',
+                height: compact ? '34px' : '38px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: compact ? '6px' : '8px',
+                padding: compact ? '0 10px' : '0 12px',
+                borderRadius: '9px',
+                border: open ? '1.5px solid rgba(255,255,255,0.65)' : '1px solid rgba(255,255,255,0.28)',
+                backgroundColor: open ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.14)',
+                color: '#FFFFFF',
+                fontSize: compact ? '12px' : '12.5px',
+                fontWeight: 800,
+                cursor: disabled ? 'not-allowed' : 'pointer',
+                opacity: disabled ? 0.65 : 1,
+                transition: 'all 0.16s ease',
+                textAlign: 'left',
+              }
+            : {
+                width: '100%',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: compact ? '6px' : '8px',
+                padding: compact ? '5px 9px' : '7px 11px',
+                borderRadius: compact ? '8px' : '10px',
+                border: open ? '1.5px solid #39A9DC' : '1px solid #B7D8EA',
+                backgroundColor: disabled ? '#F1F5F9' : open ? '#FFFFFF' : '#F4F9FC',
+                boxShadow: open ? '0 0 0 3px rgba(57, 169, 220, 0.16)' : 'none',
+                color: disabled ? '#94A3B8' : '#1B4565',
+                fontSize: compact ? '11.5px' : '12px',
+                fontWeight: 700,
+                cursor: disabled ? 'not-allowed' : 'pointer',
+                opacity: disabled ? 0.65 : 1,
+                transition: 'all 0.16s ease',
+                textAlign: 'left',
+              }
+        }
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', minWidth: 0, overflow: 'hidden' }}>
           {icon && <span style={{ display: 'inline-flex', flexShrink: 0 }}>{icon}</span>}
@@ -300,7 +324,7 @@ export default function FacilitySelect({
         </span>
         <ChevronDown
           size={compact ? 13 : 14}
-          color={disabled ? '#94A3B8' : '#3989B7'}
+          color={variant === 'dark' ? '#FFFFFF' : disabled ? '#94A3B8' : '#3989B7'}
           style={{
             flexShrink: 0,
             transform: open ? 'rotate(180deg)' : 'rotate(0deg)',

@@ -18,6 +18,7 @@ import {
   InboxSeverity,
   isInboxItemVisibleForHubs,
 } from '../services/inboxService';
+import FacilitySelect from './FacilitySelect';
 
 interface AlertesGlobalViewProps {
   monday: any;
@@ -445,65 +446,41 @@ export default function AlertesGlobalView({
             Toutes les personnes
           </button>
 
-          <select
+          <FacilitySelect
+            compact
+            searchable
+            minWidth="195px"
             value={effectivePersonFilter === '__ME__' ? 'ALL' : effectivePersonFilter}
-            onChange={(e) => setSelectedPerson(e.target.value)}
-            style={{
-              padding: '6px 10px',
-              borderRadius: '9px',
-              border: '1px solid #CBD5E1',
-              backgroundColor: '#F8FAFC',
-              color: '#1B4565',
-              fontSize: '12px',
-              fontWeight: 700,
-              outline: 'none',
-            }}
-          >
-            <option value="ALL">Personne concernée : Toutes</option>
-            {availablePersons.map(([name]) => (
-              <option key={name} value={name}>{name}</option>
-            ))}
-          </select>
+            onChange={(val) => setSelectedPerson(val)}
+            options={[
+              { value: 'ALL', label: 'Personne concernée : Toutes' },
+              ...availablePersons.map(([name, count]) => ({ value: name, label: name, badge: String(count) })),
+            ]}
+          />
 
-          <select
+          <FacilitySelect
+            compact
+            minWidth="195px"
             value={selectedHub}
-            onChange={(e) => setSelectedHub(e.target.value)}
-            style={{
-              padding: '6px 10px',
-              borderRadius: '9px',
-              border: '1px solid #CBD5E1',
-              backgroundColor: '#F8FAFC',
-              color: '#1B4565',
-              fontSize: '12px',
-              fontWeight: 700,
-              outline: 'none',
-            }}
-          >
-            <option value="ALL">Hub : Tous mes Hubs affichés</option>
-            {availableHubs.map((h) => (
-              <option key={h} value={h}>{h}</option>
-            ))}
-          </select>
+            onChange={(val) => setSelectedHub(val)}
+            options={[
+              { value: 'ALL', label: 'Hub : Tous mes Hubs affichés' },
+              ...availableHubs.map((h) => ({ value: h, label: h })),
+            ]}
+          />
 
-          <select
+          <FacilitySelect
+            compact
+            minWidth="150px"
             value={selectedSev}
-            onChange={(e) => setSelectedSev(e.target.value)}
-            style={{
-              padding: '6px 10px',
-              borderRadius: '9px',
-              border: '1px solid #CBD5E1',
-              backgroundColor: '#F8FAFC',
-              color: '#1B4565',
-              fontSize: '12px',
-              fontWeight: 700,
-              outline: 'none',
-            }}
-          >
-            <option value="ALL">Gravité : Toutes</option>
-            <option value="critical">Critiques</option>
-            <option value="warning">À suivre</option>
-            <option value="info">Informations</option>
-          </select>
+            onChange={(val) => setSelectedSev(val)}
+            options={[
+              { value: 'ALL', label: 'Gravité : Toutes' },
+              { value: 'critical', label: 'Critiques' },
+              { value: 'warning', label: 'À suivre' },
+              { value: 'info', label: 'Informations' },
+            ]}
+          />
         </div>
 
         <div style={{ position: 'relative', flex: '0 1 260px', minWidth: '180px' }}>

@@ -266,6 +266,7 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
     }
     demoBoard: boards(ids: [${BDESE_DEMO_BOARD_ID}]) {
       items_page(limit: 500) {
+        cursor
         items {
           id
           name
@@ -293,10 +294,29 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
 
   const mBoard = res?.data?.monthlyBoard?.[0];
   const aBoard = res?.data?.annualBoard?.[0];
-  const dBoard = res?.data?.demoBoard?.[0];
+  const dPage = res?.data?.demoBoard?.[0]?.items_page;
   const absPage = res?.data?.absencesBoard?.[0]?.items_page;
 
-  // Pagination transparente si le tableau Absentéisme dépasse 500 lignes (multi-années)
+  // Pagination transparente multi-années (2026, 2027, 2028+...) pour Démographie & Absentéisme
+  const rawDemoItems: any[] = [...(dPage?.items || [])];
+  let demoCursor: string | null = dPage?.cursor || null;
+  let demoGuard = 0;
+  while (demoCursor && demoGuard < 10) {
+    demoGuard++;
+    const nextRes: any = await monday.api(
+      `query ($cursor: String!) {
+        next_items_page(limit: 500, cursor: $cursor) {
+          cursor
+          items { id name group { id title } column_values { id text } }
+        }
+      }`,
+      { variables: { cursor: demoCursor } }
+    );
+    const nextPage = nextRes?.data?.next_items_page;
+    if (nextPage?.items?.length) rawDemoItems.push(...nextPage.items);
+    demoCursor = nextPage?.cursor || null;
+  }
+
   const rawAbsenceItems: any[] = [...(absPage?.items || [])];
   let absCursor: string | null = absPage?.cursor || null;
   let absGuard = 0;
@@ -385,7 +405,7 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
     }
   >();
 
-  for (const it of dBoard?.items_page?.items || []) {
+  for (const it of rawDemoItems) {
     const map = new Map<string, any>();
     (it.column_values || []).forEach((c: any) => map.set(c.id, c));
     const yr = parseNum(map.get(BDESE_DEMO_COLS.year));
@@ -623,6 +643,7 @@ async function fetchBoardKeys(
   colIds: string[]
 ): Promise<{
   groupsByYear: Record<number, string>;
+  groupsByTitle: Record<string, string>;
   items: Array<{ id: string; name: string; cols: Record<string, string> }>;
 }> {
   const colFilter = colIds.length > 0 ? `(ids: [${colIds.map((c) => `"${c}"`).join(', ')}])` : '';
@@ -630,6 +651,7 @@ async function fetchBoardKeys(
     boards(ids: [${boardId}]) {
       groups { id title }
       items_page(limit: 500) {
+        cursor
         items {
           id
           name
@@ -640,18 +662,61 @@ async function fetchBoardKeys(
   }`);
   const board = res?.data?.boards?.[0];
   const groupsByYear: Record<number, string> = {};
+  const groupsByTitle: Record<string, string> = {};
   for (const g of board?.groups || []) {
-    const m = String(g.title || '').match(/\b(202\d|203\d)\b/);
+    const title = String(g.title || '').trim();
+    groupsByTitle[title.toLowerCase()] = String(g.id);
+    const m = title.match(/\b(202\d|203\d)\b/);
     if (m) groupsByYear[Number(m[1])] = String(g.id);
   }
-  const items = (board?.items_page?.items || []).map((it: any) => {
+
+  const rawItems: any[] = [...(board?.items_page?.items || [])];
+  let cursor: string | null = board?.items_page?.cursor || null;
+  let guard = 0;
+  while (cursor && guard < 15) {
+    guard++;
+    const nextRes: any = await monday.api(
+      `query ($cursor: String!) {
+        next_items_page(limit: 500, cursor: $cursor) {
+          cursor
+          items { id name column_values${colFilter} { id text } }
+        }
+      }`,
+      { variables: { cursor } }
+    );
+    const page = nextRes?.data?.next_items_page;
+    if (page?.items?.length) rawItems.push(...page.items);
+    cursor = page?.cursor || null;
+  }
+
+  const items = rawItems.map((it: any) => {
     const cols: Record<string, string> = {};
     (it.column_values || []).forEach((c: any) => {
       cols[c.id] = String(c.text || '').trim();
     });
     return { id: String(it.id), name: String(it.name || ''), cols };
   });
-  return { groupsByYear, items };
+  return { groupsByYear, groupsByTitle, items };
+}
+
+async function ensureNamedGroup(
+  monday: any,
+  boardId: string,
+  groupsByTitle: Record<string, string>,
+  targetTitle: string,
+  fallbackId: string
+): Promise<string> {
+  const key = targetTitle.trim().toLowerCase();
+  if (groupsByTitle[key]) return groupsByTitle[key];
+  const res: any = await monday.api(
+    `mutation ($boardId: ID!, $name: String!) {
+      create_group(board_id: $boardId, group_name: $name) { id }
+    }`,
+    { variables: { boardId, name: targetTitle } }
+  );
+  const newId = res?.data?.create_group?.id ? String(res.data.create_group.id) : fallbackId;
+  groupsByTitle[key] = newId;
+  return newId;
 }
 
 async function runBatchedUpsert(
@@ -670,7 +735,10 @@ async function runBatchedUpsert(
           : `  c${j}: create_item(board_id: ${boardId}, group_id: ${gStr(r.groupId)}, item_name: ${gStr(r.name)}, column_values: ${gJson(r.cols)}) { id }`
       )
       .join('\n');
-    await monday.api(`mutation {\n${statements}\n}`);
+    const res: any = await monday.api(`mutation {\n${statements}\n}`);
+    if (res?.errors?.length) {
+      throw new Error(res.errors[0]?.message || 'Erreur lors de la synchronisation par lots Monday.');
+    }
     count += chunk.length;
   }
   return count;
@@ -698,10 +766,33 @@ export async function upsertBdeseImport(
     .forEach((m) => updatedYearMonths.set(m.month, m));
 
   // 1. Tableau intermédiaire Mensuel (5109854819)
-  if (parsed.monthly.length > 0) {
-    options?.onProgress?.(`Mise à jour du suivi mensuel (${parsed.monthly.length} mois)…`);
+  // Fusionne aussi les heures théoriques (Tableau des salariés) sur les mois déjà importés pour cette année !
+  const monthsToUpsertMap = new Map<number, BdeseMonthlyRecord>();
+  for (const rec of parsed.monthly) {
+    monthsToUpsertMap.set(rec.month, rec);
+  }
+  if (parsed.heuresTheoByMonth) {
+    for (const [mStr, hTheoVal] of Object.entries(parsed.heuresTheoByMonth)) {
+      const mNum = Number(mStr);
+      if (!monthsToUpsertMap.has(mNum) && hTheoVal > 0) {
+        const existingRec = existingMonthMap.get(`${year}-${mNum}`);
+        if (existingRec) {
+          monthsToUpsertMap.set(mNum, {
+            year,
+            month: mNum,
+            name: existingRec.name,
+            hTheo: hTheoVal,
+          });
+        }
+      }
+    }
+  }
+  const monthsToUpsert = Array.from(monthsToUpsertMap.values()).sort((a, b) => a.month - b.month);
+
+  if (monthsToUpsert.length > 0) {
+    options?.onProgress?.(`Mise à jour du suivi mensuel (${monthsToUpsert.length} mois)…`);
     const groupId = await ensureBoardYearGroup(monday, BDESE_MONTHLY_BOARD_ID, year, groupsCopy);
-    for (const rec of parsed.monthly) {
+    for (const rec of monthsToUpsert) {
       const prev = existingMonthMap.get(`${rec.year}-${rec.month}`);
       const merged: BdeseMonthlyRecord = {
         ...(prev || {}),
@@ -1126,6 +1217,28 @@ export async function upsertBdeseImport(
             it.id,
           ])
         );
+        // Créer automatiquement des groupes dédiés par exercice (ex: "Salariés Actifs (2027)" / "Salariés Sortis (2027)")
+        const activeGroupId =
+          year === 2026
+            ? BDESE_EMPLOYEES_GROUPS.active
+            : await ensureNamedGroup(
+                monday,
+                BDESE_EMPLOYEES_BOARD_ID,
+                snap.groupsByTitle,
+                `Salariés Actifs (${year})`,
+                BDESE_EMPLOYEES_GROUPS.active
+              );
+        const exitedGroupId =
+          year === 2026
+            ? BDESE_EMPLOYEES_GROUPS.exited
+            : await ensureNamedGroup(
+                monday,
+                BDESE_EMPLOYEES_BOARD_ID,
+                snap.groupsByTitle,
+                `Salariés Sortis (${year})`,
+                BDESE_EMPLOYEES_GROUPS.exited
+              );
+
         const empRows = parsed.employees.map((e: BdeseEmployeeRow) => {
           const cols: Record<string, any> = {
             [BDESE_EMPLOYEES_COLS.year]: String(e.year),
@@ -1156,7 +1269,7 @@ export async function upsertBdeseImport(
           if (e.sortie) cols[BDESE_EMPLOYEES_COLS.sortie] = { date: e.sortie };
           return {
             existingId: existingEmpMap.get(`${e.year}|${e.code.toUpperCase()}`),
-            groupId: e.isActive ? BDESE_EMPLOYEES_GROUPS.active : BDESE_EMPLOYEES_GROUPS.exited,
+            groupId: e.isActive ? activeGroupId : exitedGroupId,
             name: e.nom,
             cols,
           };

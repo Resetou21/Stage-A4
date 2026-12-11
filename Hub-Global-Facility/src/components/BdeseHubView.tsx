@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import HubTabBar, { HubTabItem } from './HubTabBar';
+import FacilitySelect from './FacilitySelect';
 import {
   AbsenceMotifEntry,
   BdeseAnnualRecord,
@@ -30,6 +31,7 @@ import {
   BdeseParseResult,
   FRENCH_MONTHS,
   parseBdeseFiles,
+  retargetBdeseParseYear,
 } from '../services/bdeseParser';
 import {
   BDESE_ABSENCES_BOARD_ID,
@@ -337,6 +339,10 @@ export default function BdeseHubView({
       setSelectedYear(availableYears[0]);
     }
   }, [availableYears, selectedYear]);
+
+  useEffect(() => {
+    setSelectedAbsMonth('all');
+  }, [selectedYear]);
 
   const yearMonthly: BdeseMonthlyRecord[] = useMemo(
     () => data.monthly.filter((m) => m.year === selectedYear).sort((a, b) => a.month - b.month),
@@ -1254,29 +1260,14 @@ export default function BdeseHubView({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
-          <select
-            value={selectedYear}
-            onChange={(e) => setSelectedYear(Number(e.target.value))}
-            aria-label="Année BDESE"
-            style={{
-              height: '34px',
-              padding: '0 10px',
-              borderRadius: '9px',
-              border: '1px solid rgba(255,255,255,0.28)',
-              backgroundColor: 'rgba(255,255,255,0.14)',
-              color: '#FFFFFF',
-              fontSize: '12px',
-              fontWeight: 800,
-              cursor: 'pointer',
-              outline: 'none',
-            }}
-          >
-            {availableYears.map((y) => (
-              <option key={y} value={y} style={{ color: '#1B4565' }}>
-                Année {y}
-              </option>
-            ))}
-          </select>
+          <FacilitySelect
+            variant="dark"
+            compact
+            minWidth="126px"
+            value={String(selectedYear)}
+            onChange={(val) => setSelectedYear(Number(val))}
+            options={availableYears.map((y) => ({ value: String(y), label: `Année ${y}` }))}
+          />
 
           <button
             type="button"
@@ -1550,8 +1541,27 @@ export default function BdeseHubView({
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                <div style={{ fontSize: '13px', fontWeight: 900, color: '#1B4565' }}>
-                  Aperçu détecté — Exercice {parseResult.year} ({parseResult.detectedFiles.length} fichier(s))
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 900, color: '#1B4565' }}>
+                    Aperçu détecté ({parseResult.detectedFiles.length} fichier(s)) — Exercice :
+                  </div>
+                  <FacilitySelect
+                    compact
+                    minWidth="112px"
+                    value={String(parseResult.year)}
+                    onChange={(val) => setParseResult((prev) => (prev ? retargetBdeseParseYear(prev, Number(val)) : prev))}
+                    options={Array.from(
+                      new Set([
+                        ...availableYears,
+                        parseResult.year,
+                        new Date().getFullYear(),
+                        new Date().getFullYear() + 1,
+                        new Date().getFullYear() + 2,
+                      ])
+                    )
+                      .sort((a, b) => b - a)
+                      .map((y) => ({ value: String(y), label: `Année ${y}` }))}
+                  />
                 </div>
                 <button
                   type="button"

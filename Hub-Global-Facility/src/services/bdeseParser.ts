@@ -231,10 +231,54 @@ export interface BdeseParseResult {
   }>;
   monthly: BdeseMonthlyRecord[];
   annual?: BdeseAnnualRecord;
+  heuresTheoByMonth?: Record<number, number>;
   contracts: BdeseContractRow[];
   absences: BdeseAbsenceRow[];
   employees: BdeseEmployeeRow[];
   warnings: string[];
+}
+
+/**
+ * Permet de changer l'année cible d'un import avant synchronisation Monday
+ * (ex: clôture de l'exercice 2027 importée en janvier 2028 avec un fichier sans année dans le nom).
+ */
+export function retargetBdeseParseYear(parsed: BdeseParseResult, targetYear: number): BdeseParseResult {
+  if (!targetYear || targetYear === parsed.year) return parsed;
+  const monthName = (m: number) => `${FRENCH_MONTHS[m - 1]?.name || `Mois ${m}`} ${targetYear}`;
+  return {
+    ...parsed,
+    year: targetYear,
+    monthly: parsed.monthly.map((m) => ({
+      ...m,
+      year: targetYear,
+      name: monthName(m.month),
+    })),
+    annual: parsed.annual
+      ? {
+          ...parsed.annual,
+          year: targetYear,
+          name: `BDESE ${targetYear}`,
+          detail: {
+            ...parsed.annual.detail,
+            sourceYear: targetYear,
+          },
+        }
+      : undefined,
+    contracts: parsed.contracts.map((c) => ({
+      ...c,
+      year: targetYear,
+      monthLabel: monthName(c.month),
+    })),
+    absences: parsed.absences.map((a) => ({
+      ...a,
+      year: targetYear,
+      monthLabel: monthName(a.month),
+    })),
+    employees: parsed.employees.map((e) => ({
+      ...e,
+      year: targetYear,
+    })),
+  };
 }
 
 export const FRENCH_MONTHS = [
@@ -645,6 +689,21 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
     }
   }
 
+  // Si aucune année dans le nom de fichier (ex: "Tableau des salariés.xlsx" seul), déduire depuis les dates de sortie
+  if (!detectedYear && employeesRawRows && employeesRawRows.length > 0) {
+    const cSor = findCol(salariesHeader, [(x) => x.includes('SORTIE') && !x.includes('MOTIF')], 10);
+    const yearCounts = new Map<number, number>();
+    for (const r of employeesRawRows) {
+      const iso = excelDateToIso(r[cSor]);
+      if (iso && iso.length >= 4) {
+        const y = Number(iso.slice(0, 4));
+        if (y >= 2024 && y <= 2039) yearCounts.set(y, (yearCounts.get(y) || 0) + 1);
+      }
+    }
+    const topYr = Array.from(yearCounts.entries()).sort((a, b) => b[1] - a[1])[0];
+    if (topYr) detectedYear = topYr[0];
+  }
+
   const year = detectedYear || new Date().getFullYear();
 
   // Normaliser l'année sur contracts / absences au cas où certains noms de fichiers n'avaient pas l'année
@@ -977,11 +1036,17 @@ export async function parseBdeseFiles(files: File[]): Promise<BdeseParseResult> 
     };
   }
 
+  const heuresTheoObj: Record<number, number> = {};
+  heuresTheoByMonth.forEach((val, mo) => {
+    heuresTheoObj[mo] = val;
+  });
+
   return {
     year,
     detectedFiles,
     monthly,
     annual,
+    ...(Object.keys(heuresTheoObj).length > 0 ? { heuresTheoByMonth: heuresTheoObj } : {}),
     contracts,
     absences,
     employees,

@@ -2295,18 +2295,16 @@ export default function ProspectionCampaignsView({
                         <label style={{ display: 'block', fontSize: '10.5px', fontWeight: 800, color: '#475569', marginBottom: '3px' }}>
                           {f.label}
                         </label>
-                        <select
+                        <FacilitySelect
+                          compact
+                          minWidth="100%"
                           value={importMapping[f.key]}
-                          onChange={(e) => setImportMapping({ ...importMapping, [f.key]: e.target.value })}
-                          style={{ width: '100%', height: '32px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '11.5px', padding: '0 6px' }}
-                        >
-                          <option value="">— Ignorer —</option>
-                          {importRaw.headers.map((h) => (
-                            <option key={h} value={h}>
-                              {h}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(val) => setImportMapping({ ...importMapping, [f.key]: val })}
+                          options={[
+                            { value: '', label: '— Ignorer —' },
+                            ...importRaw.headers.map((h) => ({ value: h, label: h })),
+                          ]}
+                        />
                       </div>
                     ))}
                   </div>
@@ -2316,37 +2314,30 @@ export default function ProspectionCampaignsView({
                       <label style={{ display: 'block', fontSize: '11px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
                         Campagne de destination
                       </label>
-                      <select
+                      <FacilitySelect
+                        minWidth="100%"
                         value={importCampaignId}
-                        onChange={(e) => {
-                          setImportCampaignId(e.target.value);
-                          const c = campaignsById.get(e.target.value);
+                        onChange={(val) => {
+                          setImportCampaignId(val);
+                          const c = campaignsById.get(val);
                           if (c) setImportParcoursId(c.parcoursId);
                         }}
-                        style={{ width: '100%', height: '36px', borderRadius: '9px', border: '1px solid #CBD5E1', padding: '0 8px', fontSize: '12.5px' }}
-                      >
-                        {campaignsList.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
+                        options={campaignsList.map((c) => ({ value: c.id, label: c.name }))}
+                      />
                     </div>
                     <div>
                       <label style={{ display: 'block', fontSize: '11px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
                         Parcours par défaut
                       </label>
-                      <select
+                      <FacilitySelect
+                        minWidth="100%"
                         value={importParcoursId}
-                        onChange={(e) => setImportParcoursId(e.target.value)}
-                        style={{ width: '100%', height: '36px', borderRadius: '9px', border: '1px solid #CBD5E1', padding: '0 8px', fontSize: '12.5px' }}
-                      >
-                        {parcoursList.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} ({p.steps.length} étapes)
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => setImportParcoursId(val)}
+                        options={parcoursList.map((p) => ({
+                          value: p.id,
+                          label: `${p.name} (${p.steps.length} étapes)`,
+                        }))}
+                      />
                     </div>
                   </div>
 
