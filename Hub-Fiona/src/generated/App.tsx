@@ -416,9 +416,6 @@ export default function App() {
                 <h1 className="truncate text-base font-extrabold tracking-tight text-[#0B2D48] sm:text-lg">
                   Hub QHSE
                 </h1>
-                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-800 border border-amber-300">
-                  TEST
-                </span>
               </div>
               <p className="truncate text-xs font-medium text-slate-500">
                 Suivi Sécurité, Accidents AT/MP &amp; Plan d&apos;Action QSE
