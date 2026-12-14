@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { SecureStorage } from '@mondaycom/apps-sdk';
 import { mondayGraphQL } from '../services/monday';
 import { sendCustomHtmlEmail } from '../services/brevo';
 import { getSecret } from '../config/secrets';
@@ -10,6 +11,13 @@ export const sanitairePublicRouter = Router();
 const BOARD_SITES_ID = '5110133797';
 const BOARD_PASSAGES_ID = '5110133798';
 const BOARD_ANOMALIES_ID = '5110133801';
+
+// Annuaire Salariés Groupe Facility (lecture seule des salariés "En poste")
+const BOARD_SALARIES_ID = '5108574616';
+const SALARIE_STATUT_COL = 'color_mm9ea1d9';
+
+// Stockage persistant des agents autorisés sur la tournée sanitaire (géré depuis le Hub par Émilie / Animatrices)
+const KEY_AGENTS_CONFIG = 'sanitaire_agents_config_v1';
 
 const SITE_COL = {
   code: 'text_mma1pys9',
@@ -111,6 +119,199 @@ export interface SanitairePassageDto {
   commentaire: string;
 }
 
+export interface SanitaireAnomalyDto {
+  id: string;
+  name: string;
+  code: string;
+  sanitaire: string;
+  secteur: string;
+  type: string;
+  detail: string;
+  statut: string;
+  date: string;
+  displayDate: string;
+  heure: string;
+  salarie: string;
+  commentaire: string;
+  isTag: boolean;
+  isYesterday: boolean;
+  isToday: boolean;
+}
+
+export interface SanitaireAgentsConfig {
+  mode: 'custom' | 'all_active';
+  agents: string[];
+  allowFreeText: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+const DEFAULT_AGENTS_CONFIG: SanitaireAgentsConfig = {
+  mode: 'all_active',
+  agents: [],
+  allowFreeText: true,
+  updatedAt: '',
+};
+
+// ============================================================================
+// STOCKAGE AGENTS TOURNÉE (SecureStorage + fallback mémoire)
+// ============================================================================
+
+const memoryKv = new Map<string, unknown>();
+let storageInstance: InstanceType<typeof SecureStorage> | null | undefined = undefined;
+
+function getStorage(): InstanceType<typeof SecureStorage> | null {
+  if (storageInstance !== undefined) return storageInstance;
+  try {
+    storageInstance = new SecureStorage();
+    return storageInstance;
+  } catch {
+    storageInstance = null;
+    return null;
+  }
+}
+
+async function loadAgentsConfig(): Promise<SanitaireAgentsConfig> {
+  const st = getStorage();
+  if (st) {
+    try {
+      const raw = await st.get<SanitaireAgentsConfig>(KEY_AGENTS_CONFIG);
+      if (raw && typeof raw === 'object') {
+        return {
+          mode: raw.mode === 'custom' ? 'custom' : 'all_active',
+          agents: Array.isArray(raw.agents) ? raw.agents.map((s) => String(s || '').trim()).filter(Boolean) : [],
+          allowFreeText: raw.allowFreeText !== false,
+          updatedAt: String(raw.updatedAt || ''),
+          updatedBy: raw.updatedBy ? String(raw.updatedBy) : undefined,
+        };
+      }
+    } catch (err) {
+      logger.warn('SecureStorage.get sanitaire agents fallback mémoire', { err: String(err) });
+    }
+  }
+  const mem = memoryKv.get(KEY_AGENTS_CONFIG) as SanitaireAgentsConfig | undefined;
+  return mem || { ...DEFAULT_AGENTS_CONFIG };
+}
+
+async function saveAgentsConfig(cfg: SanitaireAgentsConfig): Promise<void> {
+  memoryKv.set(KEY_AGENTS_CONFIG, cfg);
+  const st = getStorage();
+  if (st) {
+    try {
+      await st.set(KEY_AGENTS_CONFIG, cfg as any);
+    } catch (err) {
+      logger.warn('SecureStorage.set sanitaire agents échec', { err: String(err) });
+    }
+  }
+}
+
+/**
+ * Transforme "TOBIE Emilie" ou "DA SILVA FERREIRA Fabiana" en "Emilie TOBIE" / "Fabiana DA SILVA FERREIRA"
+ * pour un affichage naturel par Prénom dans le sélecteur mobile.
+ */
+function formatSalarieDisplayName(rawName: string): string {
+  const cleaned = String(rawName || '')
+    .replace(/\s*\(test\)\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+
+  const tokens = cleaned.split(' ');
+  const upperPrefix: string[] = [];
+  let idx = 0;
+  while (idx < tokens.length) {
+    const t = tokens[idx];
+    const hasLetters = /[A-ZÀ-Ÿa-zà-ÿ]/.test(t);
+    if (hasLetters && t === t.toUpperCase()) {
+      upperPrefix.push(t);
+      idx++;
+    } else {
+      break;
+    }
+  }
+  const rest = tokens.slice(idx);
+  if (upperPrefix.length > 0 && rest.length > 0) {
+    return `${rest.join(' ')} ${upperPrefix.join(' ')}`;
+  }
+  return cleaned;
+}
+
+let cachedActiveSalaries: { ts: number; names: string[] } | null = null;
+const ACTIVE_SALARIES_TTL_MS = 5 * 60 * 1000;
+
+async function fetchActiveCompanySalaries(force = false): Promise<string[]> {
+  if (!force && cachedActiveSalaries && Date.now() - cachedActiveSalaries.ts < ACTIVE_SALARIES_TTL_MS) {
+    return cachedActiveSalaries.names;
+  }
+  try {
+    const data = await mondayGraphQL<{
+      boards: Array<{ items_page?: { items?: MondayRawItem[] } }>;
+    }>(
+      `query ($boardId: [ID!]!) {
+        boards(ids: $boardId) {
+          items_page(limit: 500) {
+            items {
+              id
+              name
+              column_values(ids: ["${SALARIE_STATUT_COL}"]) { id text }
+            }
+          }
+        }
+      }`,
+      { boardId: [BOARD_SALARIES_ID] }
+    );
+    const items = data.boards?.[0]?.items_page?.items || [];
+    const unique = new Set<string>();
+    for (const it of items) {
+      const statut = (it.column_values?.[0]?.text || '').trim().toLowerCase();
+      if (statut === 'sorti') continue;
+      const formatted = formatSalarieDisplayName(it.name);
+      if (formatted) unique.add(formatted);
+    }
+    const sorted = Array.from(unique).sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }));
+    cachedActiveSalaries = { ts: Date.now(), names: sorted };
+    return sorted;
+  } catch (err) {
+    logger.warn('Impossible de lire 👥 Liste des Salariés (5108574616) pour le select sanitaire', {
+      err: String(err),
+    });
+    return cachedActiveSalaries?.names || [];
+  }
+}
+
+async function resolveAgentsForDropdown(includeCompanyList = false): Promise<{
+  config: SanitaireAgentsConfig;
+  effectiveAgents: string[];
+  companyActiveAgents?: string[];
+}> {
+  const config = await loadAgentsConfig();
+  let companyAgents: string[] | undefined;
+
+  if (config.mode === 'custom' && config.agents.length > 0) {
+    const effective = Array.from(new Set(config.agents)).sort((a, b) =>
+      a.localeCompare(b, 'fr', { sensitivity: 'base' })
+    );
+    if (includeCompanyList) {
+      companyAgents = await fetchActiveCompanySalaries();
+    }
+    return { config, effectiveAgents: effective, companyActiveAgents: companyAgents };
+  }
+
+  companyAgents = await fetchActiveCompanySalaries();
+  const merged = Array.from(new Set([...companyAgents, ...config.agents])).sort((a, b) =>
+    a.localeCompare(b, 'fr', { sensitivity: 'base' })
+  );
+  return {
+    config,
+    effectiveAgents: merged,
+    companyActiveAgents: includeCompanyList ? companyAgents : undefined,
+  };
+}
+
+// ============================================================================
+// UTILITAIRES DATES & MAPPERS MONDAY
+// ============================================================================
+
 function getParisNow(): { isoDate: string; displayDate: string; hhmm: string; minutesOfDay: number } {
   const now = new Date();
   const fmtDate = new Intl.DateTimeFormat('en-CA', {
@@ -135,6 +336,19 @@ function getParisNow(): { isoDate: string; displayDate: string; hhmm: string; mi
     hhmm,
     minutesOfDay: (hh || 0) * 60 + (mm || 0),
   };
+}
+
+function getYesterdayIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+}
+
+function formatFrDate(iso: string): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso || '';
+  const [y, m, d] = iso.slice(0, 10).split('-');
+  return `${d}/${m}/${y}`;
 }
 
 function parseMinutes(hhmm: string): number | null {
@@ -215,6 +429,35 @@ function mapRawPassage(it: MondayRawItem): SanitairePassageDto {
   };
 }
 
+function mapRawAnomaly(it: MondayRawItem, todayIso: string, yesterdayIso: string): SanitaireAnomalyDto {
+  const m = new Map<string, string>();
+  for (const cv of it.column_values || []) {
+    m.set(cv.id, (cv.text || '').trim());
+  }
+  const type = m.get(ANOMALY_COL.type) || 'Anomalie';
+  const date = m.get(ANOMALY_COL.date) || '';
+  const detail = m.get(ANOMALY_COL.detail) || '';
+  const isTag = type.toLowerCase() === 'tag' || /\btag\b/i.test(detail);
+  return {
+    id: String(it.id),
+    name: (it.name || '').trim(),
+    code: (m.get(ANOMALY_COL.code) || '').toUpperCase(),
+    sanitaire: m.get(ANOMALY_COL.sanitaire) || it.name,
+    secteur: m.get(ANOMALY_COL.secteur) || '',
+    type,
+    detail,
+    statut: m.get(ANOMALY_COL.statut) || 'Nouveau',
+    date,
+    displayDate: formatFrDate(date),
+    heure: m.get(ANOMALY_COL.heure) || '',
+    salarie: m.get(ANOMALY_COL.salarie) || '',
+    commentaire: m.get(ANOMALY_COL.commentaire) || '',
+    isTag,
+    isYesterday: date === yesterdayIso,
+    isToday: date === todayIso,
+  };
+}
+
 async function fetchAllSites(): Promise<SanitaireSiteDto[]> {
   const data = await mondayGraphQL<{
     boards: Array<{ items_page?: { items?: MondayRawItem[] } }>;
@@ -249,6 +492,25 @@ async function fetchRecentPassages(): Promise<SanitairePassageDto[]> {
   );
   const items = data.boards?.[0]?.items_page?.items || [];
   return items.map(mapRawPassage);
+}
+
+async function fetchAllAnomalies(todayIso: string, yesterdayIso: string): Promise<SanitaireAnomalyDto[]> {
+  const data = await mondayGraphQL<{
+    boards: Array<{ items_page?: { items?: MondayRawItem[] } }>;
+  }>(
+    `query ($boardId: [ID!]!) {
+      boards(ids: $boardId) {
+        items_page(limit: 500) {
+          items { id name column_values { id text } }
+        }
+      }
+    }`,
+    { boardId: [BOARD_ANOMALIES_ID] }
+  );
+  const items = data.boards?.[0]?.items_page?.items || [];
+  return items
+    .map((it) => mapRawAnomaly(it, todayIso, yesterdayIso))
+    .sort((a, b) => `${b.date} ${b.heure}`.localeCompare(`${a.date} ${a.heure}`));
 }
 
 async function uploadBase64PhotoToMonday(params: {
@@ -292,19 +554,93 @@ async function uploadBase64PhotoToMonday(params: {
 }
 
 // ============================================================================
+// API GESTION DES AGENTS DE LA TOURNÉE SANITAIRE (pour Hub & mobile QR)
+// ============================================================================
+
+sanitairePublicRouter.get('/api/sanitaire/agents', async (_req: Request, res: Response) => {
+  try {
+    const data = await resolveAgentsForDropdown(true);
+    return res.status(200).json({
+      ok: true,
+      config: data.config,
+      effectiveAgents: data.effectiveAgents,
+      companyActiveAgents: data.companyActiveAgents || [],
+    });
+  } catch (err: any) {
+    logger.error('Erreur GET /api/sanitaire/agents', { message: err?.message });
+    return res.status(500).json({ ok: false, error: 'Impossible de charger la liste des agents.' });
+  }
+});
+
+sanitairePublicRouter.post('/api/sanitaire/agents', async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const prev = await loadAgentsConfig();
+
+    const mode: 'custom' | 'all_active' =
+      body.mode === 'custom'
+        ? 'custom'
+        : body.mode === 'all_active'
+          ? 'all_active'
+          : prev.mode;
+
+    const rawAgents: string[] = Array.isArray(body.agents)
+      ? body.agents.map((s: unknown) => String(s || '').trim()).filter(Boolean)
+      : prev.agents;
+
+    const dedupAgents = Array.from(new Set(rawAgents)).sort((a, b) =>
+      a.localeCompare(b, 'fr', { sensitivity: 'base' })
+    );
+
+    const nextCfg: SanitaireAgentsConfig = {
+      mode,
+      agents: dedupAgents,
+      allowFreeText: body.allowFreeText !== undefined ? Boolean(body.allowFreeText) : prev.allowFreeText,
+      updatedAt: new Date().toISOString(),
+      updatedBy: body.updatedBy ? String(body.updatedBy).trim() : prev.updatedBy,
+    };
+
+    await saveAgentsConfig(nextCfg);
+    const resolved = await resolveAgentsForDropdown(true);
+
+    return res.status(200).json({
+      ok: true,
+      config: resolved.config,
+      effectiveAgents: resolved.effectiveAgents,
+      companyActiveAgents: resolved.companyActiveAgents || [],
+    });
+  } catch (err: any) {
+    logger.error('Erreur POST /api/sanitaire/agents', { message: err?.message });
+    return res.status(500).json({ ok: false, error: 'Impossible de sauvegarder la liste des agents.' });
+  }
+});
+
+// ============================================================================
 // API JSON PUBLIQUE (mobile QR + Hub Global TEST)
 // ============================================================================
 
 sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: Response) => {
   try {
     const { isoDate, displayDate, hhmm } = getParisNow();
-    const [sites, passages] = await Promise.all([fetchAllSites(), fetchRecentPassages()]);
+    const yesterdayIso = getYesterdayIso(isoDate);
+    const [sites, passages, anomalies] = await Promise.all([
+      fetchAllSites(),
+      fetchRecentPassages(),
+      fetchAllAnomalies(isoDate, yesterdayIso),
+    ]);
     const todayPassages = passages.filter((p) => p.date === isoDate);
+    const openAnomaliesByCode: Record<string, number> = {};
+    for (const a of anomalies) {
+      if (a.statut !== 'Résolu') {
+        openAnomaliesByCode[a.code] = (openAnomaliesByCode[a.code] || 0) + 1;
+      }
+    }
     return res.status(200).json({
       ok: true,
       today: { isoDate, displayDate, hhmm },
       sites,
       todayPassages,
+      openAnomaliesByCode,
       top6: TOP_6_PRIORITIES,
     });
   } catch (err: any) {
@@ -317,7 +653,14 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
   try {
     const cleanCode = String(req.params.code || '').trim().toUpperCase();
     const { isoDate, displayDate, hhmm, minutesOfDay } = getParisNow();
-    const [sites, passages] = await Promise.all([fetchAllSites(), fetchRecentPassages()]);
+    const yesterdayIso = getYesterdayIso(isoDate);
+
+    const [sites, passages, anomalies, resolvedAgents] = await Promise.all([
+      fetchAllSites(),
+      fetchRecentPassages(),
+      fetchAllAnomalies(isoDate, yesterdayIso),
+      resolveAgentsForDropdown(false),
+    ]);
 
     const site = sites.find((s) => s.code === cleanCode);
     if (!site) {
@@ -342,24 +685,57 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
       }
     }
 
-    // Progression du secteur aujourd'hui (sites actifs, hors "Été uniquement" en hiver par défaut mais visible)
-    const sectorActiveSites = sites.filter(
-      (s) => s.secteur === site.secteur && s.statut === 'Actif'
-    );
+    // Anomalies & Tags en cours / de la veille sur ce sanitaire (Board 3, statut !== 'Résolu')
+    const openAnomalies = anomalies.filter((a) => a.code === site.code && a.statut !== 'Résolu');
+    const openTags = openAnomalies.filter((a) => a.isTag);
+    const openOtherAnomalies = openAnomalies.filter((a) => !a.isTag);
+
+    // Dernier jour précédent (la veille ou dernier passage antérieur à aujourd'hui) sur Board 2
+    const earlierPassages = passages
+      .filter((p) => p.code === site.code && p.date && p.date < isoDate)
+      .sort((a, b) => `${b.date} ${b.heure}`.localeCompare(`${a.date} ${a.heure}`));
+
+    let previousDay: {
+      date: string;
+      displayDate: string;
+      isYesterday: boolean;
+      passages: SanitairePassageDto[];
+    } | null = null;
+
+    if (earlierPassages.length > 0) {
+      const prevDate = earlierPassages[0].date;
+      const sameDayPassages = earlierPassages
+        .filter((p) => p.date === prevDate)
+        .sort((a, b) => a.passageNum - b.passageNum);
+      previousDay = {
+        date: prevDate,
+        displayDate: formatFrDate(prevDate),
+        isYesterday: prevDate === yesterdayIso,
+        passages: sameDayPassages,
+      };
+    }
+
+    // Progression du secteur aujourd'hui
+    const sectorActiveSites = sites.filter((s) => s.secteur === site.secteur && s.statut === 'Actif');
     const doneCodes = new Set(todayPassages.map((p) => p.code));
     const doneCount = sectorActiveSites.filter((s) => doneCodes.has(s.code)).length;
     const missingSites = sectorActiveSites.filter((s) => !doneCodes.has(s.code));
 
-    // Prochain sanitaire recommandé dans la boucle (après l'ordre du site actuel)
     const remainingAfter = missingSites.filter((s) => s.code !== site.code);
-    const nextInLoop =
-      remainingAfter.find((s) => s.ordre > site.ordre) || remainingAfter[0] || null;
+    const nextInLoop = remainingAfter.find((s) => s.ordre > site.ordre) || remainingAfter[0] || null;
 
     return res.status(200).json({
       ok: true,
-      today: { isoDate, displayDate, hhmm },
+      today: { isoDate, displayDate, hhmm, yesterdayIso },
       site,
       siteTodayPassages,
+      openAnomalies,
+      openTags,
+      openOtherAnomalies,
+      previousDay,
+      agents: resolvedAgents.effectiveAgents,
+      agentsMode: resolvedAgents.config.mode,
+      allowFreeTextAgent: resolvedAgents.config.allowFreeText,
       nextPassageNum,
       nextPassageLabel,
       alreadyCompletedAllPasses: siteTodayPassages.length >= 3,
@@ -369,7 +745,9 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
         doneCount,
         totalCount: sectorActiveSites.length,
         missingCount: missingSites.length,
-        nextSite: nextInLoop ? { code: nextInLoop.code, name: nextInLoop.name, ordre: nextInLoop.ordre, consigne: nextInLoop.consigne } : null,
+        nextSite: nextInLoop
+          ? { code: nextInLoop.code, name: nextInLoop.name, ordre: nextInLoop.ordre, consigne: nextInLoop.consigne }
+          : null,
       },
       top6: TOP_6_PRIORITIES,
     });
@@ -383,7 +761,13 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
   try {
     const cleanCode = String(req.params.code || '').trim().toUpperCase();
     const { isoDate, displayDate, hhmm } = getParisNow();
-    const [sites, passages] = await Promise.all([fetchAllSites(), fetchRecentPassages()]);
+    const yesterdayIso = getYesterdayIso(isoDate);
+
+    const [sites, passages, anomalies] = await Promise.all([
+      fetchAllSites(),
+      fetchRecentPassages(),
+      fetchAllAnomalies(isoDate, yesterdayIso),
+    ]);
 
     const site = sites.find((s) => s.code === cleanCode);
     if (!site) {
@@ -393,22 +777,29 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
     const body = req.body || {};
     const salarie = String(body.salarie || '').trim();
     if (!salarie) {
-      return res.status(400).json({ ok: false, error: 'Merci d’indiquer votre Nom et Prénom.' });
+      return res.status(400).json({ ok: false, error: 'Merci de sélectionner ou renseigner votre Prénom / Nom.' });
     }
 
     const siteTodayPassages = passages.filter((p) => p.date === isoDate && p.code === site.code);
     const requestedPass = Number(body.passageNum || 0);
     const passageNum =
-      requestedPass >= 1 && requestedPass <= 3
-        ? requestedPass
-        : Math.min(3, siteTodayPassages.length + 1);
+      requestedPass >= 1 && requestedPass <= 3 ? requestedPass : Math.min(3, siteTodayPassages.length + 1);
     const passageLabel = passageLabelFromNum(passageNum);
 
     const anomaliesArr: string[] = Array.isArray(body.anomalies)
       ? body.anomalies.map((x: unknown) => String(x || '').trim()).filter(Boolean)
       : [];
     const presenceSdf = Boolean(body.presenceSdf);
-    const tagSignale = Boolean(body.tagSignale);
+
+    // Nouveau statut tag 4 choix (compatible avec l'ancien booléen tagSignale)
+    const rawTagStatus = String(body.tagStatus || '').trim();
+    const tagStatus: 'none' | 'still_present' | 'new_tag' | 'removed' =
+      rawTagStatus === 'still_present' || rawTagStatus === 'new_tag' || rawTagStatus === 'removed' || rawTagStatus === 'none'
+        ? rawTagStatus
+        : body.tagSignale
+          ? 'new_tag'
+          : 'none';
+
     const tagTaille = String(body.tagTaille || '').trim();
     const tagEmplacement = String(body.tagEmplacement || '').trim();
     const tagInfo = String(body.tagInfo || '').trim();
@@ -417,24 +808,77 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
     const commentaire = String(body.commentaire || '').trim();
     const photoBase64 = typeof body.photoBase64 === 'string' ? body.photoBase64 : '';
 
+    const requestedResolvedIds: string[] = Array.isArray(body.resolvedAnomalyIds)
+      ? body.resolvedAnomalyIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : [];
+
     if (ferme && !fermetureMotif) {
       return res.status(400).json({ ok: false, error: 'Merci de préciser le motif de fermeture.' });
     }
 
-    const tagSummary = tagSignale
-      ? `TAG (${[tagTaille, tagEmplacement, tagInfo].filter(Boolean).join(' · ') || 'Signalé'})`
-      : '';
+    // 0. Clôturer dans Board 3 les anomalies de la veille marquées "Résolu" + les tags ouverts si "Tag enlevé"
+    const siteOpenAnomalies = anomalies.filter((a) => a.code === site.code && a.statut !== 'Résolu');
+    const toResolveMap = new Map<string, SanitaireAnomalyDto>();
+    for (const id of requestedResolvedIds) {
+      const found = siteOpenAnomalies.find((a) => a.id === id);
+      if (found) toResolveMap.set(found.id, found);
+    }
+    if (tagStatus === 'removed') {
+      for (const a of siteOpenAnomalies) {
+        if (a.isTag) toResolveMap.set(a.id, a);
+      }
+    }
+
+    let resolvedCount = 0;
+    const resolvedSummaries: string[] = [];
+    if (toResolveMap.size > 0) {
+      await Promise.all(
+        Array.from(toResolveMap.values()).map(async (anom) => {
+          try {
+            await mondayGraphQL(
+              `mutation ($boardId: ID!, $itemId: ID!, $cols: JSON!) {
+                change_multiple_column_values(board_id: $boardId, item_id: $itemId, column_values: $cols) { id }
+              }`,
+              {
+                boardId: BOARD_ANOMALIES_ID,
+                itemId: anom.id,
+                cols: JSON.stringify({ [ANOMALY_COL.statut]: { label: 'Résolu' } }),
+              }
+            );
+            resolvedCount++;
+            resolvedSummaries.push(anom.detail || anom.type);
+          } catch (err) {
+            logger.warn('Échec clôture anomalie veille', { anomId: anom.id, err: String(err) });
+          }
+        })
+      );
+    }
+
+    const openTagReference = siteOpenAnomalies.find((a) => a.isTag);
+    let tagSummary = '';
+    if (tagStatus === 'new_tag') {
+      tagSummary = `Nouveau TAG (${[tagTaille, tagEmplacement, tagInfo].filter(Boolean).join(' · ') || 'Signalé'})`;
+    } else if (tagStatus === 'still_present') {
+      const refDetail = openTagReference?.detail || [tagTaille, tagEmplacement, tagInfo].filter(Boolean).join(' · ');
+      tagSummary = `TAG toujours présent${refDetail ? ` (${refDetail})` : ''}`;
+    } else if (tagStatus === 'removed') {
+      tagSummary = 'TAG enlevé ✅';
+    }
+
+    const tagPresentInSite = tagStatus === 'new_tag' || tagStatus === 'still_present';
+
     const anomaliesText = [
       ...anomaliesArr,
       ...(presenceSdf ? ['Présence SDF'] : []),
       ...(tagSummary ? [tagSummary] : []),
       ...(ferme ? [`FERMETURE : ${fermetureMotif}`] : []),
+      ...(resolvedSummaries.length > 0 ? [`Clôturé : ${resolvedSummaries.join(', ')}`] : []),
     ].join(' | ');
 
     let resultat: 'RAS' | 'Anomalie' | 'Tag signalé' | 'Présence SDF' | 'Fermé' = 'RAS';
     if (ferme) resultat = 'Fermé';
     else if (anomaliesArr.length > 0) resultat = 'Anomalie';
-    else if (tagSignale) resultat = 'Tag signalé';
+    else if (tagPresentInSite) resultat = 'Tag signalé';
     else if (presenceSdf) resultat = 'Présence SDF';
 
     // 1. Créer la ligne d'historique FO-COMMU003 dans Board 2 (5110133798)
@@ -450,7 +894,7 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
       [PASSAGE_COL.resultat]: { label: resultat },
       [PASSAGE_COL.anomalies]: anomaliesText || 'RAS',
       [PASSAGE_COL.sdf]: presenceSdf ? { checked: 'true' } : null,
-      [PASSAGE_COL.tag]: tagSignale ? { checked: 'true' } : null,
+      [PASSAGE_COL.tag]: tagPresentInSite ? { checked: 'true' } : null,
       [PASSAGE_COL.ferme]: ferme ? { checked: 'true' } : null,
       [PASSAGE_COL.commentaire]: commentaire ? { text: commentaire } : null,
     };
@@ -490,21 +934,21 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
       }
     );
 
-    // 3. Si anomalie / tag / SDF / fermeture -> créer une fiche dans Board 3 (5110133801)
+    // 3. Si NOUVELLE anomalie / nouveau tag / SDF / fermeture -> créer une fiche dans Board 3 (5110133801)
+    // (Si "Tag toujours présent", pas de doublon dans Board 3 : le ticket ouvert de la veille reste actif !)
     let anomalyItemId = '';
     let closureEmailSent = false;
-    const hasIncident = ferme || anomaliesArr.length > 0 || tagSignale || presenceSdf;
+    const hasNewIncident = ferme || anomaliesArr.length > 0 || tagStatus === 'new_tag' || presenceSdf;
 
-    if (hasIncident) {
+    if (hasNewIncident) {
       const incidentType: 'Fermeture' | 'Anomalie' | 'Tag' | 'Présence SDF' = ferme
         ? 'Fermeture'
         : anomaliesArr.length > 0
           ? 'Anomalie'
-          : tagSignale
+          : tagStatus === 'new_tag'
             ? 'Tag'
             : 'Présence SDF';
 
-      // Si fermeture + emailClient configuré -> envoi immédiat Brevo à l'instant T !
       if (ferme && site.emailClient && site.emailClient.includes('@')) {
         try {
           const attachments: Array<{ name: string; content: string }> = [];
@@ -549,12 +993,19 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
         }
       }
 
+      const anomDetail = [
+        ...anomaliesArr,
+        ...(presenceSdf ? ['Présence SDF'] : []),
+        ...(tagStatus === 'new_tag' ? [tagSummary] : []),
+        ...(ferme ? [`FERMETURE : ${fermetureMotif}`] : []),
+      ].join(' | ');
+
       const anomCols: Record<string, unknown> = {
         [ANOMALY_COL.code]: site.code,
         [ANOMALY_COL.sanitaire]: site.name,
         [ANOMALY_COL.secteur]: { label: site.secteur },
         [ANOMALY_COL.type]: { label: incidentType },
-        [ANOMALY_COL.detail]: anomaliesText.slice(0, 240),
+        [ANOMALY_COL.detail]: (anomDetail || anomaliesText).slice(0, 240),
         [ANOMALY_COL.statut]: { label: closureEmailSent ? 'Client prévenu' : 'Nouveau' },
         [ANOMALY_COL.date]: { date: isoDate },
         [ANOMALY_COL.heure]: hhmm,
@@ -601,18 +1052,17 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
       photoUploaded = results.some(Boolean);
     }
 
-    // Recalculer la progression du secteur après enregistrement
     const sectorActiveSites = sites.filter((s) => s.secteur === site.secteur && s.statut === 'Actif');
     const doneCodes = new Set(passages.filter((p) => p.date === isoDate).map((p) => p.code));
     doneCodes.add(site.code);
     const missingSites = sectorActiveSites.filter((s) => !doneCodes.has(s.code));
-    const nextInLoop =
-      missingSites.find((s) => s.ordre > site.ordre) || missingSites[0] || null;
+    const nextInLoop = missingSites.find((s) => s.ordre > site.ordre) || missingSites[0] || null;
 
     return res.status(200).json({
       ok: true,
       passageItemId,
       anomalyItemId: anomalyItemId || null,
+      resolvedCount,
       passageLabel,
       resultat,
       date: displayDate,
@@ -638,9 +1088,10 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
 sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
-    const secteurs: string[] = Array.isArray(body.secteurs) && body.secteurs.length > 0
-      ? body.secteurs.map((s: unknown) => String(s || '').trim()).filter(Boolean)
-      : [];
+    const secteurs: string[] =
+      Array.isArray(body.secteurs) && body.secteurs.length > 0
+        ? body.secteurs.map((s: unknown) => String(s || '').trim()).filter(Boolean)
+        : [];
     const overrideEmail = String(body.toEmail || '').trim();
     const salarie = String(body.salarie || '').trim() || 'Équipe terrain';
     const saison = String(body.saison || 'Hiver');
@@ -649,9 +1100,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
     const [sites, passages] = await Promise.all([fetchAllSites(), fetchRecentPassages()]);
     const todayPassages = passages.filter((p) => p.date === isoDate);
 
-    const targetSecteurs = secteurs.length > 0
-      ? secteurs
-      : Array.from(new Set(sites.map((s) => s.secteur)));
+    const targetSecteurs = secteurs.length > 0 ? secteurs : Array.from(new Set(sites.map((s) => s.secteur)));
 
     const sentReports: Array<{ secteur: string; toEmail: string; done: number; total: number; anomalies: number }> = [];
 
@@ -760,7 +1209,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
 });
 
 // ============================================================================
-// PAGE MOBILE PUBLIQUE PWA + QR CODE (Zéro compte Monday requis, 100% responsive)
+// PAGE MOBILE PUBLIQUE PWA + QR CODE (Zéro compte Monday, FacilitySelect natif)
 // ============================================================================
 
 function renderSanitaireHtml(initialCode: string): string {
@@ -786,6 +1235,7 @@ function renderSanitaireHtml(initialCode: string): string {
       --border: #E2E8F0;
       --ok: #059669;
       --danger: #DC2626;
+      --purple: #7C3AED;
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
@@ -793,7 +1243,7 @@ function renderSanitaireHtml(initialCode: string): string {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       background: var(--bg);
       color: var(--text);
-      padding-bottom: 44px;
+      padding-bottom: 52px;
     }
     .topbar {
       background: linear-gradient(135deg, #0B2D48 0%, #0E4A73 55%, #0097D7 100%);
@@ -821,8 +1271,8 @@ function renderSanitaireHtml(initialCode: string): string {
       background: rgba(255,255,255,0.18);
       border: 1px solid rgba(255,255,255,0.32);
       border-radius: 999px;
-      padding: 5px 10px;
-      font-size: 11px;
+      padding: 6px 11px;
+      font-size: 11.5px;
       font-weight: 800;
       white-space: nowrap;
       color: #fff;
@@ -859,17 +1309,269 @@ function renderSanitaireHtml(initialCode: string): string {
     }
     .c-amber { background: #FFFBEB; border-color: #FDE68A; color: #92400E; }
     .c-blue { background: #F0F9FF; border-color: #BAE6FD; color: #0C4A6E; }
+    .c-purple { background: #FAF5FF; border-color: #E9D5FF; color: #6B21A8; }
+    .c-green { background: #ECFDF5; border-color: #A7F3D0; color: #065F46; }
     .c-red { background: #FEF2F2; border-color: #FECACA; color: #991B1B; }
     .sec-label {
       font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em;
       color: var(--muted); margin: 0 0 8px;
     }
-    label.field-lbl { display: block; font-size: 12.5px; font-weight: 800; color: var(--navy); margin-bottom: 5px; }
-    input[type="text"], textarea, select {
+    label.field-lbl { display: block; font-size: 12.5px; font-weight: 800; color: var(--navy); margin-bottom: 6px; }
+    input[type="text"], textarea {
       width: 100%; border: 1.5px solid #CBD5E1; border-radius: 12px; padding: 11px 12px;
       font-size: 15px; font-family: inherit; color: var(--text); background: #fff; outline: none;
+      transition: border-color .15s, box-shadow .15s;
     }
-    input[type="text"]:focus, textarea:focus, select:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(0,151,215,0.14); }
+    input[type="text"]:focus, textarea:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(0,151,215,0.14); }
+
+    /* ===== FACILITY SELECT CUSTOM COMPONENT (0 native <select>) ===== */
+    .fs-wrap { position: relative; width: 100%; }
+    .fs-trigger {
+      width: 100%;
+      min-height: 45px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1.5px solid #CBD5E1;
+      background: #FFFFFF;
+      color: #0B2D48;
+      font-size: 14.5px;
+      font-weight: 700;
+      font-family: inherit;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
+    }
+    .fs-trigger:hover { border-color: #93C5FD; background: #FAFDFF; }
+    .fs-trigger.open {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 3px rgba(0, 151, 215, 0.14);
+      background: #FFFFFF;
+    }
+    .fs-trigger-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    .fs-trigger-text.placeholder { color: #94A3B8; font-weight: 600; }
+    .fs-chevron {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      color: #0097D7;
+      transition: transform .18s ease;
+    }
+    .fs-trigger.open .fs-chevron { transform: rotate(180deg); }
+    .fs-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      background: #FFFFFF;
+      border: 1.5px solid #B7D8EA;
+      border-radius: 14px;
+      box-shadow: 0 14px 34px rgba(11, 45, 72, 0.20);
+      z-index: 900;
+      overflow: hidden;
+      display: none;
+      animation: fsFade .14s ease-out;
+    }
+    .fs-menu.open { display: block; }
+    .fs-menu.upward { top: auto; bottom: calc(100% + 6px); }
+    @keyframes fsFade {
+      from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .fs-search-wrap {
+      padding: 8px;
+      border-bottom: 1px solid #EBF6FC;
+      position: relative;
+      background: #FAFDFF;
+    }
+    .fs-search-icon {
+      position: absolute;
+      left: 17px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: #64748B;
+      pointer-events: none;
+      width: 14px;
+      height: 14px;
+    }
+    .fs-search {
+      width: 100%;
+      padding: 8px 30px 8px 32px !important;
+      border-radius: 9px !important;
+      border: 1px solid #D7EAF5 !important;
+      background: #FFFFFF !important;
+      font-size: 13.5px !important;
+      color: #0B2D48 !important;
+      box-shadow: none !important;
+    }
+    .fs-search-clear {
+      position: absolute;
+      right: 14px;
+      top: 50%;
+      transform: translateY(-50%);
+      border: none;
+      background: #E2E8F0;
+      color: #475569;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+    .fs-search-clear.show { display: inline-flex; }
+    .fs-list {
+      max-height: 240px;
+      overflow-y: auto;
+      padding: 5px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .fs-opt {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 11px;
+      border-radius: 9px;
+      border: none;
+      background: transparent;
+      color: #334155;
+      font-size: 14px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      text-align: left;
+      transition: background .12s ease;
+    }
+    .fs-opt:hover { background: #F4F9FC; }
+    .fs-opt.selected {
+      background: #EBF6FC;
+      color: #0B2D48;
+      font-weight: 800;
+    }
+    .fs-opt.special {
+      border-top: 1px dashed #E2E8F0;
+      margin-top: 4px;
+      padding-top: 10px;
+      color: #0097D7;
+      font-weight: 800;
+    }
+    .fs-opt-right { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .fs-opt-badge {
+      font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 999px;
+      background: #E0F2FE; color: #0369A1;
+    }
+    .fs-check { width: 15px; height: 15px; color: #0097D7; flex-shrink: 0; }
+    .fs-empty { padding: 14px; text-align: center; font-size: 12.5px; color: #94A3B8; }
+
+    /* ===== VEILLE / ANOMALIES OUVERTES ===== */
+    .veille-card {
+      background: linear-gradient(180deg, #FFFBEB 0%, #FFFFFF 100%);
+      border: 1.5px solid #FCD34D;
+      border-radius: 18px;
+      padding: 14px 15px;
+      margin-bottom: 12px;
+      box-shadow: 0 3px 12px rgba(217, 119, 6, 0.08);
+    }
+    .veille-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .veille-title {
+      font-size: 14px;
+      font-weight: 900;
+      color: #92400E;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .veille-item {
+      background: #FFFFFF;
+      border: 1.5px solid #FDE68A;
+      border-radius: 13px;
+      padding: 10px 11px;
+      margin-bottom: 8px;
+      transition: all .15s ease;
+    }
+    .veille-item:last-child { margin-bottom: 0; }
+    .veille-item.is-tag { border-color: #D8B4FE; background: #FAF5FF; }
+    .veille-item.is-resolved { border-color: #6EE7B7; background: #ECFDF5; }
+    .veille-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .veille-resolve-btn {
+      border: 1.5px solid #CBD5E1;
+      background: #F8FAFC;
+      color: #334155;
+      border-radius: 10px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: all .15s ease;
+    }
+    .veille-resolve-btn.resolved {
+      background: #059669;
+      border-color: #059669;
+      color: #FFFFFF;
+    }
+
+    /* ===== TAG 4 CHOIX ===== */
+    .tag-box {
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      background: #F8FAFC;
+      margin-bottom: 10px;
+      transition: border-color .15s, background .15s;
+    }
+    .tag-box.active-purple { background: #FAF5FF; border-color: #C084FC; }
+    .tag-box.active-green { background: #ECFDF5; border-color: #6EE7B7; }
+    .tag-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin-top: 8px;
+    }
+    .tag-opt-btn {
+      border: 1.5px solid #CBD5E1;
+      background: #FFFFFF;
+      color: #334155;
+      border-radius: 11px;
+      padding: 9px 8px;
+      font-size: 12.5px;
+      font-weight: 800;
+      cursor: pointer;
+      text-align: center;
+      line-height: 1.25;
+      transition: all .15s ease;
+    }
+    .tag-opt-btn.sel-none { background: #0B2D48; border-color: #0B2D48; color: #FFFFFF; }
+    .tag-opt-btn.sel-still { background: #7C3AED; border-color: #7C3AED; color: #FFFFFF; }
+    .tag-opt-btn.sel-new { background: #DC2626; border-color: #DC2626; color: #FFFFFF; }
+    .tag-opt-btn.sel-rem { background: #059669; border-color: #059669; color: #FFFFFF; }
+
     .chips { display: flex; flex-wrap: wrap; gap: 7px; }
     .chip {
       border: 1.5px solid #CBD5E1; background: #F8FAFC; color: #334155;
@@ -878,14 +1580,12 @@ function renderSanitaireHtml(initialCode: string): string {
     }
     .chip.active { background: #0B2D48; color: #fff; border-color: #0B2D48; }
     .chip.active-warn { background: #D97706; color: #fff; border-color: #D97706; }
-    .chip.active-purple { background: #7C3AED; color: #fff; border-color: #7C3AED; }
-    .chip.active-red { background: #DC2626; color: #fff; border-color: #DC2626; }
+    .chip.has-veille { border-color: #F59E0B; background: #FFFBEB; color: #92400E; }
     .toggle-row {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
       padding: 12px; border: 1.5px solid var(--border); border-radius: 14px; background: #F8FAFC;
-      cursor: pointer; margin-bottom: 8px;
+      cursor: pointer; margin-bottom: 10px;
     }
-    .toggle-row.on-purple { background: #FAF5FF; border-color: #C084FC; }
     .toggle-row.on-blue { background: #EFF6FF; border-color: #93C5FD; }
     .toggle-row.on-red { background: #FEF2F2; border-color: #F87171; }
     .toggle-title { font-size: 14px; font-weight: 800; color: var(--navy); }
@@ -899,10 +1599,9 @@ function renderSanitaireHtml(initialCode: string): string {
     }
     .switch.on { background: #059669; }
     .switch.on-red { background: #DC2626; }
-    .switch.on-purple { background: #7C3AED; }
-    .switch.on::after, .switch.on-red::after, .switch.on-purple::after { transform: translateX(20px); }
+    .switch.on::after, .switch.on-red::after { transform: translateX(20px); }
     .sub-panel {
-      background: #fff; border: 1px dashed #CBD5E1; border-radius: 12px; padding: 12px; margin: -2px 0 10px; display: none;
+      background: #fff; border: 1.5px dashed #CBD5E1; border-radius: 12px; padding: 12px; margin: -2px 0 10px; display: none;
     }
     .sub-panel.show { display: block; }
     .btn {
@@ -974,17 +1673,11 @@ function renderSanitaireHtml(initialCode: string): string {
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
           <div>
             <label class="field-lbl">Saison</label>
-            <select id="seasonSelect">
-              <option value="Hiver">❄️ Hiver (hors estivaux)</option>
-              <option value="Été">☀️ Été (tous les sites)</option>
-            </select>
+            <div id="seasonSelectMount"></div>
           </div>
           <div>
             <label class="field-lbl">Sens de tournée</label>
-            <select id="dirSelect">
-              <option value="normal">⬇️ Sens normal (1 ➔ fin)</option>
-              <option value="inverse">⬆️ Sens inverse (fin ➔ 1)</option>
-            </select>
+            <div id="dirSelectMount"></div>
           </div>
         </div>
         <div class="progress-wrap">
@@ -1026,6 +1719,15 @@ function renderSanitaireHtml(initialCode: string): string {
         <div id="antiDoubleBox" class="callout c-red hidden"></div>
       </div>
 
+      <!-- ANOMALIES & TAGS DE LA VEILLE / EN COURS -->
+      <div id="veilleCard" class="veille-card hidden">
+        <div class="veille-head">
+          <div class="veille-title">📌 Anomalies &amp; Tags de la veille / en cours</div>
+          <span class="badge b-orange" id="veilleCountBadge">0</span>
+        </div>
+        <div id="veilleList"></div>
+      </div>
+
       <div class="card" style="padding:12px 16px;">
         <div id="top6Toggle" style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;">
           <span style="font-size:13px;font-weight:800;color:#0B2D48;">⭐ Top 6 priorités client (rappel qualité)</span>
@@ -1034,7 +1736,7 @@ function renderSanitaireHtml(initialCode: string): string {
         <ul id="top6List" class="top6-list hidden"></ul>
       </div>
 
-      <form id="passForm" class="card">
+      <form id="passForm" class="card" autocomplete="off">
         <div id="formErr" class="err-banner"></div>
 
         <div style="margin-bottom:14px;">
@@ -1047,12 +1749,22 @@ function renderSanitaireHtml(initialCode: string): string {
         </div>
 
         <div style="margin-bottom:14px;">
-          <label class="field-lbl" for="inputSalarie">Votre Nom et Prénom *</label>
-          <input type="text" id="inputSalarie" placeholder="Ex : Marie DUPONT" autocomplete="name" required />
+          <label class="field-lbl">Votre Prénom / Nom *</label>
+          <div id="salarieSelectMount"></div>
+          <div id="customSalarieWrap" class="hidden" style="margin-top:8px;">
+            <input
+              type="text"
+              id="inputSalarieCustom"
+              placeholder="Saisissez votre Prénom et Nom..."
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck="false"
+            />
+          </div>
         </div>
 
         <div style="margin-bottom:14px;">
-          <label class="field-lbl">Anomalies constatées (laisser vide si RAS)</label>
+          <label class="field-lbl">Nouvelles anomalies constatées (laisser vide si RAS)</label>
           <div class="chips" id="anomChips">
             <button type="button" class="chip" data-anom="Porte">🚪 Porte</button>
             <button type="button" class="chip" data-anom="Lumière">💡 Lumière</button>
@@ -1071,34 +1783,31 @@ function renderSanitaireHtml(initialCode: string): string {
           <div class="switch" id="swSdf"></div>
         </div>
 
-        <div class="toggle-row" id="rowTag">
-          <div>
-            <div class="toggle-title">🎨 Tag / Graffiti présent</div>
-            <div class="toggle-sub">Préciser taille &amp; emplacement</div>
+        <!-- SECTION TAG / GRAFFITI 4 ÉTATS + SUIVI TAG DE LA VEILLE -->
+        <div class="tag-box" id="tagBox">
+          <div class="toggle-title">🎨 Tag / Graffiti</div>
+          <div id="tagVeilleBanner" class="callout c-purple hidden" style="margin-top:6px;margin-bottom:4px;"></div>
+          <div class="tag-grid" id="tagStatusGrid">
+            <button type="button" class="tag-opt-btn" data-tag-status="none">😀 Pas de tag</button>
+            <button type="button" class="tag-opt-btn" data-tag-status="still_present">🤔 Tag toujours présent</button>
+            <button type="button" class="tag-opt-btn" data-tag-status="new_tag">⚠️ Nouveau tag</button>
+            <button type="button" class="tag-opt-btn" data-tag-status="removed">✅ Tag enlevé</button>
           </div>
-          <div class="switch" id="swTag"></div>
+          <div id="tagStatusHint" style="font-size:11.5px;color:#64748B;margin-top:7px;"></div>
         </div>
+
         <div class="sub-panel" id="panelTag">
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
             <div>
               <label class="field-lbl">Taille du tag</label>
-              <select id="tagTaille">
-                <option value="Petit">Petit</option>
-                <option value="Moyen" selected>Moyen</option>
-                <option value="Grand">Grand</option>
-              </select>
+              <div id="tagTailleMount"></div>
             </div>
             <div>
               <label class="field-lbl">Emplacement</label>
-              <select id="tagEmplacement">
-                <option value="Paroi">Paroi</option>
-                <option value="Plafond">Plafond</option>
-                <option value="Extérieur">Extérieur</option>
-                <option value="Autre">Autre</option>
-              </select>
+              <div id="tagEmplacementMount"></div>
             </div>
           </div>
-          <input type="text" id="tagInfo" placeholder="Précision sur le tag (optionnel)..." />
+          <input type="text" id="tagInfo" placeholder="Précision sur le tag (optionnel)..." autocomplete="off" />
         </div>
 
         <div class="toggle-row" id="rowFerme">
@@ -1110,14 +1819,7 @@ function renderSanitaireHtml(initialCode: string): string {
         </div>
         <div class="sub-panel" id="panelFerme">
           <label class="field-lbl">Motif de fermeture *</label>
-          <select id="fermetureMotif">
-            <option value="">— Choisir un motif —</option>
-            <option value="WC bouché">WC bouché</option>
-            <option value="Pas d'électricité">Pas d'électricité</option>
-            <option value="Vandalisme">Vandalisme</option>
-            <option value="Tags injurieux">Tags injurieux</option>
-            <option value="Autre">Autre</option>
-          </select>
+          <div id="fermetureMotifMount"></div>
         </div>
 
         <div style="margin:12px 0;">
@@ -1161,24 +1863,301 @@ function renderSanitaireHtml(initialCode: string): string {
 
   <script>
     const INITIAL_CODE = "${safeCode}";
+    const CUSTOM_AGENT_SENTINEL = "__OTHER_AGENT__";
+
     let state = {
       passNum: 1,
       anomalies: new Set(),
+      resolvedAnomalyIds: new Set(),
+      openTags: [],
       sdf: false,
-      tag: false,
+      tagStatus: 'none',
       ferme: false,
       photoBase64: '',
       overview: null,
       selectedSectors: new Set(),
+      allowFreeTextAgent: true,
     };
 
     const $ = (id) => document.getElementById(id);
 
-    // Mémorise le nom du salarié sur son téléphone pour éviter de le retaper à chaque QR Code
-    try {
-      const savedName = localStorage.getItem('gf_sanitaire_salarie') || '';
-      if (savedName && $('inputSalarie')) $('inputSalarie').value = savedName;
-    } catch {}
+    function esc(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // ========================================================================
+    // COMPOSANT CUSTOM FACILITYSELECT (identique au Hub, 0 <select> natif)
+    // ========================================================================
+    const allSelectInstances = [];
+
+    function closeAllSelects(exceptInst) {
+      for (const inst of allSelectInstances) {
+        if (inst !== exceptInst) inst.close();
+      }
+    }
+
+    document.addEventListener('click', (e) => {
+      for (const inst of allSelectInstances) {
+        if (!inst.wrap.contains(e.target)) inst.close();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeAllSelects(null);
+    });
+
+    function createFacilitySelect(mountEl, cfg) {
+      let options = Array.isArray(cfg.options) ? cfg.options : [];
+      let currentValue = cfg.value !== undefined ? cfg.value : '';
+      let isOpen = false;
+      let query = '';
+      const searchable = Boolean(cfg.searchable);
+      const placeholder = cfg.placeholder || 'Sélectionner...';
+
+      const wrap = document.createElement('div');
+      wrap.className = 'fs-wrap';
+
+      const trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.className = 'fs-trigger';
+      trigger.innerHTML =
+        '<span class="fs-trigger-text"></span>' +
+        '<svg class="fs-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+
+      const menu = document.createElement('div');
+      menu.className = 'fs-menu';
+
+      let searchInput = null;
+      let searchClear = null;
+      if (searchable) {
+        const sw = document.createElement('div');
+        sw.className = 'fs-search-wrap';
+        sw.innerHTML =
+          '<svg class="fs-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>';
+        searchInput = document.createElement('input');
+        searchInput.type = 'text';
+        searchInput.className = 'fs-search';
+        searchInput.placeholder = cfg.searchPlaceholder || 'Rechercher un prénom...';
+        searchInput.setAttribute('autocomplete', 'off');
+        searchInput.setAttribute('autocorrect', 'off');
+        searchInput.setAttribute('autocapitalize', 'off');
+        searchInput.setAttribute('spellcheck', 'false');
+        searchInput.name = 'fs_filter_' + Math.random().toString(36).slice(2, 8);
+
+        searchClear = document.createElement('button');
+        searchClear.type = 'button';
+        searchClear.className = 'fs-search-clear';
+        searchClear.textContent = '✕';
+        searchClear.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          query = '';
+          searchInput.value = '';
+          searchClear.classList.remove('show');
+          renderOptions();
+          searchInput.focus();
+        });
+
+        searchInput.addEventListener('input', () => {
+          query = searchInput.value || '';
+          searchClear.classList.toggle('show', query.length > 0);
+          renderOptions();
+        });
+        sw.appendChild(searchInput);
+        sw.appendChild(searchClear);
+        menu.appendChild(sw);
+      }
+
+      const listEl = document.createElement('div');
+      listEl.className = 'fs-list';
+      menu.appendChild(listEl);
+
+      wrap.appendChild(trigger);
+      wrap.appendChild(menu);
+      mountEl.innerHTML = '';
+      mountEl.appendChild(wrap);
+
+      function updateTriggerText() {
+        const span = trigger.querySelector('.fs-trigger-text');
+        const found = options.find((o) => o.value === currentValue);
+        if (found) {
+          span.textContent = found.label;
+          span.classList.remove('placeholder');
+        } else {
+          span.textContent = placeholder;
+          span.classList.add('placeholder');
+        }
+      }
+
+      function renderOptions() {
+        const q = query.trim().toLowerCase();
+        const filtered = q
+          ? options.filter(
+              (o) =>
+                o.alwaysVisible ||
+                String(o.label || '').toLowerCase().includes(q) ||
+                String(o.badge || '').toLowerCase().includes(q)
+            )
+          : options;
+
+        listEl.innerHTML = '';
+        if (filtered.length === 0) {
+          const emp = document.createElement('div');
+          emp.className = 'fs-empty';
+          emp.textContent = 'Aucun résultat';
+          listEl.appendChild(emp);
+          return;
+        }
+
+        for (const opt of filtered) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          const sel = opt.value === currentValue;
+          btn.className = 'fs-opt' + (sel ? ' selected' : '') + (opt.special ? ' special' : '');
+          btn.innerHTML =
+            '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(opt.label) + '</span>' +
+            '<span class="fs-opt-right">' +
+              (opt.badge ? '<span class="fs-opt-badge">' + esc(opt.badge) + '</span>' : '') +
+              (sel
+                ? '<svg class="fs-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>'
+                : '') +
+            '</span>';
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            currentValue = opt.value;
+            updateTriggerText();
+            close();
+            if (typeof cfg.onChange === 'function') cfg.onChange(currentValue);
+          });
+          listEl.appendChild(btn);
+        }
+      }
+
+      function open() {
+        closeAllSelects(inst);
+        isOpen = true;
+        query = '';
+        if (searchInput) {
+          searchInput.value = '';
+          if (searchClear) searchClear.classList.remove('show');
+        }
+        renderOptions();
+        const rect = trigger.getBoundingClientRect();
+        const spaceBelow = window.innerHeight - rect.bottom;
+        menu.classList.toggle('upward', spaceBelow < 240 && rect.top > 240);
+        trigger.classList.add('open');
+        menu.classList.add('open');
+        if (searchInput) {
+          setTimeout(() => searchInput.focus(), 40);
+        }
+      }
+
+      function close() {
+        isOpen = false;
+        trigger.classList.remove('open');
+        menu.classList.remove('open');
+      }
+
+      trigger.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (isOpen) close();
+        else open();
+      });
+
+      const inst = {
+        wrap,
+        open,
+        close,
+        getValue: () => currentValue,
+        setValue: (v) => {
+          currentValue = v;
+          updateTriggerText();
+          if (isOpen) renderOptions();
+        },
+        setOptions: (nextOpts, nextVal) => {
+          options = Array.isArray(nextOpts) ? nextOpts : [];
+          if (nextVal !== undefined) currentValue = nextVal;
+          updateTriggerText();
+          if (isOpen) renderOptions();
+        },
+      };
+
+      updateTriggerText();
+      allSelectInstances.push(inst);
+      return inst;
+    }
+
+    // Initialisation des 6 selects custom FacilitySelect
+    const seasonSelect = createFacilitySelect($('seasonSelectMount'), {
+      value: 'Hiver',
+      options: [
+        { value: 'Hiver', label: '❄️ Hiver (hors estivaux)' },
+        { value: 'Été', label: '☀️ Été (tous les sites)' },
+      ],
+      onChange: () => renderTourView(),
+    });
+
+    const dirSelect = createFacilitySelect($('dirSelectMount'), {
+      value: 'normal',
+      options: [
+        { value: 'normal', label: '⬇️ Sens normal (1 ➔ fin)' },
+        { value: 'inverse', label: '⬆️ Sens inverse (fin ➔ 1)' },
+      ],
+      onChange: () => renderTourView(),
+    });
+
+    const salarieSelect = createFacilitySelect($('salarieSelectMount'), {
+      value: '',
+      placeholder: '— Choisir votre prénom —',
+      searchable: true,
+      searchPlaceholder: 'Taper votre prénom...',
+      options: [],
+      onChange: (val) => {
+        const isCustom = val === CUSTOM_AGENT_SENTINEL;
+        $('customSalarieWrap').classList.toggle('hidden', !isCustom);
+        if (isCustom) {
+          setTimeout(() => $('inputSalarieCustom').focus(), 40);
+        }
+      },
+    });
+
+    const tagTailleSelect = createFacilitySelect($('tagTailleMount'), {
+      value: 'Moyen',
+      options: [
+        { value: 'Petit', label: 'Petit' },
+        { value: 'Moyen', label: 'Moyen' },
+        { value: 'Grand', label: 'Grand' },
+      ],
+    });
+
+    const tagEmplacementSelect = createFacilitySelect($('tagEmplacementMount'), {
+      value: 'Paroi',
+      options: [
+        { value: 'Paroi', label: 'Paroi' },
+        { value: 'Plafond', label: 'Plafond' },
+        { value: 'Extérieur', label: 'Extérieur' },
+        { value: 'Autre', label: 'Autre' },
+      ],
+    });
+
+    const fermetureMotifSelect = createFacilitySelect($('fermetureMotifMount'), {
+      value: '',
+      placeholder: '— Choisir un motif —',
+      options: [
+        { value: 'WC bouché', label: '🚽 WC bouché' },
+        { value: "Pas d'électricité", label: "💡 Pas d'électricité" },
+        { value: 'Vandalisme', label: '🔨 Vandalisme' },
+        { value: 'Tags injurieux', label: '🎨 Tags injurieux' },
+        { value: 'Autre', label: '📋 Autre' },
+      ],
+    });
+
+    // ========================================================================
+    // GESTION DES ÉTATS DU FORMULAIRE
+    // ========================================================================
 
     function showErr(msg) {
       const el = $('formErr');
@@ -1218,12 +2197,44 @@ function renderSanitaireHtml(initialCode: string): string {
       $('swSdf').classList.toggle('on', state.sdf);
     });
 
-    $('rowTag').addEventListener('click', () => {
-      state.tag = !state.tag;
-      $('rowTag').classList.toggle('on-purple', state.tag);
-      $('swTag').classList.toggle('on-purple', state.tag);
-      $('panelTag').classList.toggle('show', state.tag);
+    function setTagStatus(next) {
+      state.tagStatus = next;
+      const box = $('tagBox');
+      box.classList.toggle('active-purple', next === 'still_present' || next === 'new_tag');
+      box.classList.toggle('active-green', next === 'removed');
+      $('panelTag').classList.toggle('show', next === 'new_tag');
+
+      document.querySelectorAll('#tagStatusGrid .tag-opt-btn').forEach((btn) => {
+        const st = btn.dataset.tagStatus;
+        btn.classList.remove('sel-none', 'sel-still', 'sel-new', 'sel-rem');
+        if (st === next) {
+          if (st === 'none') btn.classList.add('sel-none');
+          else if (st === 'still_present') btn.classList.add('sel-still');
+          else if (st === 'new_tag') btn.classList.add('sel-new');
+          else if (st === 'removed') btn.classList.add('sel-rem');
+        }
+      });
+
+      const hint = $('tagStatusHint');
+      if (next === 'still_present') {
+        hint.textContent = state.openTags.length > 0
+          ? 'Le tag de la veille est confirmé présent sur le cahier FO-COMMU003 (sans créer de doublon).'
+          : 'Indique qu’un tag déjà présent n’a pas encore été retiré.';
+      } else if (next === 'new_tag') {
+        hint.textContent = 'Précisez la taille et l’emplacement ci-dessous (crée une alerte tag).';
+      } else if (next === 'removed') {
+        hint.textContent = state.openTags.length > 0
+          ? 'Le(s) tag(s) en cours seront automatiquement clôturés (« Résolu ») à la validation.'
+          : 'Sera noté « Tag enlevé ✅ » sur le cahier de liaison.';
+      } else {
+        hint.textContent = '';
+      }
+    }
+
+    document.querySelectorAll('#tagStatusGrid .tag-opt-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setTagStatus(btn.dataset.tagStatus));
     });
+    setTagStatus('none');
 
     $('rowFerme').addEventListener('click', () => {
       state.ferme = !state.ferme;
@@ -1268,6 +2279,120 @@ function renderSanitaireHtml(initialCode: string): string {
       reader.readAsDataURL(file);
     });
 
+    // ========================================================================
+    // RENDU ANOMALIES & TAGS DE LA VEILLE
+    // ========================================================================
+    function renderVeilleSection(data, initTagState) {
+      const openAnoms = data.openAnomalies || [];
+      const openTags = data.openTags || [];
+      const openOthers = data.openOtherAnomalies || [];
+      const prevDay = data.previousDay || null;
+      state.openTags = openTags;
+
+      // Bannière dédiée dans la carte Tag si un tag est ouvert depuis la veille / avant
+      if (openTags.length > 0) {
+        const latestTag = openTags[0];
+        const whenLbl = latestTag.isYesterday ? 'la veille (' + latestTag.displayDate + ')' : 'le ' + latestTag.displayDate;
+        $('tagVeilleBanner').innerHTML =
+          '<strong>📌 Tag signalé ' + esc(whenLbl) + ' :</strong> ' + esc(latestTag.detail || 'Tag présent') +
+          (latestTag.salarie ? ' <span style="opacity:0.85;">(' + esc(latestTag.salarie) + ')</span>' : '');
+        $('tagVeilleBanner').classList.remove('hidden');
+        if (initTagState) setTagStatus('still_present');
+      } else {
+        $('tagVeilleBanner').classList.add('hidden');
+        if (initTagState) setTagStatus('none');
+      }
+
+      // Surligner les puces d'anomalies déjà ouvertes depuis la veille
+      const openTextJoined = openOthers.map((a) => (a.detail || '').toLowerCase()).join(' ');
+      document.querySelectorAll('#anomChips .chip').forEach((c) => {
+        const key = (c.dataset.anom || '').toLowerCase();
+        if (key && openTextJoined.includes(key.split(' ')[0])) {
+          c.classList.add('has-veille');
+        } else {
+          c.classList.remove('has-veille');
+        }
+      });
+
+      // Vérifier si le passage de la veille contenait une remarque ou anomalie utile à rappeler
+      const prevNotes = [];
+      if (prevDay && Array.isArray(prevDay.passages)) {
+        for (const p of prevDay.passages) {
+          const hasNote = (p.anomalies && p.anomalies !== 'RAS') || p.commentaire;
+          if (hasNote) {
+            prevNotes.push(p);
+          }
+        }
+      }
+
+      const totalEntries = openAnoms.length + (openAnoms.length === 0 ? prevNotes.length : 0);
+      if (openAnoms.length === 0 && prevNotes.length === 0) {
+        $('veilleCard').classList.add('hidden');
+        return;
+      }
+
+      $('veilleCountBadge').textContent = totalEntries + (totalEntries > 1 ? ' suivis' : ' suivi');
+      const htmlParts = [];
+
+      for (const a of openAnoms) {
+        const isResolved = state.resolvedAnomalyIds.has(a.id);
+        const dayTag = a.isYesterday
+          ? '<span class="badge b-orange">Veille · ' + esc(a.displayDate) + '</span>'
+          : a.isToday
+            ? '<span class="badge b-blue">Aujourd’hui · ' + esc(a.heure) + '</span>'
+            : '<span class="badge b-red">Depuis le ' + esc(a.displayDate) + '</span>';
+
+        const typeBadgeCls = a.isTag ? 'b-purple' : a.type === 'Fermeture' ? 'b-red' : 'b-orange';
+        htmlParts.push(
+          '<div class="veille-item ' + (a.isTag ? 'is-tag ' : '') + (isResolved ? 'is-resolved' : '') + '" data-anom-id="' + esc(a.id) + '">' +
+            '<div class="veille-row">' +
+              '<div style="flex:1;min-width:0;">' +
+                '<div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:4px;">' +
+                  '<span class="badge ' + typeBadgeCls + '">' + esc(a.type) + '</span>' +
+                  dayTag +
+                '</div>' +
+                '<div style="font-size:13.5px;font-weight:800;color:#0B2D48;line-height:1.3;">' + esc(a.detail || a.name) + '</div>' +
+                (a.commentaire ? '<div style="font-size:12px;color:#475569;margin-top:2px;">Note : ' + esc(a.commentaire) + '</div>' : '') +
+                '<div style="font-size:11px;color:#64748B;margin-top:3px;">Signalé par ' + esc(a.salarie || 'l’équipe précédente') + (a.heure ? ' à ' + esc(a.heure) : '') + '</div>' +
+              '</div>' +
+              (!a.isTag
+                ? '<button type="button" class="veille-resolve-btn ' + (isResolved ? 'resolved' : '') + '" data-resolve-id="' + esc(a.id) + '">' +
+                    (isResolved ? '✅ Résolu' : 'Marquer résolu') +
+                  '</button>'
+                : '<span class="badge b-purple" style="flex-shrink:0;">Voir 🎨 Tag</span>') +
+            '</div>' +
+          '</div>'
+        );
+      }
+
+      if (prevNotes.length > 0 && openAnoms.length === 0) {
+        const lbl = prevDay.isYesterday ? 'Passage de la veille (' + prevDay.displayDate + ')' : 'Dernier passage (' + prevDay.displayDate + ')';
+        for (const p of prevNotes) {
+          htmlParts.push(
+            '<div class="veille-item">' +
+              '<div style="font-size:11.5px;font-weight:800;color:#B45309;margin-bottom:3px;">🕒 ' + esc(lbl) + ' · ' + esc(p.heure) + ' (' + esc(p.salarie || '—') + ')</div>' +
+              '<div style="font-size:13px;font-weight:700;color:#0B2D48;">' + esc(p.anomalies !== 'RAS' ? p.anomalies : '') + (p.commentaire ? (p.anomalies !== 'RAS' ? ' — ' : '') + esc(p.commentaire) : '') + '</div>' +
+            '</div>'
+          );
+        }
+      }
+
+      $('veilleList').innerHTML = htmlParts.join('');
+      $('veilleCard').classList.remove('hidden');
+
+      document.querySelectorAll('[data-resolve-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.resolveId;
+          if (state.resolvedAnomalyIds.has(id)) state.resolvedAnomalyIds.delete(id);
+          else state.resolvedAnomalyIds.add(id);
+          renderVeilleSection(data, false);
+        });
+      });
+    }
+
+    // ========================================================================
+    // CHARGEMENT D'UN SANITAIRE VIA QR CODE
+    // ========================================================================
     async function loadSite(code) {
       try {
         const resp = await fetch('/api/sanitaire/site/' + encodeURIComponent(code));
@@ -1282,16 +2407,18 @@ function renderSanitaireHtml(initialCode: string): string {
           $('consigneBox').classList.remove('hidden');
           return;
         }
+
         const s = data.site;
+        state.allowFreeTextAgent = data.allowFreeTextAgent !== false;
         $('topSub').textContent = s.secteur + ' · ' + data.today.displayDate + ' ' + data.today.hhmm;
         $('siteName').textContent = s.name;
         $('siteCodeBadge').textContent = s.code;
 
         const badges = [
-          '<span class="badge b-blue">📍 ' + s.secteur + '</span>',
-          '<span class="badge ' + (s.statut === 'Actif' ? 'b-green' : 'b-orange') + '">' + s.statut + '</span>',
-          '<span class="badge b-purple">' + s.passagesJourLabel + '/jour · ' + s.creneau + '</span>',
-          '<span class="badge b-orange">' + data.nextPassageLabel + '</span>',
+          '<span class="badge b-blue">📍 ' + esc(s.secteur) + '</span>',
+          '<span class="badge ' + (s.statut === 'Actif' ? 'b-green' : 'b-orange') + '">' + esc(s.statut) + '</span>',
+          '<span class="badge b-purple">' + esc(s.passagesJourLabel) + '/jour · ' + esc(s.creneau) + '</span>',
+          '<span class="badge b-orange">' + esc(data.nextPassageLabel) + '</span>',
         ];
         $('siteBadges').innerHTML = badges.join('');
 
@@ -1302,12 +2429,12 @@ function renderSanitaireHtml(initialCode: string): string {
         $('secProgFill').style.width = pct + '%';
 
         if (s.consigne) {
-          $('consigneBox').innerHTML = '<strong>📌 Consigne Émilie :</strong> ' + s.consigne;
+          $('consigneBox').innerHTML = '<strong>📌 Consigne Émilie :</strong> ' + esc(s.consigne);
           $('consigneBox').classList.remove('hidden');
         }
         if (s.dernierPassage || s.remarqueDernier) {
-          $('lastPassBox').innerHTML = '<strong>🕒 Dernier passage :</strong> ' + (s.dernierPassage || '—') +
-            (s.remarqueDernier ? '<br/><span style="opacity:0.9;">Note : ' + s.remarqueDernier + '</span>' : '');
+          $('lastPassBox').innerHTML = '<strong>🕒 Dernier passage :</strong> ' + esc(s.dernierPassage || '—') +
+            (s.remarqueDernier ? '<br/><span style="opacity:0.9;">Note : ' + esc(s.remarqueDernier) + '</span>' : '');
           $('lastPassBox').classList.remove('hidden');
         }
         if (data.recentScanWarning) {
@@ -1315,7 +2442,35 @@ function renderSanitaireHtml(initialCode: string): string {
           $('antiDoubleBox').classList.remove('hidden');
         }
 
-        $('top6List').innerHTML = (data.top6 || []).map((t) => '<li>' + t + '</li>').join('');
+        // Alimentation du FacilitySelect Prénom / Nom des agents concernés
+        const agentOpts = (data.agents || []).map((name) => ({ value: name, label: name }));
+        if (state.allowFreeTextAgent) {
+          agentOpts.push({
+            value: CUSTOM_AGENT_SENTINEL,
+            label: '✏️ Autre personne (remplaçant / saisie libre)',
+            special: true,
+            alwaysVisible: true,
+          });
+        }
+
+        let savedName = '';
+        try { savedName = localStorage.getItem('gf_sanitaire_salarie') || ''; } catch {}
+        const matchSaved = agentOpts.find((o) => o.value === savedName);
+        if (matchSaved) {
+          salarieSelect.setOptions(agentOpts, matchSaved.value);
+          $('customSalarieWrap').classList.add('hidden');
+        } else if (savedName && state.allowFreeTextAgent) {
+          salarieSelect.setOptions(agentOpts, CUSTOM_AGENT_SENTINEL);
+          $('inputSalarieCustom').value = savedName;
+          $('customSalarieWrap').classList.remove('hidden');
+        } else {
+          salarieSelect.setOptions(agentOpts, '');
+          $('customSalarieWrap').classList.add('hidden');
+        }
+
+        renderVeilleSection(data, true);
+
+        $('top6List').innerHTML = (data.top6 || []).map((t) => '<li>' + esc(t) + '</li>').join('');
         setPassBtn(data.nextPassageNum || 1);
         $('siteView').classList.remove('hidden');
       } catch (e) {
@@ -1326,9 +2481,16 @@ function renderSanitaireHtml(initialCode: string): string {
     $('passForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       showErr('');
-      const salarie = ($('inputSalarie').value || '').trim();
-      if (!salarie) return showErr('Merci de renseigner votre Nom et Prénom.');
-      if (state.ferme && !$('fermetureMotif').value) {
+
+      const selAgent = salarieSelect.getValue();
+      const salarie =
+        selAgent === CUSTOM_AGENT_SENTINEL
+          ? ($('inputSalarieCustom').value || '').trim()
+          : (selAgent || '').trim();
+
+      if (!salarie) return showErr('Merci de sélectionner votre prénom dans la liste.');
+      const fermetureMotif = fermetureMotifSelect.getValue();
+      if (state.ferme && !fermetureMotif) {
         return showErr('Merci de choisir un motif de fermeture.');
       }
       try { localStorage.setItem('gf_sanitaire_salarie', salarie); } catch {}
@@ -1345,13 +2507,15 @@ function renderSanitaireHtml(initialCode: string): string {
             salarie,
             passageNum: state.passNum,
             anomalies: Array.from(state.anomalies),
+            resolvedAnomalyIds: Array.from(state.resolvedAnomalyIds),
             presenceSdf: state.sdf,
-            tagSignale: state.tag,
-            tagTaille: $('tagTaille').value,
-            tagEmplacement: $('tagEmplacement').value,
+            tagStatus: state.tagStatus,
+            tagSignale: state.tagStatus === 'new_tag' || state.tagStatus === 'still_present',
+            tagTaille: tagTailleSelect.getValue(),
+            tagEmplacement: tagEmplacementSelect.getValue(),
             tagInfo: $('tagInfo').value,
             ferme: state.ferme,
-            fermetureMotif: $('fermetureMotif').value,
+            fermetureMotif,
             commentaire: $('inputComment').value,
             photoBase64: state.photoBase64,
           }),
@@ -1365,10 +2529,12 @@ function renderSanitaireHtml(initialCode: string): string {
         }
 
         $('passForm').classList.add('hidden');
+        $('veilleCard').classList.add('hidden');
         $('successView').classList.remove('hidden');
         $('succTitle').textContent = data.passageLabel + ' enregistré (' + data.heure + ')';
         $('succDesc').textContent =
           'Résultat : ' + data.resultat +
+          (data.resolvedCount > 0 ? ' · ' + data.resolvedCount + ' incident(s) clôturé(s)' : '') +
           (data.photoUploaded ? ' · Photo enregistrée dans Monday' : '') +
           ' · Cahier FO-COMMU003 mis à jour.';
 
@@ -1386,12 +2552,12 @@ function renderSanitaireHtml(initialCode: string): string {
           $('secProgFill').style.width = pct + '%';
 
           if (sp.missingCount === 0) {
-            $('nextSiteBox').innerHTML = '🎉 <strong>Tournée ' + sp.secteur + ' terminée à 100 % !</strong> Tous les sanitaires actifs ont été contrôlés aujourd’hui.';
+            $('nextSiteBox').innerHTML = '🎉 <strong>Tournée ' + esc(sp.secteur) + ' terminée à 100 % !</strong> Tous les sanitaires actifs ont été contrôlés aujourd’hui.';
             $('nextSiteBox').classList.remove('hidden');
           } else if (sp.nextSite) {
             $('nextSiteBox').innerHTML =
               '<strong>➡️ Prochain sanitaire (' + sp.missingCount + ' restant' + (sp.missingCount > 1 ? 's' : '') + ') :</strong><br/>' +
-              sp.nextSite.name + ' (' + sp.nextSite.code + ')';
+              esc(sp.nextSite.name) + ' (' + esc(sp.nextSite.code) + ')';
             $('nextSiteBox').classList.remove('hidden');
             $('btnGoNext').href = '/sanitaire/' + encodeURIComponent(sp.nextSite.code);
             $('btnGoNext').classList.remove('hidden');
@@ -1404,17 +2570,21 @@ function renderSanitaireHtml(initialCode: string): string {
       }
     });
 
+    // ========================================================================
+    // VUE MA TOURNÉE (/sanitaire)
+    // ========================================================================
     function renderTourView() {
       const ov = state.overview;
       if (!ov) return;
-      const saison = $('seasonSelect').value;
-      const dir = $('dirSelect').value;
+      const saison = seasonSelect.getValue();
+      const dir = dirSelect.getValue();
       const doneMap = new Map();
       for (const p of ov.todayPassages || []) {
         const arr = doneMap.get(p.code) || [];
         arr.push(p);
         doneMap.set(p.code, arr);
       }
+      const openByCode = ov.openAnomaliesByCode || {};
 
       let filtered = ov.sites.filter((s) => state.selectedSectors.has(s.secteur));
       filtered = filtered.filter((s) =>
@@ -1436,23 +2606,27 @@ function renderSanitaireHtml(initialCode: string): string {
           const passes = doneMap.get(s.code) || [];
           const isDone = passes.length > 0;
           const isPaused = s.statut !== 'Actif';
+          const openCnt = openByCode[s.code] || 0;
           const cls = isPaused ? 'site-list-item paused' : isDone ? 'site-list-item done' : 'site-list-item';
           return (
             '<a class="' + cls + '" href="/sanitaire/' + encodeURIComponent(s.code) + '">' +
               '<div>' +
                 '<div style="font-size:14px;font-weight:800;color:#0B2D48;">' +
-                  (isPaused ? '🚧 ' : isDone ? '✅ ' : '⬜ ') + s.name +
+                  (isPaused ? '🚧 ' : isDone ? '✅ ' : '⬜ ') + esc(s.name) +
                 '</div>' +
                 '<div style="font-size:11.5px;color:#64748B;margin-top:2px;">' +
-                  s.secteur + ' · ' + s.code + ' · ' + s.passagesJourLabel + '/j' +
-                  (s.consigne ? ' · 📌 ' + s.consigne : '') +
+                  esc(s.secteur) + ' · ' + esc(s.code) + ' · ' + esc(s.passagesJourLabel) + '/j' +
+                  (s.consigne ? ' · 📌 ' + esc(s.consigne) : '') +
                 '</div>' +
+                (openCnt > 0
+                  ? '<div style="margin-top:4px;"><span class="badge b-orange">⚠️ ' + openCnt + ' suivi(s) ouvert(s)</span></div>'
+                  : '') +
               '</div>' +
               '<div style="text-align:right;flex-shrink:0;">' +
                 (isPaused
-                  ? '<span class="badge b-orange">' + s.statut + '</span>'
+                  ? '<span class="badge b-orange">' + esc(s.statut) + '</span>'
                   : isDone
-                    ? '<span class="badge b-green">' + passes.length + '/' + s.passagesJour + ' (' + passes[passes.length - 1].heure + ')</span>'
+                    ? '<span class="badge b-green">' + passes.length + '/' + s.passagesJour + ' (' + esc(passes[passes.length - 1].heure) + ')</span>'
                     : '<span class="badge b-blue">À faire</span>') +
               '</div>' +
             '</a>'
@@ -1467,7 +2641,7 @@ function renderSanitaireHtml(initialCode: string): string {
         $('missingSummaryBox').className = 'callout c-amber';
         $('missingSummaryBox').innerHTML =
           '⚠️ <strong>' + missingActive.length + ' sanitaire' + (missingActive.length > 1 ? 's' : '') + ' restant' + (missingActive.length > 1 ? 's' : '') + ' :</strong> ' +
-          missingActive.map((m) => m.name).join(', ');
+          missingActive.map((m) => esc(m.name)).join(', ');
       } else {
         $('missingSummaryBox').innerHTML = 'Sélectionnez au moins un secteur ci-dessus.';
       }
@@ -1488,7 +2662,7 @@ function renderSanitaireHtml(initialCode: string): string {
         const sectors = Array.from(new Set((data.sites || []).map((s) => s.secteur)));
         sectors.forEach((s) => state.selectedSectors.add(s));
         $('sectorChips').innerHTML = sectors
-          .map((sec) => '<button type="button" class="chip active" data-sec="' + sec + '">' + sec + '</button>')
+          .map((sec) => '<button type="button" class="chip active" data-sec="' + esc(sec) + '">' + esc(sec) + '</button>')
           .join('');
         document.querySelectorAll('#sectorChips .chip').forEach((btn) => {
           btn.addEventListener('click', () => {
@@ -1503,8 +2677,7 @@ function renderSanitaireHtml(initialCode: string): string {
             renderTourView();
           });
         });
-        $('seasonSelect').addEventListener('change', renderTourView);
-        $('dirSelect').addEventListener('change', renderTourView);
+
         $('btnSendTourReport').addEventListener('click', async () => {
           const b = $('btnSendTourReport');
           b.disabled = true;
@@ -1517,7 +2690,7 @@ function renderSanitaireHtml(initialCode: string): string {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 secteurs: Array.from(state.selectedSectors),
-                saison: $('seasonSelect').value,
+                saison: seasonSelect.getValue(),
                 salarie: sal,
               }),
             });
@@ -1527,7 +2700,7 @@ function renderSanitaireHtml(initialCode: string): string {
             if (j.ok && j.sentReports && j.sentReports.length > 0) {
               fb.className = 'callout c-blue';
               fb.innerHTML = '✅ <strong>' + j.sentReports.length + ' rapport(s) envoyé(s) :</strong><br/>' +
-                j.sentReports.map((x) => '• ' + x.secteur + ' ➔ ' + x.toEmail + ' (' + x.done + '/' + x.total + ')').join('<br/>');
+                j.sentReports.map((x) => '• ' + esc(x.secteur) + ' ➔ ' + esc(x.toEmail) + ' (' + x.done + '/' + x.total + ')').join('<br/>');
             } else {
               fb.className = 'callout c-amber';
               fb.textContent = j.error || 'Aucun rapport envoyé (vérifiez la sélection).';

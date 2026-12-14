@@ -22,6 +22,7 @@ import {
   Sparkles,
   Sun,
   Snowflake,
+  Users,
   Wrench,
   X,
 } from 'lucide-react';
@@ -37,17 +38,20 @@ import {
   SANITAIRE_BRIDGE_BASE,
   SECTEUR_OPTIONS,
   STATUT_SITE_OPTIONS,
+  SanitaireAgentsConfig,
   SanitaireAnomaly,
   SanitaireDashboardData,
   SanitaireSite,
   buildFoCommu003Rows,
   createSanitaireSite,
   exportFoCommu003Excel,
+  fetchSanitaireAgentsConfig,
   fetchSanitaireDashboardData,
   generateQrDataUrl,
   getTodayParisIso,
   printFoCommu003Pdf,
   printQrCodesSheet,
+  saveSanitaireAgentsConfig,
   sendSanitaireEndOfTourReport,
   updateSanitaireAnomalyStatus,
   updateSanitaireSite,
@@ -154,6 +158,19 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [updatingAnomId, setUpdatingAnomId] = useState<string | null>(null);
   const [photoLightbox, setPhotoLightbox] = useState<{ url: string; title: string } | null>(null);
 
+  // Modale gestion des agents de la tournée (liste Prénoms/Noms du select QR mobile)
+  const [agentsModalOpen, setAgentsModalOpen] = useState(false);
+  const [agentsLoading, setAgentsLoading] = useState(false);
+  const [agentsSaving, setAgentsSaving] = useState(false);
+  const [agentsMode, setAgentsMode] = useState<'custom' | 'all_active'>('all_active');
+  const [agentsList, setAgentsList] = useState<string[]>([]);
+  const [agentsAllowFreeText, setAgentsAllowFreeText] = useState(true);
+  const [companyActiveAgents, setCompanyActiveAgents] = useState<string[]>([]);
+  const [effectiveAgentsCount, setEffectiveAgentsCount] = useState<number | null>(null);
+  const [pickCompanyAgent, setPickCompanyAgent] = useState('');
+  const [customAgentInput, setCustomAgentInput] = useState('');
+  const [agentsMetaInfo, setAgentsMetaInfo] = useState<SanitaireAgentsConfig | null>(null);
+
   const showToast = useCallback((kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
     setTimeout(() => setToast(null), 4500);
@@ -185,6 +202,79 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   useEffect(() => {
     void loadData(false);
   }, [loadData]);
+
+  const loadAgentsConfig = useCallback(async () => {
+    setAgentsLoading(true);
+    try {
+      const payload = await fetchSanitaireAgentsConfig();
+      setAgentsMetaInfo(payload.config);
+      setAgentsMode(payload.config.mode);
+      setAgentsList(payload.config.agents || []);
+      setAgentsAllowFreeText(payload.config.allowFreeText !== false);
+      setCompanyActiveAgents(payload.companyActiveAgents || []);
+      setEffectiveAgentsCount(payload.effectiveAgents.length);
+    } catch (err: any) {
+      showToast('err', err?.message || 'Impossible de charger la liste des agents tournée.');
+    } finally {
+      setAgentsLoading(false);
+    }
+  }, [showToast]);
+
+  const openAgentsModal = () => {
+    setAgentsModalOpen(true);
+    void loadAgentsConfig();
+  };
+
+  const handleAddAgentFromCompany = () => {
+    const val = pickCompanyAgent.trim();
+    if (!val) return;
+    setAgentsList((prev) =>
+      Array.from(new Set([...prev, val])).sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }))
+    );
+    setPickCompanyAgent('');
+    if (agentsMode === 'all_active') setAgentsMode('custom');
+  };
+
+  const handleAddCustomAgent = () => {
+    const val = customAgentInput.trim();
+    if (!val) return;
+    setAgentsList((prev) =>
+      Array.from(new Set([...prev, val])).sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }))
+    );
+    setCustomAgentInput('');
+    if (agentsMode === 'all_active') setAgentsMode('custom');
+  };
+
+  const handleRemoveAgent = (name: string) => {
+    setAgentsList((prev) => prev.filter((x) => x !== name));
+  };
+
+  const handleSaveAgents = async () => {
+    if (agentsMode === 'custom' && agentsList.length === 0) {
+      showToast('err', 'Ajoutez au moins un agent ou choisissez « Tous les salariés en poste ».');
+      return;
+    }
+    setAgentsSaving(true);
+    try {
+      const res = await saveSanitaireAgentsConfig({
+        mode: agentsMode,
+        agents: agentsList,
+        allowFreeText: agentsAllowFreeText,
+        updatedBy: currentUserName || 'Animatrice / Admin',
+      });
+      setAgentsMetaInfo(res.config);
+      setEffectiveAgentsCount(res.effectiveAgents.length);
+      showToast(
+        'ok',
+        `Liste des agents QR mise à jour (${res.effectiveAgents.length} prénom(s) affiché(s) dans le select mobile).`
+      );
+      setAgentsModalOpen(false);
+    } catch (err: any) {
+      showToast('err', err?.message || 'Erreur lors de la sauvegarde de la liste.');
+    } finally {
+      setAgentsSaving(false);
+    }
+  };
 
   const allSectors = useMemo(
     () => Array.from(new Set((data?.sites || []).map((s) => s.secteur))),
@@ -230,6 +320,16 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     () => (data?.anomalies || []).filter((a) => a.statut !== 'Résolu').length,
     [data]
   );
+
+  const openAnomaliesByCode = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of data?.anomalies || []) {
+      if (a.statut !== 'Résolu') {
+        map.set(a.code, (map.get(a.code) || 0) + 1);
+      }
+    }
+    return map;
+  }, [data]);
 
   const toggleSector = (sec: string) => {
     setSelectedSectors((prev) =>
@@ -962,6 +1062,22 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                                   {s.statut}
                                 </span>
                               )}
+                              {(openAnomaliesByCode.get(s.code) || 0) > 0 && (
+                                <span
+                                  onClick={() => setActiveTab('anomalies')}
+                                  style={{
+                                    fontSize: '10.5px',
+                                    fontWeight: 800,
+                                    padding: '2px 7px',
+                                    borderRadius: '999px',
+                                    background: '#FEF3C7',
+                                    color: '#B45309',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  ⚠️ {openAnomaliesByCode.get(s.code)} suivi(s) ouvert(s)
+                                </span>
+                              )}
                             </div>
                             <div style={{ fontSize: '12px', color: '#64748B', marginTop: '3px', display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
                               <span>Prévu : <strong>{s.passagesJourLabel}/j</strong> ({s.creneau})</span>
@@ -1090,6 +1206,26 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={openAgentsModal}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '8px 13px',
+                      borderRadius: '10px',
+                      border: '1.5px solid #B7D8EA',
+                      background: '#EBF6FC',
+                      color: '#0B2D48',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Users size={15} />
+                    Agents tournée{effectiveAgentsCount !== null ? ` (${effectiveAgentsCount})` : ''}
+                  </button>
                   <button
                     type="button"
                     onClick={() => void printQrCodesSheet(filteredSites)}
@@ -1946,6 +2082,306 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* ================================================================
+          MODALE GESTION DES AGENTS DE LA TOURNÉE (LISTE SELECT QR MOBILE)
+         ================================================================ */}
+      {agentsModalOpen && (
+        <div
+          onClick={() => setAgentsModalOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            zIndex: 9999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: '#FFFFFF',
+              borderRadius: '20px',
+              padding: '20px',
+              maxWidth: '580px',
+              width: '100%',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              boxShadow: '0 20px 50px rgba(0,0,0,0.28)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 900, color: '#0B2D48' }}>
+                  👥 Agents affichés dans le QR Code mobile
+                </h3>
+                <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
+                  QR Code en local technique : choisissez la liste de prénoms proposée au scan.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAgentsModalOpen(false)}
+                style={{ background: '#F1F5F9', border: 'none', borderRadius: '8px', padding: '5px', cursor: 'pointer' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {agentsLoading ? (
+              <div style={{ textAlign: 'center', padding: '32px 12px', color: '#64748B', fontWeight: 700 }}>
+                Chargement de l’annuaire salariés...
+              </div>
+            ) : (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '14px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setAgentsMode('custom')}
+                    style={{
+                      textAlign: 'left',
+                      padding: '11px 12px',
+                      borderRadius: '12px',
+                      cursor: 'pointer',
+                      border: agentsMode === 'custom' ? '2px solid #0097D7' : '1.5px solid #E2E8F0',
+                      background: agentsMode === 'custom' ? '#EBF6FC' : '#F8FAFC',
+                    }}
+                  >
+                    <div style={{ fontSize: '13px', fontWeight: 900, color: '#0B2D48' }}>
+                      🎯 Équipe tournée dédiée
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
+                      Liste courte uniquement des agents sanitaires ({agentsList.length})
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAgentsMode('all_active')}
+                    style={{
+                      textAlign: 'left',
+                      padding: '11px 12px',
+                      borderRadius: '12px',
+                      cursor: 'pointer',
+                      border: agentsMode === 'all_active' ? '2px solid #0097D7' : '1.5px solid #E2E8F0',
+                      background: agentsMode === 'all_active' ? '#EBF6FC' : '#F8FAFC',
+                    }}
+                  >
+                    <div style={{ fontSize: '13px', fontWeight: 900, color: '#0B2D48' }}>
+                      🏢 Tous les salariés en poste
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
+                      Synchronisé avec Liste des Salariés ({companyActiveAgents.length})
+                    </div>
+                  </button>
+                </div>
+
+                {/* Ajout depuis Liste des Salariés */}
+                <div style={{ marginBottom: '12px' }}>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '5px' }}>
+                    Ajouter depuis « 👥 Liste des Salariés » (En poste)
+                  </label>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <div style={{ flex: 1 }}>
+                      <FacilitySelect
+                        value={pickCompanyAgent}
+                        onChange={setPickCompanyAgent}
+                        searchable
+                        placeholder="Rechercher un prénom..."
+                        options={companyActiveAgents
+                          .filter((n) => !agentsList.includes(n))
+                          .map((n) => ({ value: n, label: n }))}
+                        minWidth="100%"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddAgentFromCompany}
+                      disabled={!pickCompanyAgent}
+                      style={{
+                        padding: '9px 14px',
+                        borderRadius: '10px',
+                        border: 'none',
+                        background: pickCompanyAgent ? '#0097D7' : '#CBD5E1',
+                        color: '#FFFFFF',
+                        fontSize: '12.5px',
+                        fontWeight: 800,
+                        cursor: pickCompanyAgent ? 'pointer' : 'not-allowed',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      + Ajouter
+                    </button>
+                  </div>
+                </div>
+
+                {/* Ajout libre (remplaçant / saisonnier) */}
+                <div style={{ marginBottom: '14px' }}>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '5px' }}>
+                    Ou ajouter manuellement (saisonnier, intérimaire, prénom court)
+                  </label>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <input
+                      type="text"
+                      value={customAgentInput}
+                      onChange={(e) => setCustomAgentInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddCustomAgent();
+                        }
+                      }}
+                      placeholder="Ex : Marie D. ou Prénom Nom"
+                      style={{
+                        flex: 1,
+                        padding: '8px 11px',
+                        borderRadius: '10px',
+                        border: '1px solid #CBD5E1',
+                        fontSize: '13px',
+                        outline: 'none',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomAgent}
+                      disabled={!customAgentInput.trim()}
+                      style={{
+                        padding: '8px 14px',
+                        borderRadius: '10px',
+                        border: '1px solid #CBD5E1',
+                        background: '#FFFFFF',
+                        color: '#0B2D48',
+                        fontSize: '12.5px',
+                        fontWeight: 800,
+                        cursor: customAgentInput.trim() ? 'pointer' : 'not-allowed',
+                      }}
+                    >
+                      + Ajouter
+                    </button>
+                  </div>
+                </div>
+
+                {/* Liste actuelle de l'équipe dédiée */}
+                <div
+                  style={{
+                    background: '#F8FAFC',
+                    border: '1px solid #E2E8F0',
+                    borderRadius: '12px',
+                    padding: '10px 12px',
+                    marginBottom: '12px',
+                  }}
+                >
+                  <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '8px' }}>
+                    {agentsMode === 'custom'
+                      ? `Agents sélectionnés pour le QR mobile (${agentsList.length})`
+                      : `Ajouts personnalisés en plus des ${companyActiveAgents.length} salariés actifs (${agentsList.length})`}
+                  </div>
+                  {agentsList.length === 0 ? (
+                    <div style={{ fontSize: '12px', color: '#94A3B8', fontStyle: 'italic' }}>
+                      {agentsMode === 'custom'
+                        ? 'Aucun agent ajouté : sélectionnez des prénoms ci-dessus.'
+                        : 'Aucun ajout manuel (tous les salariés en poste apparaissent déjà dans le select).'}
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {agentsList.map((name) => (
+                        <span
+                          key={name}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '4px 9px',
+                            borderRadius: '999px',
+                            background: '#FFFFFF',
+                            border: '1px solid #B7D8EA',
+                            color: '#0B2D48',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                          }}
+                        >
+                          {name}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveAgent(name)}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              color: '#DC2626',
+                              cursor: 'pointer',
+                              padding: 0,
+                              display: 'inline-flex',
+                            }}
+                          >
+                            <X size={13} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Option saisie libre remplaçant */}
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    color: '#334155',
+                    marginBottom: '14px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={agentsAllowFreeText}
+                    onChange={(e) => setAgentsAllowFreeText(e.target.checked)}
+                    style={{ width: '16px', height: '16px', accentColor: '#0097D7' }}
+                  />
+                  Proposer « ✏️ Autre personne (remplaçant) » en bas du select mobile
+                </label>
+
+                {agentsMetaInfo?.updatedAt && (
+                  <div style={{ fontSize: '11px', color: '#64748B', marginBottom: '12px' }}>
+                    Dernière mise à jour : {new Date(agentsMetaInfo.updatedAt).toLocaleString('fr-FR')}
+                    {agentsMetaInfo.updatedBy ? ` par ${agentsMetaInfo.updatedBy}` : ''}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setAgentsModalOpen(false)}
+                    style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', background: '#fff', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveAgents()}
+                    disabled={agentsSaving}
+                    style={{
+                      padding: '9px 16px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      background: 'linear-gradient(135deg, #0B2D48, #0097D7)',
+                      color: '#fff',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {agentsSaving ? 'Enregistrement...' : 'Enregistrer la liste'}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
 

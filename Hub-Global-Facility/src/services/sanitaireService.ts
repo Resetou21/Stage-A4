@@ -449,6 +449,55 @@ export async function sendSanitaireEndOfTourReport(params: {
   return { sentReports: data.sentReports || [] };
 }
 
+export interface SanitaireAgentsConfig {
+  mode: 'custom' | 'all_active';
+  agents: string[];
+  allowFreeText: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface SanitaireAgentsPayload {
+  config: SanitaireAgentsConfig;
+  effectiveAgents: string[];
+  companyActiveAgents: string[];
+}
+
+export async function fetchSanitaireAgentsConfig(): Promise<SanitaireAgentsPayload> {
+  const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/agents`);
+  const data = await resp.json();
+  if (!resp.ok || !data?.ok) {
+    throw new Error(data?.error || `Erreur serveur HTTP ${resp.status}`);
+  }
+  return {
+    config: data.config,
+    effectiveAgents: data.effectiveAgents || [],
+    companyActiveAgents: data.companyActiveAgents || [],
+  };
+}
+
+export async function saveSanitaireAgentsConfig(patch: {
+  mode?: 'custom' | 'all_active';
+  agents?: string[];
+  allowFreeText?: boolean;
+  updatedBy?: string;
+}): Promise<SanitaireAgentsPayload> {
+  const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/agents`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data?.ok) {
+    throw new Error(data?.error || `Erreur serveur HTTP ${resp.status}`);
+  }
+  return {
+    config: data.config,
+    effectiveAgents: data.effectiveAgents || [],
+    companyActiveAgents: data.companyActiveAgents || [],
+  };
+}
+
 export interface FoCommuRow {
   day: number;
   salarie: string;
