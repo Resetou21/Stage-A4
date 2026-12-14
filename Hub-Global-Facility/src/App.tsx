@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import mondaySdk from 'monday-sdk-js';
+import { Toaster } from 'sonner';
 import {
   Activity,
   AlertTriangle,
@@ -4758,6 +4759,20 @@ export default function App() {
           </div>
         )}
       </main>
+      <Toaster
+        position="bottom-right"
+        richColors
+        closeButton
+        expand
+        toastOptions={{
+          style: {
+            borderRadius: '14px',
+            fontFamily: 'inherit',
+            fontSize: '13px',
+            boxShadow: '0 14px 36px rgba(11, 45, 72, 0.18)',
+          },
+        }}
+      />
     </div>
   );
 }

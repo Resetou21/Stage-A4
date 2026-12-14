@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import {
   AlertTriangle,
   ArrowDown,
@@ -134,7 +135,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [updatingStatutSiteId, setUpdatingStatutSiteId] = useState<string | null>(null);
+  const [justSavedSiteId, setJustSavedSiteId] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<SanitaireTab>('pilotage');
 
@@ -221,9 +223,19 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [newClosureOpt, setNewClosureOpt] = useState('');
   const [savingFormConfig, setSavingFormConfig] = useState(false);
 
-  const showToast = useCallback((kind: 'ok' | 'err', text: string) => {
-    setToast({ kind, text });
-    setTimeout(() => setToast(null), 4500);
+  const flashSavedSite = useCallback((siteId: string) => {
+    setJustSavedSiteId(siteId);
+    window.setTimeout(() => {
+      setJustSavedSiteId((cur) => (cur === siteId ? null : cur));
+    }, 1800);
+  }, []);
+
+  const showToast = useCallback((kind: 'ok' | 'err', title: string, description?: string) => {
+    if (kind === 'ok') {
+      toast.success(title, { description, duration: 3600 });
+    } else {
+      toast.error(title, { description, duration: 4800 });
+    }
   }, []);
 
   const loadData = useCallback(
@@ -367,8 +379,10 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
             }
           : prev
       );
+      flashSavedSite(site.id);
+      showToast('ok', 'Planning hebdomadaire mis à jour', `${site.name} ➔ ${serialized.replace(/,/g, ' · ')}`);
     } catch (err: any) {
-      showToast('err', err?.message || 'Impossible de modifier les jours actifs.');
+      showToast('err', 'Impossible de modifier les jours actifs', err?.message);
     } finally {
       setTogglingDayKey(null);
     }
@@ -746,9 +760,10 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
           emailClient: formEmailClient,
           consigne: formConsigne,
         });
-        showToast('ok', `Sanitaire ${formCode.toUpperCase()} créé avec son QR Code !`);
+        showToast('ok', 'Sanitaire créé avec son QR Code', `${formCode.toUpperCase()} · ${formName.trim()} (${formSecteur})`);
       } else if (editingSite) {
-        await updateSanitaireSite(monday, editingSite.id, {
+        const editedId = editingSite.id;
+        await updateSanitaireSite(monday, editedId, {
           name: formName,
           secteur: formSecteur,
           ordre: Number(formOrdre) || 1,
@@ -761,25 +776,49 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
           emailClient: formEmailClient,
           consigne: formConsigne,
         });
-        showToast('ok', `Sanitaire ${editingSite.code} mis à jour.`);
+        flashSavedSite(editedId);
+        showToast('ok', 'Sanitaire mis à jour', `${editingSite.code} · ${formName.trim()} synchronisé avec Monday & QR`);
       }
       setCreatingSite(false);
       setEditingSite(null);
       await loadData(true);
     } catch (err: any) {
-      showToast('err', err?.message || 'Impossible de sauvegarder le sanitaire.');
+      showToast('err', 'Impossible de sauvegarder le sanitaire', err?.message);
     } finally {
       setSavingSite(false);
     }
   };
 
   const handleQuickStatutToggle = async (site: SanitaireSite, nextStatut: string) => {
+    if (site.statut === nextStatut || updatingStatutSiteId === site.id) return;
+    setUpdatingStatutSiteId(site.id);
+    // Mise à jour optimiste immédiate pour une sensation ultra-fluide
+    const prevStatut = site.statut;
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            sites: prev.sites.map((x) => (x.id === site.id ? { ...x, statut: nextStatut } : x)),
+          }
+        : prev
+    );
     try {
       await updateSanitaireSite(monday, site.id, { statut: nextStatut });
-      showToast('ok', `${site.name} passé en « ${nextStatut} »`);
-      await loadData(true);
+      flashSavedSite(site.id);
+      showToast('ok', `Statut passé en « ${nextStatut} »`, `${site.name} (${site.code})`);
     } catch (err: any) {
-      showToast('err', err?.message || 'Erreur mise à jour statut.');
+      // Rollback propre en cas d'erreur Monday
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              sites: prev.sites.map((x) => (x.id === site.id ? { ...x, statut: prevStatut } : x)),
+            }
+          : prev
+      );
+      showToast('err', 'Erreur mise à jour statut', err?.message);
+    } finally {
+      setUpdatingStatutSiteId(null);
     }
   };
 
@@ -982,33 +1021,29 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
         </div>
       </div>
 
-      {/* TOAST */}
-      {toast && (
-        <div
-          style={{
-            marginBottom: '12px',
-            padding: '10px 14px',
-            borderRadius: '12px',
-            fontSize: '13px',
-            fontWeight: 700,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            background: toast.kind === 'ok' ? '#ECFDF5' : '#FEF2F2',
-            color: toast.kind === 'ok' ? '#047857' : '#B91C1C',
-            border: `1px solid ${toast.kind === 'ok' ? '#A7F3D0' : '#FECACA'}`,
-          }}
-        >
-          <span>{toast.text}</span>
-          <button
-            type="button"
-            onClick={() => setToast(null)}
-            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }}
-          >
-            <X size={15} />
-          </button>
-        </div>
-      )}
+      {/* Animations micro-interactions & modales */}
+      <style>{`
+        @keyframes sanCardSavedPulse {
+          0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45); transform: scale(1); }
+          45% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.16); transform: scale(1.008); }
+          100% { box-shadow: 0 4px 16px rgba(16, 185, 129, 0.14); transform: scale(1); }
+        }
+        @keyframes sanBadgePop {
+          0% { opacity: 0; transform: translateY(-6px) scale(0.88); }
+          100% { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .san-site-card {
+          transition: border-color 0.22s ease, box-shadow 0.22s ease, transform 0.18s ease;
+        }
+        .san-site-card:hover {
+          box-shadow: 0 8px 22px rgba(11, 45, 72, 0.08);
+          transform: translateY(-1px);
+        }
+        .san-site-card.just-saved {
+          border-color: #10B981 !important;
+          animation: sanCardSavedPulse 0.65s ease-out forwards;
+        }
+      `}</style>
 
       {/* ONGLETS */}
       <div
@@ -1679,12 +1714,17 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                   gap: '12px',
                 }}
               >
-                {filteredSites.map((s) => (
+                {filteredSites.map((s) => {
+                  const isSaved = justSavedSiteId === s.id;
+                  const isSavingStatut = updatingStatutSiteId === s.id;
+                  return (
                   <div
                     key={s.id}
+                    className={`san-site-card${isSaved ? ' just-saved' : ''}`}
                     style={{
+                      position: 'relative',
                       background: '#FFFFFF',
-                      border: '1px solid #E2E8F0',
+                      border: '1.5px solid #E2E8F0',
                       borderRadius: '16px',
                       padding: '14px',
                       display: 'flex',
@@ -1693,6 +1733,29 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                       gap: '10px',
                     }}
                   >
+                    {isSaved && (
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: '10px',
+                          right: '10px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '3px 8px',
+                          borderRadius: '999px',
+                          background: '#ECFDF5',
+                          border: '1px solid #6EE7B7',
+                          color: '#047857',
+                          fontSize: '10.5px',
+                          fontWeight: 900,
+                          animation: 'sanBadgePop 0.22s ease-out',
+                          pointerEvents: 'none',
+                        }}
+                      >
+                        <CheckCircle2 size={12} /> Enregistré
+                      </span>
+                    )}
                     <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
                       <LocalQrImg
                         url={s.qrUrl}
@@ -1780,13 +1843,16 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             <button
                               key={st}
                               type="button"
+                              disabled={isSavingStatut}
                               onClick={() => void handleQuickStatutToggle(s, st)}
                               style={{
                                 fontSize: '10.5px',
                                 fontWeight: 800,
-                                padding: '4px 7px',
+                                padding: '4px 8px',
                                 borderRadius: '8px',
-                                cursor: 'pointer',
+                                cursor: isSavingStatut ? 'wait' : 'pointer',
+                                transition: 'all 0.16s ease',
+                                opacity: isSavingStatut && !act ? 0.55 : 1,
                                 border: act ? 'none' : '1px solid #E2E8F0',
                                 background: act
                                   ? st === 'Actif'
@@ -1796,6 +1862,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                                       : '#64748B'
                                   : '#F8FAFC',
                                 color: act ? '#FFFFFF' : '#64748B',
+                                boxShadow: act ? '0 2px 6px rgba(15,23,42,0.14)' : 'none',
                               }}
                             >
                               {st}
@@ -1846,7 +1913,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                       </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
