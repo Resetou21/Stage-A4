@@ -1012,7 +1012,20 @@ export default function ProspectionBrevoHubView({
                           backgroundColor: heat.level === 'hot' ? '#FFFBF7' : '#FFFFFF',
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: '200px', flex: 1 }}>
+                        <div
+                          onClick={() => {
+                            if (row.email) setHistoryContactRow(row);
+                          }}
+                          title={row.email ? "Cliquer pour ouvrir l'historique complet Brevo" : undefined}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '12px',
+                            minWidth: '200px',
+                            flex: 1,
+                            cursor: row.email ? 'pointer' : 'default',
+                          }}
+                        >
                           {renderHeatBadge(heat.level, heat.label)}
                           <div style={{ minWidth: 0 }}>
                             <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0F172A' }}>
@@ -1033,7 +1046,30 @@ export default function ProspectionBrevoHubView({
                             </div>
                           </div>
 
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            {row.email && (
+                              <button
+                                type="button"
+                                onClick={() => setHistoryContactRow(row)}
+                                title="Voir les e-mails envoyés, ouvertures et clics Brevo"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '6px 11px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #B7D8EA',
+                                  backgroundColor: '#EBF6FC',
+                                  color: '#0B2D48',
+                                  fontSize: '11.5px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <Clock size={12} color="#0097D7" />
+                                <span>Historique Brevo</span>
+                              </button>
+                            )}
                             {row.dernierLienClique && (
                               <a
                                 href={row.dernierLienClique}
@@ -1239,8 +1275,8 @@ export default function ProspectionBrevoHubView({
                         return (
                           <tr
                             key={row.id}
-                            onClick={() => openEdit(row)}
-                            title="Cliquer pour ouvrir la fiche complète du contact"
+                            onClick={() => (row.email ? setHistoryContactRow(row) : openEdit(row))}
+                            title={row.email ? "Cliquer pour voir l'historique des e-mails Brevo de ce contact" : "Cliquer pour compléter la fiche contact"}
                             style={{
                               borderTop: '1px solid #EEF5FA',
                               backgroundColor: checked ? '#F0F9FF' : '#FFFFFF',
@@ -1325,15 +1361,15 @@ export default function ProspectionBrevoHubView({
                                   type="button"
                                   disabled={!row.email}
                                   onClick={() => setHistoryContactRow(row)}
-                                  title="Voir l'historique complet Brevo (ouvertures, clics, timeline) & infos Email 1"
+                                  title="Voir l'historique complet Brevo (par e-mail envoyé, ouvertures, clics) & infos Email 1"
                                   style={{
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     gap: '5px',
                                     padding: '6px 10px',
                                     borderRadius: '8px',
-                                    border: '1px solid #CBD5E1',
-                                    backgroundColor: '#FFFFFF',
+                                    border: '1px solid #B7D8EA',
+                                    backgroundColor: '#EBF6FC',
                                     color: '#0B2D48',
                                     fontSize: '11.5px',
                                     fontWeight: 800,
@@ -1342,7 +1378,25 @@ export default function ProspectionBrevoHubView({
                                   }}
                                 >
                                   <Clock size={12} color="#0097D7" />
-                                  <span>Historique</span>
+                                  <span>Historique Brevo</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEdit(row)}
+                                  title="Modifier le contact (interlocuteur, e-mail, template)"
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    padding: '6px 8px',
+                                    borderRadius: '8px',
+                                    border: '1px solid #CBD5E1',
+                                    backgroundColor: '#FFFFFF',
+                                    color: '#475569',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <Pencil size={12} />
                                 </button>
                                 <button
                                   type="button"
@@ -2279,14 +2333,30 @@ export default function ProspectionBrevoHubView({
                 )}
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    onClick={() => openMondayCard(editingRow.id)}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', color: '#475569', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
-                  >
-                    <span>Fiche Monday</span>
-                    <ExternalLink size={11} />
-                  </button>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    {editingRow.email && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = editingRow;
+                          setEditingRow(null);
+                          setHistoryContactRow(target);
+                        }}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #B7D8EA', backgroundColor: '#EBF6FC', color: '#0B2D48', fontSize: '11.5px', fontWeight: 800, cursor: 'pointer' }}
+                      >
+                        <Clock size={11} color="#0097D7" />
+                        <span>Historique Brevo</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openMondayCard(editingRow.id)}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', color: '#475569', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      <span>Fiche Monday</span>
+                      <ExternalLink size={11} />
+                    </button>
+                  </div>
 
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
                     <button type="button" onClick={() => setEditingRow(null)} style={{ height: '36px', padding: '0 14px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>

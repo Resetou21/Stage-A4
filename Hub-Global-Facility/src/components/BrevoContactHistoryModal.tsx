@@ -107,7 +107,8 @@ export default function BrevoContactHistoryModal({
 }: BrevoContactHistoryModalProps) {
   const [history, setHistory] = useState<BrevoContactHistoryPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [subTab, setSubTab] = useState<'timeline' | 'messages'>('timeline');
+  const [subTab, setSubTab] = useState<'messages' | 'timeline'>('messages');
+  const [timelineFilter, setTimelineFilter] = useState<'all' | 'open' | 'click' | 'send'>('all');
   const [expandedMsgId, setExpandedMsgId] = useState<string | null>(null);
 
   // Éditeur optionnel de personnalisation Email n° 1 (Onboarding Léa)
@@ -124,10 +125,30 @@ export default function BrevoContactHistoryModal({
     cahierChargesNom: contact.onboardingParams?.cahierChargesNom || '',
   }));
 
+  const sortedMessages = React.useMemo(() => {
+    const list = [...(history?.messages || [])];
+    list.sort((a, b) =>
+      (b.sentAt || b.lastEventAt || '').localeCompare(a.sentAt || a.lastEventAt || '')
+    );
+    return list;
+  }, [history]);
+
+  const mergedTags = React.useMemo(() => {
+    const set = new Set<string>(contact.tags || []);
+    (history?.messages || []).forEach((m) => (m.tags || []).forEach((t) => t && set.add(t)));
+    return Array.from(set);
+  }, [contact.tags, history]);
+
   const loadHistory = useCallback(async () => {
     setLoading(true);
     const res = await fetchContactBrevoHistory(contact.email);
     setHistory(res);
+    if (res?.messages && res.messages.length > 0) {
+      const sorted = [...res.messages].sort((a, b) =>
+        (b.sentAt || b.lastEventAt || '').localeCompare(a.sentAt || a.lastEventAt || '')
+      );
+      setExpandedMsgId(sorted[0].messageId);
+    }
     setLoading(false);
   }, [contact.email]);
 
@@ -356,10 +377,10 @@ export default function BrevoContactHistoryModal({
                   Tags / Affinités Brevo
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-                  {contact.tags.length === 0 ? (
+                  {mergedTags.length === 0 ? (
                     <span style={{ fontSize: '12px', color: '#94A3B8' }}>Aucun tag</span>
                   ) : (
-                    contact.tags.map((t) => (
+                    mergedTags.map((t) => (
                       <span
                         key={t}
                         style={{
@@ -548,33 +569,17 @@ export default function BrevoContactHistoryModal({
               </div>
             </div>
 
-            {/* Sous-onglets Historique récent / Par e-mail */}
+            {/* Sous-onglets Par e-mail envoyé (défaut) / Fil chronologique brut */}
             <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '14px', padding: '14px 16px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', borderBottom: '1px solid #F1F5F9', paddingBottom: '10px', marginBottom: '12px', flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', gap: '6px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setSubTab('timeline')}
-                    style={{
-                      padding: '6px 12px',
-                      borderRadius: '9px',
-                      border: 'none',
-                      fontSize: '12px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      backgroundColor: subTab === 'timeline' ? '#EBF6FC' : 'transparent',
-                      color: subTab === 'timeline' ? '#0B2D48' : '#64748B',
-                    }}
-                  >
-                    Historique récent ({history?.timeline.length ?? 0})
-                  </button>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                   <button
                     type="button"
                     onClick={() => setSubTab('messages')}
                     style={{
                       padding: '6px 12px',
                       borderRadius: '9px',
-                      border: 'none',
+                      border: subTab === 'messages' ? '1px solid #B7D8EA' : '1px solid transparent',
                       fontSize: '12px',
                       fontWeight: 800,
                       cursor: 'pointer',
@@ -582,7 +587,23 @@ export default function BrevoContactHistoryModal({
                       color: subTab === 'messages' ? '#0B2D48' : '#64748B',
                     }}
                   >
-                    E-mails envoyés ({history?.messages.length ?? 0})
+                    ✉️ Par e-mail envoyé ({history?.messages.length ?? 0})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('timeline')}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '9px',
+                      border: subTab === 'timeline' ? '1px solid #B7D8EA' : '1px solid transparent',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      backgroundColor: subTab === 'timeline' ? '#EBF6FC' : 'transparent',
+                      color: subTab === 'timeline' ? '#0B2D48' : '#64748B',
+                    }}
+                  >
+                    🕒 Fil chronologique ({history?.timeline.length ?? 0})
                   </button>
                 </div>
                 {!loading && history && (
@@ -594,10 +615,188 @@ export default function BrevoContactHistoryModal({
 
               {loading ? (
                 <div style={{ padding: '28px 12px', textAlign: 'center', fontSize: '12.5px', color: '#64748B', fontWeight: 700 }}>
-                  Chargement de la timeline Brevo en direct...
+                  Chargement de l’historique Brevo en direct...
                 </div>
-              ) : subTab === 'timeline' ? (
-                history && history.timeline.length > 0 ? (
+              ) : subTab === 'messages' ? (
+                sortedMessages.length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    {sortedMessages.map((m) => {
+                      const pill = statusPillStyle(m.statusKind);
+                      const isOpen = expandedMsgId === m.messageId;
+                      const msgEvents = (history?.timeline || []).filter((ev) => ev.messageId === m.messageId);
+                      return (
+                        <div
+                          key={m.messageId}
+                          style={{
+                            border: isOpen ? '1.5px solid #B7D8EA' : '1px solid #E2E8F0',
+                            borderRadius: '13px',
+                            padding: '12px 14px',
+                            backgroundColor: isOpen ? '#FFFFFF' : '#F8FAFC',
+                            boxShadow: isOpen ? '0 4px 14px rgba(11, 45, 72, 0.06)' : 'none',
+                            transition: 'all 0.16s ease',
+                          }}
+                        >
+                          <div
+                            onClick={() => setExpandedMsgId(isOpen ? null : m.messageId)}
+                            style={{ cursor: 'pointer' }}
+                            title={isOpen ? 'Cliquer pour replier' : 'Cliquer pour voir le détail des ouvertures et clics'}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', flexWrap: 'wrap' }}>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ fontSize: '13.5px', fontWeight: 900, color: '#0B2D48', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                  <span>{m.subject}</span>
+                                  {m.tags.map((t) => (
+                                    <span
+                                      key={t}
+                                      style={{
+                                        fontSize: '10px',
+                                        fontWeight: 800,
+                                        color: '#0369A1',
+                                        backgroundColor: '#E0F2FE',
+                                        padding: '1px 7px',
+                                        borderRadius: '999px',
+                                      }}
+                                    >
+                                      #{t}
+                                    </span>
+                                  ))}
+                                </div>
+                                <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '4px', display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+                                  <span><strong>De :</strong> {m.from || 'GROUPE FACILITY'}</span>
+                                  <span style={{ color: '#94A3B8' }}>➔</span>
+                                  <span><strong>À :</strong> <span style={{ color: '#0097D7', fontWeight: 700 }}>{contact.email}</span></span>
+                                </div>
+                              </div>
+                              <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 10px', borderRadius: '999px', backgroundColor: pill.bg, color: pill.color, flexShrink: 0 }}>
+                                {m.statusLabel}
+                              </span>
+                            </div>
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '8px', fontSize: '12px', color: '#475569', flexWrap: 'wrap' }}>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', color: '#64748B' }}>
+                                <Send size={11} /> Envoyé le <strong>{formatDateTimeFr(m.sentAt)}</strong>
+                              </span>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <MailOpen size={13} color="#047857" /> Ouvertures : <strong>{m.openCount}</strong>
+                              </span>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <MousePointerClick size={13} color="#0097D7" /> Clics : <strong>{m.clickCount}</strong>
+                              </span>
+                            </div>
+
+                            <div
+                              style={{
+                                marginTop: '9px',
+                                color: '#0097D7',
+                                fontSize: '11.5px',
+                                fontWeight: 800,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                              }}
+                            >
+                              {isOpen
+                                ? 'Masquer le détail de cet e-mail'
+                                : `Voir l’historique de cet e-mail (${msgEvents.length} événement${msgEvents.length > 1 ? 's' : ''})`}
+                              {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                            </div>
+                          </div>
+
+                          {isOpen && (
+                            <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px dashed #CBD5E1' }}>
+                              {msgEvents.length > 0 ? (
+                                <div style={{ position: 'relative', paddingLeft: '18px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                  <div
+                                    style={{
+                                      position: 'absolute',
+                                      left: '5px',
+                                      top: '6px',
+                                      bottom: '6px',
+                                      width: '2px',
+                                      backgroundColor: '#E2E8F0',
+                                    }}
+                                  />
+                                  {msgEvents.map((ev, eIdx) => (
+                                    <div key={`${ev.messageId}_${eIdx}`} style={{ position: 'relative', fontSize: '12px' }}>
+                                      <span
+                                        style={{
+                                          position: 'absolute',
+                                          left: '-17px',
+                                          top: '4px',
+                                          width: '9px',
+                                          height: '9px',
+                                          borderRadius: '50%',
+                                          backgroundColor: dotColor(ev.kind),
+                                          border: '2px solid #FFFFFF',
+                                          boxShadow: '0 0 0 1px #CBD5E1',
+                                        }}
+                                      />
+                                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                                        <span style={{ fontWeight: 800, color: '#0B2D48' }}>{ev.labelFr}</span>
+                                        <span style={{ fontSize: '11px', color: '#64748B', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                          <Clock size={10} /> {formatDateTimeFr(ev.date)}
+                                        </span>
+                                      </div>
+                                      {ev.link && (
+                                        <div style={{ fontSize: '11.5px', color: '#0097D7', marginTop: '2px', wordBreak: 'break-all', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                          <Link2 size={11} />
+                                          <a href={ev.link} target="_blank" rel="noreferrer" style={{ color: '#0097D7' }}>
+                                            {ev.link}
+                                          </a>
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <div style={{ fontSize: '12px', color: '#64748B' }}>
+                                  Dernière activité : {formatDateTimeFr(m.lastEventAt)}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: '12.5px', color: '#64748B' }}>
+                    Aucun e-mail envoyé trouvé pour <strong>{contact.email || 'ce contact'}</strong> pour le moment.
+                  </div>
+                )
+              ) : history && history.timeline.length > 0 ? (
+                <>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '12px' }}>
+                    {(
+                      [
+                        { id: 'all', label: 'Tous' },
+                        { id: 'click', label: 'Clics' },
+                        { id: 'open', label: 'Ouvertures' },
+                        { id: 'send', label: 'Envois & Délivrés' },
+                      ] as const
+                    ).map((f) => {
+                      const act = timelineFilter === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setTimelineFilter(f.id)}
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '999px',
+                            border: act ? '1px solid #0097D7' : '1px solid #E2E8F0',
+                            backgroundColor: act ? '#EBF6FC' : '#F8FAFC',
+                            color: act ? '#0B2D48' : '#64748B',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {f.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <div style={{ position: 'relative', paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                     <div
                       style={{
@@ -609,137 +808,60 @@ export default function BrevoContactHistoryModal({
                         backgroundColor: '#E2E8F0',
                       }}
                     />
-                    {history.timeline.map((ev, idx) => (
-                      <div key={`${ev.messageId}_${idx}`} style={{ position: 'relative' }}>
-                        <span
-                          style={{
-                            position: 'absolute',
-                            left: '-19px',
-                            top: '4px',
-                            width: '10px',
-                            height: '10px',
-                            borderRadius: '50%',
-                            backgroundColor: dotColor(ev.kind),
-                            border: '2px solid #FFFFFF',
-                            boxShadow: '0 0 0 1px #CBD5E1',
-                          }}
-                        />
-                        <div style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48' }}>
-                          {ev.labelFr}
-                        </div>
-                        <div style={{ fontSize: '12px', color: '#334155', marginTop: '2px' }}>
-                          {ev.subject}
-                          {ev.tag && (
-                            <span style={{ marginLeft: '6px', fontSize: '10.5px', fontWeight: 800, color: '#0369A1', backgroundColor: '#E0F2FE', padding: '1px 6px', borderRadius: '999px' }}>
-                              #{ev.tag}
-                            </span>
+                    {history.timeline
+                      .filter((ev) => {
+                        if (timelineFilter === 'all') return true;
+                        if (timelineFilter === 'open') return ev.kind === 'open';
+                        if (timelineFilter === 'click') return ev.kind === 'click';
+                        return ev.kind === 'sent' || ev.kind === 'delivered';
+                      })
+                      .map((ev, idx) => (
+                        <div key={`${ev.messageId}_${idx}`} style={{ position: 'relative' }}>
+                          <span
+                            style={{
+                              position: 'absolute',
+                              left: '-19px',
+                              top: '4px',
+                              width: '10px',
+                              height: '10px',
+                              borderRadius: '50%',
+                              backgroundColor: dotColor(ev.kind),
+                              border: '2px solid #FFFFFF',
+                              boxShadow: '0 0 0 1px #CBD5E1',
+                            }}
+                          />
+                          <div style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48' }}>
+                            {ev.labelFr}
+                          </div>
+                          <div style={{ fontSize: '12px', color: '#334155', marginTop: '2px' }}>
+                            <strong>Objet :</strong> {ev.subject}
+                            {ev.tag && (
+                              <span style={{ marginLeft: '6px', fontSize: '10.5px', fontWeight: 800, color: '#0369A1', backgroundColor: '#E0F2FE', padding: '1px 6px', borderRadius: '999px' }}>
+                                #{ev.tag}
+                              </span>
+                            )}
+                          </div>
+                          {ev.link && (
+                            <div style={{ fontSize: '11.5px', color: '#0097D7', marginTop: '3px', wordBreak: 'break-all', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                              <Link2 size={11} />
+                              <a href={ev.link} target="_blank" rel="noreferrer" style={{ color: '#0097D7' }}>
+                                {ev.link}
+                              </a>
+                            </div>
                           )}
-                        </div>
-                        {ev.link && (
-                          <div style={{ fontSize: '11.5px', color: '#0097D7', marginTop: '3px', wordBreak: 'break-all', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                            <Link2 size={11} />
-                            <a href={ev.link} target="_blank" rel="noreferrer" style={{ color: '#0097D7' }}>
-                              {ev.link}
-                            </a>
+                          <div style={{ fontSize: '11px', color: '#64748B', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                            <Clock size={10} />
+                            <span>{formatDateTimeFr(ev.date)}</span>
+                            {ev.from && <span>· De : {ev.from}</span>}
+                            <span>➔ À : {contact.email}</span>
                           </div>
-                        )}
-                        <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                          <Clock size={10} />
-                          <span>{formatDateTimeFr(ev.date)}</span>
-                          {ev.from && <span>· {ev.from}</span>}
                         </div>
-                      </div>
-                    ))}
+                      ))}
                   </div>
-                ) : (
-                  <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: '12.5px', color: '#64748B' }}>
-                    Aucun événement Brevo enregistré pour <strong>{contact.email || 'ce contact'}</strong> pour le moment.
-                  </div>
-                )
-              ) : history && history.messages.length > 0 ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {history.messages.map((m) => {
-                    const pill = statusPillStyle(m.statusKind);
-                    const isOpen = expandedMsgId === m.messageId;
-                    return (
-                      <div
-                        key={m.messageId}
-                        style={{
-                          border: '1px solid #E2E8F0',
-                          borderRadius: '12px',
-                          padding: '12px 14px',
-                          backgroundColor: '#F8FAFC',
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', flexWrap: 'wrap' }}>
-                          <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0B2D48' }}>{m.subject}</div>
-                          <span style={{ fontSize: '11px', fontWeight: 800, padding: '2px 9px', borderRadius: '999px', backgroundColor: pill.bg, color: pill.color }}>
-                            {m.statusLabel}
-                          </span>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '6px', fontSize: '12px', color: '#475569', flexWrap: 'wrap' }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <MailOpen size={13} color="#047857" /> Ouvertures : <strong>{m.openCount}</strong>
-                          </span>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <MousePointerClick size={13} color="#0097D7" /> Clics : <strong>{m.clickCount}</strong>
-                          </span>
-                          <span style={{ fontSize: '11px', color: '#94A3B8' }}>
-                            Envoyé le {formatDateTimeFr(m.sentAt)}
-                          </span>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => setExpandedMsgId(isOpen ? null : m.messageId)}
-                          style={{
-                            marginTop: '8px',
-                            border: 'none',
-                            background: 'transparent',
-                            color: '#0097D7',
-                            fontSize: '11.5px',
-                            fontWeight: 800,
-                            padding: 0,
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                          }}
-                        >
-                          {isOpen ? 'Masquer les détails' : 'Afficher les détails'}
-                          {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                        </button>
-
-                        {isOpen && (
-                          <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #CBD5E1', fontSize: '12px', color: '#334155', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                            <div><strong>De :</strong> {m.from || 'GROUPE FACILITY'}</div>
-                            <div><strong>Dernière activité :</strong> {formatDateTimeFr(m.lastEventAt)}</div>
-                            {m.tags.length > 0 && (
-                              <div><strong>Tags :</strong> {m.tags.map((t) => `#${t}`).join(' · ')}</div>
-                            )}
-                            {m.clickedLinks.length > 0 && (
-                              <div>
-                                <strong>Liens cliqués :</strong>
-                                <ul style={{ margin: '4px 0 0', paddingLeft: '18px' }}>
-                                  {m.clickedLinks.map((lnk) => (
-                                    <li key={lnk} style={{ wordBreak: 'break-all' }}>
-                                      <a href={lnk} target="_blank" rel="noreferrer" style={{ color: '#0097D7' }}>
-                                        {lnk}
-                                      </a>
-                                    </li>
-                                  ))}
-                                </ul>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                </>
               ) : (
                 <div style={{ padding: '24px 12px', textAlign: 'center', fontSize: '12.5px', color: '#64748B' }}>
-                  Aucun e-mail envoyé trouvé pour ce contact.
+                  Aucun événement Brevo enregistré pour <strong>{contact.email || 'ce contact'}</strong> pour le moment.
                 </div>
               )}
             </div>
