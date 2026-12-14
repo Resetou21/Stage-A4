@@ -616,6 +616,154 @@ export async function fetchBdeseData(monday: any): Promise<BdeseLoadedData> {
   return { monthly, annual, monthlyGroupsByYear };
 }
 
+export interface BdeseEmployeeDrillItem {
+  itemId: string;
+  year: number;
+  code: string;
+  nom: string;
+  sexe: string;
+  dob: string;
+  age: number;
+  qualification: string;
+  statutConv: string;
+  anciennete: number;
+  entree: string;
+  sortie: string;
+  isActive: boolean;
+  motifSortie: string;
+  contrat: string;
+  duree: number;
+  rqth: string;
+  hasRqth: boolean;
+  maj50: number;
+  totalDoeth: number;
+}
+
+export interface BdeseEmployeesDrillResult {
+  accessDenied: boolean;
+  employees: BdeseEmployeeDrillItem[];
+}
+
+/**
+ * Lecture à la demande de la Base Salariés RH privée (5109931148).
+ * Sécurité RGPD native Monday : si l'utilisateur (ex. élu CSE) n'est pas abonné au tableau privé,
+ * Monday retourne boards: [] ou une erreur d'autorisation -> accessDenied = true, aucune donnée exposée.
+ * Les colonnes de rémunération brute (brutAbattu / baseCdd) ne sont volontairement pas chargées ici.
+ */
+export async function fetchBdeseEmployees(monday: any): Promise<BdeseEmployeesDrillResult> {
+  const colIds = [
+    BDESE_EMPLOYEES_COLS.year,
+    BDESE_EMPLOYEES_COLS.code,
+    BDESE_EMPLOYEES_COLS.sexe,
+    BDESE_EMPLOYEES_COLS.dob,
+    BDESE_EMPLOYEES_COLS.age,
+    BDESE_EMPLOYEES_COLS.qualification,
+    BDESE_EMPLOYEES_COLS.statutConv,
+    BDESE_EMPLOYEES_COLS.anciennete,
+    BDESE_EMPLOYEES_COLS.entree,
+    BDESE_EMPLOYEES_COLS.sortie,
+    BDESE_EMPLOYEES_COLS.motifSortie,
+    BDESE_EMPLOYEES_COLS.contrat,
+    BDESE_EMPLOYEES_COLS.duree,
+    BDESE_EMPLOYEES_COLS.rqth,
+    BDESE_EMPLOYEES_COLS.maj50,
+    BDESE_EMPLOYEES_COLS.totalDoeth,
+  ];
+  const idsLiteral = colIds.map((c) => `"${c}"`).join(', ');
+
+  try {
+    const res: any = await monday.api(`query {
+      boards(ids: [${BDESE_EMPLOYEES_BOARD_ID}]) {
+        id
+        items_page(limit: 500) {
+          cursor
+          items {
+            id
+            name
+            group { id title }
+            column_values(ids: [${idsLiteral}]) { id text }
+          }
+        }
+      }
+    }`);
+
+    if (res?.errors?.length) {
+      return { accessDenied: true, employees: [] };
+    }
+    const board = res?.data?.boards?.[0];
+    if (!board) {
+      return { accessDenied: true, employees: [] };
+    }
+
+    const rawItems: any[] = [...(board.items_page?.items || [])];
+    let cursor: string | null = board.items_page?.cursor || null;
+    let guard = 0;
+    while (cursor && guard < 10) {
+      guard++;
+      const nextRes: any = await monday.api(
+        `query ($cursor: String!) {
+          next_items_page(limit: 500, cursor: $cursor) {
+            cursor
+            items {
+              id
+              name
+              group { id title }
+              column_values(ids: [${idsLiteral}]) { id text }
+            }
+          }
+        }`,
+        { variables: { cursor } }
+      );
+      const nextPage = nextRes?.data?.next_items_page;
+      if (nextPage?.items?.length) rawItems.push(...nextPage.items);
+      cursor = nextPage?.cursor || null;
+    }
+
+    const employees: BdeseEmployeeDrillItem[] = rawItems
+      .map((it: any) => {
+        const map = new Map<string, any>();
+        (it.column_values || []).forEach((c: any) => map.set(c.id, c));
+        const str = (id: string) => String(map.get(id)?.text || '').trim();
+        const year = parseNum(map.get(BDESE_EMPLOYEES_COLS.year));
+        const sortie = str(BDESE_EMPLOYEES_COLS.sortie);
+        const groupTitle = String(it.group?.title || '').toLowerCase();
+        const isActive = !sortie && !groupTitle.includes('sorti');
+        const rqth = str(BDESE_EMPLOYEES_COLS.rqth);
+        const totalDoeth = parseNum(map.get(BDESE_EMPLOYEES_COLS.totalDoeth));
+        const sexeRaw = str(BDESE_EMPLOYEES_COLS.sexe).toUpperCase();
+        const sexe = sexeRaw.startsWith('F') ? 'F' : sexeRaw.startsWith('H') || sexeRaw.startsWith('M') ? 'H' : sexeRaw;
+
+        return {
+          itemId: String(it.id),
+          year,
+          code: str(BDESE_EMPLOYEES_COLS.code),
+          nom: String(it.name || '').trim(),
+          sexe,
+          dob: str(BDESE_EMPLOYEES_COLS.dob),
+          age: parseNum(map.get(BDESE_EMPLOYEES_COLS.age)),
+          qualification: str(BDESE_EMPLOYEES_COLS.qualification),
+          statutConv: str(BDESE_EMPLOYEES_COLS.statutConv),
+          anciennete: parseNum(map.get(BDESE_EMPLOYEES_COLS.anciennete)),
+          entree: str(BDESE_EMPLOYEES_COLS.entree),
+          sortie,
+          isActive,
+          motifSortie: str(BDESE_EMPLOYEES_COLS.motifSortie),
+          contrat: str(BDESE_EMPLOYEES_COLS.contrat),
+          duree: parseNum(map.get(BDESE_EMPLOYEES_COLS.duree)),
+          rqth,
+          hasRqth: Boolean(rqth),
+          maj50: parseNum(map.get(BDESE_EMPLOYEES_COLS.maj50)),
+          totalDoeth,
+        };
+      })
+      .filter((e: BdeseEmployeeDrillItem) => e.year > 2000 && e.nom.length > 0);
+
+    return { accessDenied: false, employees };
+  } catch {
+    return { accessDenied: true, employees: [] };
+  }
+}
+
 async function ensureBoardYearGroup(
   monday: any,
   boardId: string,
