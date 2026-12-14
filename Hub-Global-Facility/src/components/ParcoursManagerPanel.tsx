@@ -653,61 +653,6 @@ export default function ParcoursManagerPanel({
         </div>
       </div>
 
-      {/* Variables dynamiques & PJ PDF pour Brevo (copie 1-clic) */}
-      <div
-        style={{
-          backgroundColor: '#F8FBFE',
-          border: '1px solid #DCEBF5',
-          borderRadius: '12px',
-          padding: '9px 13px',
-          display: 'flex',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '6px',
-          fontSize: '11px',
-          color: '#334155',
-        }}
-      >
-        <span style={{ fontWeight: 800, color: '#1B4565', marginRight: '4px' }}>
-          Variables Brevo (clic pour copier) :
-        </span>
-        {[
-          '{{ params.PRENOM }}',
-          '{{ params.INTERLOCUTEUR }}',
-          '{{ params.SITE }}',
-          '{{ params.ANIMATEUR_NOM }}',
-          '{{ params.ANIMATEUR_TEL }}',
-          '{{ params.ANIMATEUR_PHOTO }}',
-          '{{ params.AGENTS_JOURS_HORAIRES }}',
-          '{{ params.CONTRAT_RESUME }}',
-        ].map((token) => (
-          <button
-            key={token}
-            type="button"
-            onClick={() => {
-              navigator.clipboard?.writeText(token).catch(() => {});
-              onNotify({ type: 'ok', text: `Copié : ${token}` });
-            }}
-            style={{
-              border: '1px solid #CBD5E1',
-              backgroundColor: '#FFFFFF',
-              color: '#0369A1',
-              borderRadius: '7px',
-              padding: '2px 7px',
-              fontSize: '10.5px',
-              fontFamily: 'monospace',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            {token}
-          </button>
-        ))}
-        <span style={{ fontSize: '10.5px', color: '#047857', fontWeight: 700, marginLeft: 'auto' }}>
-          📎 Cahier des charges PDF joint auto sur l’Étape 1
-        </span>
-      </div>
-
       {/* Aide contextuelle pliable (masquée par défaut pour garder l'écran ultra propre) */}
       {showHelpTip && (
         <div
