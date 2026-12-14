@@ -322,6 +322,90 @@ export default function ParcoursManagerPanel({
     void persistParcours([...parcoursList, newP], 'Nouveau parcours créé et partagé avec les commerciaux.');
   };
 
+  const addOnboardingClientPreset = () => {
+    const newId = `parcours_onboarding_${Date.now().toString(36)}`;
+    const s1 = createImmutableStepId();
+    const newP: ProspectionParcours = {
+      id: newId,
+      name: 'Bienvenue Nouveau Client (6 emails · J0→J+45)',
+      sectorTag: 'Onboarding',
+      description: 'Séquence complète d’intégration nouveau client : J0 Bienvenue + PJ Cahier des charges, J+7 Nos salariés d’abord, J+14 Continuité 99,83 %, J+21 Transparence éco, J+30 Environnement, J+45 Bilan 6 semaines.',
+      active: true,
+      updatedAt: new Date().toISOString(),
+      steps: [
+        {
+          id: s1,
+          label: 'Email 1 — Bienvenue : tout pour bien démarrer',
+          templateId: null,
+          delayValue: 0,
+          delayUnit: 'days',
+          condition: 'always',
+          active: true,
+          retroactive: false,
+          note: 'Infos personnalisées ({{ params.ANIMATEUR_NOM }}, {{ params.ANIMATEUR_TEL }}, {{ params.AGENTS_JOURS_HORAIRES }}, {{ params.CONTRAT_RESUME }}) + Cahier des charges PDF joint automatiquement.',
+        },
+        {
+          id: createImmutableStepId(),
+          label: 'Email 2 (J+7) — Notre ADN : nos salariés d’abord',
+          templateId: null,
+          delayValue: 7,
+          delayUnit: 'days',
+          condition: 'always',
+          active: true,
+          retroactive: false,
+          note: 'Lien article : https://www.groupefacility.fr/actualites/nos-salaries-dabord-pourquoi-cest-une-bonne-nouvelle-pour-nos-clients',
+        },
+        {
+          id: createImmutableStepId(),
+          label: 'Email 3 (J+14) — Continuité & qualité (99,83 %)',
+          templateId: null,
+          delayValue: 7,
+          delayUnit: 'days',
+          condition: 'always',
+          active: true,
+          retroactive: false,
+          note: 'Système d’astreinte, 99,83 % de prestations réalisées, proximité et passages du responsable de secteur.',
+        },
+        {
+          id: createImmutableStepId(),
+          label: 'Email 4 (J+21) — La transparence économique',
+          templateId: null,
+          delayValue: 7,
+          delayUnit: 'days',
+          condition: 'always',
+          active: true,
+          retroactive: false,
+          note: 'Revalorisations calées sur indices officiels + avoir pour fermetures annuelles.',
+        },
+        {
+          id: createImmutableStepId(),
+          label: 'Email 5 (J+30) — L’environnement (sacs poubelle)',
+          templateId: null,
+          delayValue: 9,
+          delayUnit: 'days',
+          condition: 'always',
+          active: true,
+          retroactive: false,
+          note: 'Flotte électrique, tournées proches domicile, démarche réduction sacs poubelle sur son site.',
+        },
+        {
+          id: createImmutableStepId(),
+          label: 'Email 6 (J+45) — Territoire & bilan 6 semaines',
+          templateId: null,
+          delayValue: 15,
+          delayUnit: 'days',
+          condition: 'always',
+          active: true,
+          retroactive: false,
+          note: 'Re-Pare, Semaine Positive, collecte ASC + invitation bilan 6 semaines avec le responsable de secteur.',
+        },
+      ],
+    };
+    setSelectedParcoursId(newId);
+    setEditingStepId(s1);
+    void persistParcours([...parcoursList, newP], 'Parcours « Bienvenue Nouveau Client (6 emails J0→J+45) » créé ! Associez vos 6 templates Brevo.');
+  };
+
   const deleteParcours = (id: string) => {
     if (parcoursList.length <= 1) {
       onNotify({ type: 'err', text: 'Conservez au moins un parcours actif.' });
@@ -500,6 +584,29 @@ export default function ParcoursManagerPanel({
 
           <button
             type="button"
+            onClick={addOnboardingClientPreset}
+            title="Créer en 1 clic la séquence 6 emails Nouveaux Clients (J0, J+7, J+14, J+21, J+30, J+45)"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              height: '36px',
+              padding: '0 13px',
+              borderRadius: '10px',
+              border: '1px solid #A7F3D0',
+              backgroundColor: '#ECFDF5',
+              color: '#047857',
+              fontSize: '12px',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            <Sparkles size={14} />
+            <span>Modèle 6 emails Client</span>
+          </button>
+
+          <button
+            type="button"
             onClick={addParcours}
             style={{
               display: 'inline-flex',
@@ -544,6 +651,61 @@ export default function ParcoursManagerPanel({
             <span>{saving ? 'Enregistrement…' : dirty ? 'Enregistrer' : 'Synchronisé'}</span>
           </button>
         </div>
+      </div>
+
+      {/* Variables dynamiques & PJ PDF pour Brevo (copie 1-clic) */}
+      <div
+        style={{
+          backgroundColor: '#F8FBFE',
+          border: '1px solid #DCEBF5',
+          borderRadius: '12px',
+          padding: '9px 13px',
+          display: 'flex',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '6px',
+          fontSize: '11px',
+          color: '#334155',
+        }}
+      >
+        <span style={{ fontWeight: 800, color: '#1B4565', marginRight: '4px' }}>
+          Variables Brevo (clic pour copier) :
+        </span>
+        {[
+          '{{ params.PRENOM }}',
+          '{{ params.INTERLOCUTEUR }}',
+          '{{ params.SITE }}',
+          '{{ params.ANIMATEUR_NOM }}',
+          '{{ params.ANIMATEUR_TEL }}',
+          '{{ params.ANIMATEUR_PHOTO }}',
+          '{{ params.AGENTS_JOURS_HORAIRES }}',
+          '{{ params.CONTRAT_RESUME }}',
+        ].map((token) => (
+          <button
+            key={token}
+            type="button"
+            onClick={() => {
+              navigator.clipboard?.writeText(token).catch(() => {});
+              onNotify({ type: 'ok', text: `Copié : ${token}` });
+            }}
+            style={{
+              border: '1px solid #CBD5E1',
+              backgroundColor: '#FFFFFF',
+              color: '#0369A1',
+              borderRadius: '7px',
+              padding: '2px 7px',
+              fontSize: '10.5px',
+              fontFamily: 'monospace',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            {token}
+          </button>
+        ))}
+        <span style={{ fontSize: '10.5px', color: '#047857', fontWeight: 700, marginLeft: 'auto' }}>
+          📎 Cahier des charges PDF joint auto sur l’Étape 1
+        </span>
       </div>
 
       {/* Aide contextuelle pliable (masquée par défaut pour garder l'écran ultra propre) */}

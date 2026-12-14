@@ -4,6 +4,7 @@ import {
   checkDomainDeliverability,
   createBrandedFacilityTemplate,
   fetchBrevoInsights,
+  fetchContactBrevoHistory,
   listBrevoTemplates,
   listBrevoWebhooksSafe,
 } from '../services/brevo';
@@ -75,6 +76,27 @@ brevoMetaRouter.get('/api/brevo/insights', async (req: Request, res: Response) =
       error: err instanceof Error ? err.message : 'Unknown error',
     });
     return res.status(500).json({ ok: false, error: 'Failed to load Brevo insights' });
+  }
+});
+
+/**
+ * GET /api/brevo/contact-history?email=...
+ * Retourne l'historique détaillé façon fiche contact Brevo (4 KPIs + timeline chronologique + récap par e-mail).
+ */
+brevoMetaRouter.get('/api/brevo/contact-history', async (req: Request, res: Response) => {
+  const email = String(req.query.email || '').trim();
+  if (!email || !email.includes('@')) {
+    return res.status(400).json({ ok: false, error: 'Paramètre email valide requis.' });
+  }
+  try {
+    const history = await fetchContactBrevoHistory(email);
+    return res.status(200).json({ ok: true, ...history });
+  } catch (err) {
+    logger.error('Erreur GET /api/brevo/contact-history', {
+      email,
+      error: err instanceof Error ? err.message : 'Unknown error',
+    });
+    return res.status(500).json({ ok: false, error: 'Impossible de charger l’historique Brevo de ce contact.' });
   }
 });
 

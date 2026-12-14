@@ -52,6 +52,16 @@ export interface ContactStepState {
   error?: string;
 }
 
+export interface ContactOnboardingParams {
+  animateurNom?: string;
+  animateurTel?: string;
+  animateurPhoto?: string;
+  agentsJoursHoraires?: string;
+  contratResume?: string;
+  cahierChargesUrl?: string;
+  cahierChargesNom?: string;
+}
+
 export interface ContactCampaignMeta {
   itemId: string;
   boardId: string;
@@ -62,6 +72,7 @@ export interface ContactCampaignMeta {
   email?: string;
   phone?: string;
   notes?: string;
+  onboardingParams?: ContactOnboardingParams;
   goActive: boolean;
   goStartedAt?: string;
   contactedCommercial: boolean;
@@ -432,6 +443,10 @@ export async function upsertManyContactsMeta(
         email: patch.email !== undefined ? patch.email : existing?.email,
         phone: patch.phone !== undefined ? patch.phone : existing?.phone,
         notes: patch.notes !== undefined ? patch.notes : existing?.notes,
+        onboardingParams:
+          patch.onboardingParams !== undefined
+            ? { ...(existing?.onboardingParams || {}), ...patch.onboardingParams }
+            : existing?.onboardingParams,
         goActive: patch.goActive !== undefined ? patch.goActive : existing?.goActive ?? false,
         goStartedAt: patch.goStartedAt !== undefined ? patch.goStartedAt : existing?.goStartedAt,
         contactedCommercial:

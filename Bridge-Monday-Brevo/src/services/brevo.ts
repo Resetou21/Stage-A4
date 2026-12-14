@@ -38,6 +38,12 @@ export function invalidateBrevoTemplatesCache(): void {
   templatesCache = null;
 }
 
+export interface BrevoEmailAttachment {
+  name: string;
+  content?: string;
+  url?: string;
+}
+
 export interface SendBrevoTemplateEmailInput {
   toEmail: string;
   toName?: string;
@@ -46,6 +52,7 @@ export interface SendBrevoTemplateEmailInput {
   boardId: string;
   itemId: string;
   extraTags?: string[];
+  attachment?: BrevoEmailAttachment[];
 }
 
 export interface SendBrevoTemplateEmailResult {
@@ -93,6 +100,7 @@ export async function sendTransactionalTemplateEmail(
     templateId: input.templateId,
     params: input.params,
     tags: allTags,
+    ...(input.attachment && input.attachment.length > 0 ? { attachment: input.attachment } : {}),
   };
 
   const response = await fetch(`${BREVO_API_BASE}/smtp/email`, {
@@ -826,4 +834,276 @@ export async function sendCustomHtmlEmail(
 
   const data = (await response.json()) as { messageId?: string };
   return { messageId: data.messageId || '' };
+}
+
+export interface BrevoContactTimelineEvent {
+  event: string;
+  labelFr: string;
+  kind: 'open' | 'click' | 'delivered' | 'sent' | 'bounce' | 'unsub' | 'other';
+  date: string;
+  subject: string;
+  messageId: string;
+  templateId: number | null;
+  tag: string;
+  link: string;
+  from: string;
+}
+
+export interface BrevoContactMessageSummary {
+  messageId: string;
+  subject: string;
+  from: string;
+  sentAt: string;
+  lastEventAt: string;
+  statusLabel: string;
+  statusKind: 'click' | 'open' | 'delivered' | 'sent' | 'bounce' | 'unsub';
+  openCount: number;
+  clickCount: number;
+  clickedLinks: string[];
+  tags: string[];
+}
+
+export interface BrevoContactHistoryResult {
+  email: string;
+  sentCount: number;
+  deliveredCount: number;
+  deliveredRate: number;
+  uniqueOpenedCount: number;
+  uniqueOpenedRate: number;
+  uniqueClickedCount: number;
+  uniqueClickedRate: number;
+  totalOpens: number;
+  totalClicks: number;
+  isUnsubscribed: boolean;
+  isHardBounced: boolean;
+  timeline: BrevoContactTimelineEvent[];
+  messages: BrevoContactMessageSummary[];
+}
+
+function classifyBrevoEvent(evRaw: string): {
+  kind: BrevoContactTimelineEvent['kind'];
+  labelFr: string;
+} {
+  const ev = String(evRaw || '').toLowerCase().trim();
+  if (ev === 'opened' || ev === 'unique_opened' || ev === 'uniqueopened' || ev === 'proxy_open' || ev === 'first_opening' || ev === 'loadedbyproxy') {
+    return { kind: 'open', labelFr: 'E-mail ouvert' };
+  }
+  if (ev === 'clicks' || ev === 'click') {
+    return { kind: 'click', labelFr: 'Lien cliqué' };
+  }
+  if (ev === 'delivered') {
+    return { kind: 'delivered', labelFr: 'E-mail délivré' };
+  }
+  if (ev === 'requests' || ev === 'request' || ev === 'sent') {
+    return { kind: 'sent', labelFr: 'E-mail envoyé' };
+  }
+  if (ev === 'unsubscribed' || ev === 'unsubscribe') {
+    return { kind: 'unsub', labelFr: 'Désinscrit' };
+  }
+  if (ev.includes('bounce') || ev === 'blocked' || ev === 'invalid' || ev === 'invalid_email' || ev === 'spam' || ev === 'error') {
+    return { kind: 'bounce', labelFr: ev.includes('soft') ? 'Soft bounce' : ev === 'spam' ? 'Signalé spam' : 'Non délivré / Erreur' };
+  }
+  return { kind: 'other', labelFr: evRaw || 'Événement' };
+}
+
+/**
+ * Récupère la timeline complète façon fiche contact Brevo (GET /v3/smtp/statistics/events?email=...)
+ * + 4 KPIs (Envoyés, Délivrés %, Ouvertures uniques %, Clics uniques %) + résumé par e-mail envoyé.
+ */
+export async function fetchContactBrevoHistory(emailRaw: string): Promise<BrevoContactHistoryResult> {
+  const email = String(emailRaw || '').trim().toLowerCase();
+  const empty: BrevoContactHistoryResult = {
+    email,
+    sentCount: 0,
+    deliveredCount: 0,
+    deliveredRate: 0,
+    uniqueOpenedCount: 0,
+    uniqueOpenedRate: 0,
+    uniqueClickedCount: 0,
+    uniqueClickedRate: 0,
+    totalOpens: 0,
+    totalClicks: 0,
+    isUnsubscribed: false,
+    isHardBounced: false,
+    timeline: [],
+    messages: [],
+  };
+  if (!email || !email.includes('@')) return empty;
+
+  const apiKey = getSecret('BREVO_API_KEY');
+  const url = `${BREVO_API_BASE}/smtp/statistics/events?email=${encodeURIComponent(email)}&limit=100&sort=desc`;
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers: { accept: 'application/json', 'api-key': apiKey },
+  });
+
+  if (!resp.ok) {
+    throw new Error(`Brevo contact history HTTP ${resp.status}`);
+  }
+
+  const data = (await resp.json()) as {
+    events?: Array<{
+      email?: string;
+      date?: string;
+      subject?: string;
+      messageId?: string;
+      event?: string;
+      tag?: string;
+      from?: string;
+      link?: string;
+      templateId?: number;
+    }>;
+  };
+
+  const rawEvents = Array.isArray(data?.events) ? data.events : [];
+  const timeline: BrevoContactTimelineEvent[] = [];
+
+  const msgMap = new Map<
+    string,
+    {
+      messageId: string;
+      subject: string;
+      from: string;
+      sentAt: string;
+      lastEventAt: string;
+      delivered: boolean;
+      openCount: number;
+      clickCount: number;
+      bounced: boolean;
+      unsub: boolean;
+      clickedLinks: Set<string>;
+      tags: Set<string>;
+    }
+  >();
+
+  let isUnsubscribed = false;
+  let isHardBounced = false;
+  let totalOpens = 0;
+  let totalClicks = 0;
+
+  for (const ev of rawEvents) {
+    const { kind, labelFr } = classifyBrevoEvent(ev.event || '');
+    const cleanTags = parseTemplateTags(ev.tag);
+    const msgId = String(ev.messageId || `${ev.subject || 'email'}_${(ev.date || '').slice(0, 10)}`);
+    const date = String(ev.date || '');
+    const subject = String(ev.subject || '').trim() || '(Sans objet)';
+    const from = String(ev.from || '').trim();
+    const link = String(ev.link || '').trim();
+
+    timeline.push({
+      event: String(ev.event || ''),
+      labelFr,
+      kind,
+      date,
+      subject,
+      messageId: msgId,
+      templateId: typeof ev.templateId === 'number' ? ev.templateId : null,
+      tag: cleanTags[0] || '',
+      link,
+      from,
+    });
+
+    let m = msgMap.get(msgId);
+    if (!m) {
+      m = {
+        messageId: msgId,
+        subject,
+        from,
+        sentAt: date,
+        lastEventAt: date,
+        delivered: false,
+        openCount: 0,
+        clickCount: 0,
+        bounced: false,
+        unsub: false,
+        clickedLinks: new Set<string>(),
+        tags: new Set<string>(),
+      };
+      msgMap.set(msgId, m);
+    }
+
+    if (subject !== '(Sans objet)' && m.subject === '(Sans objet)') m.subject = subject;
+    if (from && !m.from) m.from = from;
+    if (date && (!m.sentAt || date < m.sentAt)) m.sentAt = date;
+    if (date && (!m.lastEventAt || date > m.lastEventAt)) m.lastEventAt = date;
+    cleanTags.forEach((t) => m!.tags.add(t));
+
+    if (kind === 'delivered') m.delivered = true;
+    else if (kind === 'open') {
+      m.delivered = true;
+      m.openCount += 1;
+      totalOpens += 1;
+    } else if (kind === 'click') {
+      m.delivered = true;
+      m.clickCount += 1;
+      totalClicks += 1;
+      if (link) m.clickedLinks.add(link);
+    } else if (kind === 'unsub') {
+      m.unsub = true;
+      isUnsubscribed = true;
+    } else if (kind === 'bounce') {
+      m.bounced = true;
+      isHardBounced = true;
+    }
+  }
+
+  const messages: BrevoContactMessageSummary[] = Array.from(msgMap.values())
+    .map((m) => {
+      let statusKind: BrevoContactMessageSummary['statusKind'] = 'sent';
+      let statusLabel = 'Envoyé';
+      if (m.unsub) {
+        statusKind = 'unsub';
+        statusLabel = 'Désinscrit';
+      } else if (m.bounced && !m.delivered) {
+        statusKind = 'bounce';
+        statusLabel = 'Non délivré';
+      } else if (m.clickCount > 0) {
+        statusKind = 'click';
+        statusLabel = 'Cliqué';
+      } else if (m.openCount > 0) {
+        statusKind = 'open';
+        statusLabel = 'Ouvert';
+      } else if (m.delivered) {
+        statusKind = 'delivered';
+        statusLabel = 'Délivré';
+      }
+      return {
+        messageId: m.messageId,
+        subject: m.subject,
+        from: m.from,
+        sentAt: m.sentAt,
+        lastEventAt: m.lastEventAt,
+        statusLabel,
+        statusKind,
+        openCount: m.openCount,
+        clickCount: m.clickCount,
+        clickedLinks: Array.from(m.clickedLinks),
+        tags: Array.from(m.tags),
+      };
+    })
+    .sort((a, b) => (b.lastEventAt || '').localeCompare(a.lastEventAt || ''));
+
+  const sentCount = messages.length;
+  const deliveredCount = messages.filter((m) => m.statusKind !== 'bounce' && (m.statusKind !== 'sent' || m.openCount > 0)).length;
+  const uniqueOpenedCount = messages.filter((m) => m.openCount > 0 || m.clickCount > 0).length;
+  const uniqueClickedCount = messages.filter((m) => m.clickCount > 0).length;
+
+  const pct = (num: number, den: number) => (den > 0 ? Math.round((num / den) * 100) : 0);
+
+  return {
+    email,
+    sentCount,
+    deliveredCount,
+    deliveredRate: pct(deliveredCount, sentCount),
+    uniqueOpenedCount,
+    uniqueOpenedRate: pct(uniqueOpenedCount, deliveredCount || sentCount),
+    uniqueClickedCount,
+    uniqueClickedRate: pct(uniqueClickedCount, deliveredCount || sentCount),
+    totalOpens,
+    totalClicks,
+    isUnsubscribed,
+    isHardBounced,
+    timeline,
+    messages,
+  };
 }

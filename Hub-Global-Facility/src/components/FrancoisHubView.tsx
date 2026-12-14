@@ -22,6 +22,7 @@ import {
   formatInteractionFr,
   isHotByOpensOrClicks,
 } from '../services/brevoCampaignService';
+import BrevoContactHistoryModal from './BrevoContactHistoryModal';
 
 interface FrancoisHubViewProps {
   monday: any;
@@ -575,158 +576,22 @@ export default function FrancoisHubView({ monday }: FrancoisHubViewProps) {
         )}
       </div>
 
-      {/* MODALE FICHE CONTACT + HISTORIQUE DES LECTURES */}
+      {/* MODALE FICHE CONTACT FAÇON BREVO + TIMELINE COMPLÈTE */}
       {selectedEnriched && (
-        <div
-          onClick={() => setSelectedContact(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.45)',
-            zIndex: 9999,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
+        <BrevoContactHistoryModal
+          contact={{
+            itemId: selectedEnriched.row.id,
+            companyName: selectedEnriched.row.name,
+            interlocuteur: selectedEnriched.row.interlocuteur,
+            email: selectedEnriched.row.email,
+            optOut: selectedEnriched.row.optOut,
+            isHot: selectedEnriched.isHot,
+            tags: selectedEnriched.tags,
+            fallbackHistory: selectedEnriched.ins?.history,
           }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              backgroundColor: '#FFFFFF',
-              borderRadius: '20px',
-              width: '100%',
-              maxWidth: '620px',
-              maxHeight: '86vh',
-              overflowY: 'auto',
-              boxShadow: '0 20px 50px rgba(11, 45, 72, 0.25)',
-            }}
-          >
-            <div
-              style={{
-                padding: '18px 22px',
-                backgroundColor: selectedEnriched.isHot ? '#059669' : '#0B2D48',
-                color: '#FFFFFF',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '12px',
-              }}
-            >
-              <div>
-                <div style={{ fontSize: '11px', fontWeight: 800, opacity: 0.9, textTransform: 'uppercase' }}>
-                  {selectedEnriched.isHot ? '✅ ALERTE CONTACT CHAUD (≥ 2 OUVERTURES)' : 'FICHE PROSPECT'}
-                </div>
-                <h2 style={{ margin: '2px 0 0', fontSize: '18px', fontWeight: 900 }}>{selectedEnriched.row.name}</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedContact(null)}
-                style={{ background: 'rgba(255,255,255,0.18)', border: 'none', borderRadius: '10px', padding: '6px', color: '#FFFFFF', cursor: 'pointer' }}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', fontSize: '12.5px' }}>
-                <div style={{ backgroundColor: '#F8FAFC', padding: '10px 12px', borderRadius: '12px' }}>
-                  <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Interlocuteur</div>
-                  <div style={{ fontWeight: 800, color: '#0B2D48', marginTop: '2px' }}>{selectedEnriched.row.interlocuteur || '—'}</div>
-                </div>
-                <div style={{ backgroundColor: '#F8FAFC', padding: '10px 12px', borderRadius: '12px' }}>
-                  <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>E-mail</div>
-                  <div style={{ fontWeight: 800, color: '#0B2D48', marginTop: '2px', wordBreak: 'break-all' }}>{selectedEnriched.row.email || '—'}</div>
-                </div>
-                <div style={{ backgroundColor: '#F0FDF4', padding: '10px 12px', borderRadius: '12px' }}>
-                  <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#047857', textTransform: 'uppercase' }}>Ouvertures / Clics</div>
-                  <div style={{ fontWeight: 900, color: '#065F46', marginTop: '2px' }}>
-                    {selectedEnriched.openCount} ouverture(s) • {selectedEnriched.clickCount} clic(s)
-                  </div>
-                </div>
-                <div style={{ backgroundColor: '#F8FAFC', padding: '10px 12px', borderRadius: '12px' }}>
-                  <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Tags / Affinités</div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px' }}>
-                    {selectedEnriched.tags.length === 0 ? (
-                      <span style={{ color: '#94A3B8' }}>Aucun tag</span>
-                    ) : (
-                      selectedEnriched.tags.map((t) => (
-                        <span key={t} style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 7px', borderRadius: '999px', backgroundColor: '#E0F2FE', color: '#0369A1' }}>
-                          #{t}
-                        </span>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <h3 style={{ margin: '0 0 8px', fontSize: '13.5px', fontWeight: 800, color: '#0B2D48' }}>
-                  Historique des lectures &amp; interactions e-mails
-                </h3>
-                {!selectedEnriched.ins || selectedEnriched.ins.history.length === 0 ? (
-                  <div style={{ padding: '14px', borderRadius: '12px', backgroundColor: '#F8FAFC', color: '#64748B', fontSize: '12px' }}>
-                    Aucun événement détaillé retourné par Brevo pour cette adresse.
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    {selectedEnriched.ins.history.map((h, idx) => (
-                      <div
-                        key={idx}
-                        style={{
-                          padding: '9px 12px',
-                          borderRadius: '11px',
-                          border: '1px solid #E2E8F0',
-                          backgroundColor: h.event.toLowerCase().includes('open') ? '#F0FDF4' : '#FFFFFF',
-                          fontSize: '12px',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          gap: '10px',
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <div>
-                          <strong style={{ color: '#0B2D48', textTransform: 'capitalize' }}>{h.event}</strong>
-                          {h.subject && <span style={{ color: '#475569' }}> — {h.subject}</span>}
-                          {h.tag && (
-                            <span style={{ marginLeft: '6px', fontSize: '10.5px', fontWeight: 700, color: '#0369A1' }}>
-                              #{h.tag}
-                            </span>
-                          )}
-                        </div>
-                        <span style={{ fontSize: '11px', color: '#64748B', whiteSpace: 'nowrap' }}>
-                          {formatInteractionFr(h.date)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-                <button
-                  type="button"
-                  onClick={() => openMondayCard(selectedEnriched.row.id)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '9px 14px',
-                    borderRadius: '11px',
-                    border: 'none',
-                    backgroundColor: '#0B2D48',
-                    color: '#FFFFFF',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Ouvrir la fiche Monday <ExternalLink size={13} />
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+          onClose={() => setSelectedContact(null)}
+          onOpenMonday={openMondayCard}
+        />
       )}
     </div>
   );

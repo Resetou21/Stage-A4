@@ -157,18 +157,63 @@ async function executeStepSend(params: {
 
   let sendRes;
   try {
+    const ob = contact.onboardingParams || {};
+    const firstWord = (interlocuteur || '').trim().split(/\s+/)[0] || '';
+    const mergedParams: Record<string, string> = {
+      ...(mondayCtx.extraParams || {}),
+      PRENOM: firstWord || interlocuteur || 'Madame, Monsieur',
+      INTERLOCUTEUR: interlocuteur || 'Madame, Monsieur',
+      SITE: company,
+      ENTREPRISE: company,
+      ...(ob.animateurNom ? { ANIMATEUR_NOM: ob.animateurNom } : {}),
+      ...(ob.animateurTel ? { ANIMATEUR_TEL: ob.animateurTel } : {}),
+      ...(ob.animateurPhoto ? { ANIMATEUR_PHOTO: ob.animateurPhoto } : {}),
+      ...(ob.agentsJoursHoraires ? { AGENTS_JOURS_HORAIRES: ob.agentsJoursHoraires } : {}),
+      ...(ob.contratResume ? { CONTRAT_RESUME: ob.contratResume } : {}),
+    };
+
+    // Pièce jointe automatique sur l'étape 1 (ex. Cahier des charges PDF depuis la fiche ou Monday)
+    const isFirstStep = parcours.steps[0]?.id === step.id;
+    const attachmentsToSend: Array<{ name: string; content?: string; url?: string }> = [];
+    if (isFirstStep) {
+      const candidateUrl =
+        ob.cahierChargesUrl ||
+        mondayCtx.attachments.find((a) => /cahier|charge|contrat|\.pdf$/i.test(a.name))?.url ||
+        mondayCtx.attachments[0]?.url ||
+        '';
+      const candidateName =
+        ob.cahierChargesNom ||
+        mondayCtx.attachments.find((a) => /cahier|charge|contrat|\.pdf$/i.test(a.name))?.name ||
+        mondayCtx.attachments[0]?.name ||
+        'Cahier_des_charges.pdf';
+      if (candidateUrl && /^https?:\/\//i.test(candidateUrl)) {
+        try {
+          const dl = await fetch(candidateUrl);
+          if (dl.ok) {
+            const arrBuf = await dl.arrayBuffer();
+            if (arrBuf.byteLength > 0 && arrBuf.byteLength <= 8 * 1024 * 1024) {
+              attachmentsToSend.push({
+                name: candidateName,
+                content: Buffer.from(arrBuf).toString('base64'),
+              });
+            }
+          }
+        } catch {
+          // fallback URL directe si téléchargement échoue
+          attachmentsToSend.push({ name: candidateName, url: candidateUrl });
+        }
+      }
+    }
+
     sendRes = await sendTransactionalTemplateEmail({
       toEmail: recipientEmail,
       toName: interlocuteur || undefined,
       templateId: step.templateId,
-      params: {
-        INTERLOCUTEUR: interlocuteur || 'Madame, Monsieur',
-        SITE: company,
-        ENTREPRISE: company,
-      },
+      params: mergedParams,
       boardId,
       itemId,
       extraTags,
+      ...(attachmentsToSend.length > 0 ? { attachment: attachmentsToSend } : {}),
     });
   } catch (sendErr) {
     if (subitem) {

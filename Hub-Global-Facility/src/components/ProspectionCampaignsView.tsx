@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
+import BrevoContactHistoryModal from './BrevoContactHistoryModal';
 import {
   BREVO_BOARD_ID,
   BrevoAccountMeta,
@@ -1734,236 +1735,54 @@ export default function ProspectionCampaignsView({
       {/* MODALE 2 : FICHE ALERTE CONTACT CHAUD + HISTORIQUE + TAGS         */}
       {/* ================================================================= */}
       {selectedContactDetail && (
-        <div
-          onClick={() => setSelectedContactId(null)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.5)',
-            backdropFilter: 'blur(3px)',
-            zIndex: 360,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '16px',
+        <BrevoContactHistoryModal
+          contact={{
+            itemId: selectedContactDetail.row.id,
+            companyName: selectedContactDetail.company,
+            interlocuteur: selectedContactDetail.contactName,
+            email: selectedContactDetail.email,
+            phone: selectedContactDetail.phone,
+            optOut: selectedContactDetail.row.optOut,
+            isHot: selectedContactDetail.isHot,
+            tags: selectedContactDetail.tags,
+            parcoursName: selectedContactDetail.parcours?.name,
+            contactedCommercial: selectedContactDetail.contactedCommercial,
+            onboardingParams: selectedContactDetail.meta?.onboardingParams,
+            fallbackHistory: selectedContactDetail.insight?.history,
           }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: '100%',
-              maxWidth: '660px',
-              maxHeight: '88vh',
-              backgroundColor: '#FFFFFF',
-              borderRadius: '20px',
-              overflow: 'hidden',
-              display: 'flex',
-              flexDirection: 'column',
-              boxShadow: '0 24px 60px rgba(15, 23, 42, 0.3)',
-            }}
-          >
-            <div
-              style={{
-                padding: '18px 22px',
-                backgroundColor: selectedContactDetail.isHot ? '#059669' : '#1B4565',
-                color: '#FFFFFF',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '12px',
-              }}
-            >
-              <div>
-                <div style={{ fontSize: '11px', fontWeight: 800, opacity: 0.9, textTransform: 'uppercase' }}>
-                  {selectedContactDetail.isHot
-                    ? `🔥 ALERTE CONTACT CHAUD (${selectedContactDetail.distinctEmailsOpened} E-MAILS OUVERTS)`
-                    : 'FICHE PROSPECT & SUIVI PARCOURS'}
-                </div>
-                <h2 style={{ margin: '3px 0 0', fontSize: '18px', fontWeight: 900 }}>
-                  {selectedContactDetail.company}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedContactId(null)}
-                style={{ background: 'rgba(255,255,255,0.18)', border: 'none', borderRadius: '10px', padding: '6px', color: '#FFFFFF', cursor: 'pointer' }}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div style={{ padding: '20px 22px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              {/* Coordonnées contact */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px', fontSize: '12.5px' }}>
-                <div style={{ backgroundColor: '#F8FAFC', padding: '10px 12px', borderRadius: '12px' }}>
-                  <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#64748B', textTransform: 'uppercase' }}>Interlocuteur</div>
-                  <div style={{ fontWeight: 800, color: '#0B2D48', marginTop: '2px' }}>{selectedContactDetail.contactName || '—'}</div>
-                </div>
-                <div style={{ backgroundColor: '#F8FAFC', padding: '10px 12px', borderRadius: '12px' }}>
-                  <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#64748B', textTransform: 'uppercase' }}>E-mail</div>
-                  <a href={`mailto:${selectedContactDetail.email}`} style={{ fontWeight: 800, color: '#0097D7', marginTop: '2px', display: 'block', wordBreak: 'break-all', textDecoration: 'none' }}>
-                    {selectedContactDetail.email || '—'}
-                  </a>
-                </div>
-                <div style={{ backgroundColor: '#F8FAFC', padding: '10px 12px', borderRadius: '12px' }}>
-                  <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#64748B', textTransform: 'uppercase' }}>Téléphone</div>
-                  {selectedContactDetail.phone ? (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px' }}>
-                      <a href={`tel:${selectedContactDetail.phone}`} style={{ fontWeight: 800, color: '#0B2D48', textDecoration: 'none' }}>
-                        {selectedContactDetail.phone}
-                      </a>
-                      <a
-                        href={`https://wa.me/${formatPhoneForWhatsApp(selectedContactDetail.phone)}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{ fontSize: '10.5px', fontWeight: 800, color: '#059669', textDecoration: 'none' }}
-                      >
-                        WhatsApp ↗
-                      </a>
-                    </div>
-                  ) : (
-                    <div style={{ color: '#94A3B8', marginTop: '2px' }}>Non renseigné</div>
-                  )}
-                </div>
-                <div style={{ backgroundColor: '#F0FDF4', padding: '10px 12px', borderRadius: '12px' }}>
-                  <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#047857', textTransform: 'uppercase' }}>Engagement</div>
-                  <div style={{ fontWeight: 900, color: '#065F46', marginTop: '2px' }}>
-                    {selectedContactDetail.distinctEmailsOpened} e-mail(s) ouvert(s) · {selectedContactDetail.totalClicks} clic(s)
-                  </div>
-                </div>
-              </div>
-
-              {/* Synthèse des tags */}
-              <div>
-                <div style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '6px' }}>
-                  Synthèse des tags &amp; affinités
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                  {selectedContactDetail.parcours && (
-                    <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FEF3C7', color: '#92400E' }}>
-                      Parcours : {selectedContactDetail.parcours.name}
-                    </span>
-                  )}
-                  {selectedContactDetail.tags.length === 0 ? (
-                    <span style={{ fontSize: '12px', color: '#94A3B8' }}>Aucun tag Brevo enregistré.</span>
-                  ) : (
-                    selectedContactDetail.tags.map((t) => (
-                      <span
-                        key={t}
-                        style={{
-                          fontSize: '11px',
-                          fontWeight: 800,
-                          padding: '3px 9px',
-                          borderRadius: '999px',
-                          backgroundColor: '#E0F2FE',
-                          color: '#0369A1',
-                        }}
-                      >
-                        #{t}
-                      </span>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              {/* Historique des lectures & interactions e-mails */}
-              <div>
-                <h3 style={{ margin: '0 0 8px', fontSize: '13.5px', fontWeight: 900, color: '#1B4565' }}>
-                  Historique de lecture des e-mails
-                </h3>
-                {!selectedContactDetail.insight || selectedContactDetail.insight.history.length === 0 ? (
-                  <div style={{ padding: '14px', borderRadius: '12px', backgroundColor: '#F8FAFC', color: '#64748B', fontSize: '12px' }}>
-                    Aucun événement détaillé retourné par Brevo pour cette adresse.
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    {selectedContactDetail.insight.history.map((h, idx) => {
-                      const evLow = h.event.toLowerCase();
-                      const isOpen = evLow.includes('open');
-                      const isClick = evLow.includes('click');
-                      return (
-                        <div
-                          key={idx}
-                          style={{
-                            padding: '9px 12px',
-                            borderRadius: '11px',
-                            border: isOpen || isClick ? '1px solid #86EFAC' : '1px solid #E2E8F0',
-                            backgroundColor: isClick ? '#EFF6FF' : isOpen ? '#F0FDF4' : '#FFFFFF',
-                            fontSize: '12px',
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: '10px',
-                            flexWrap: 'wrap',
-                          }}
-                        >
-                          <div>
-                            <strong style={{ color: isOpen ? '#047857' : isClick ? '#0369A1' : '#0B2D48' }}>
-                              {eventLabelFr(h.event)}
-                            </strong>
-                            {h.subject && <span style={{ color: '#475569' }}> — Objet : « {h.subject} »</span>}
-                            {h.tag && (
-                              <span style={{ marginLeft: '6px', fontSize: '10.5px', fontWeight: 800, color: '#0369A1' }}>
-                                #{h.tag}
-                              </span>
-                            )}
-                          </div>
-                          <span style={{ fontSize: '11px', color: '#64748B', whiteSpace: 'nowrap' }}>
-                            {formatInteractionFr(h.date)}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px solid #E2EEF6' }}>
-                <button
-                  type="button"
-                  onClick={() => void handleToggleContacted(selectedContactDetail)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '9px 14px',
-                    borderRadius: '10px',
-                    border: 'none',
-                    backgroundColor: selectedContactDetail.contactedCommercial ? '#64748B' : '#10B981',
-                    color: '#FFFFFF',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <UserCheck size={14} />
-                  <span>{selectedContactDetail.contactedCommercial ? 'Déjà marqué contacté' : 'Marquer comme contacté'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => openMondayCard(selectedContactDetail.row.id)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '9px 14px',
-                    borderRadius: '10px',
-                    border: '1px solid #CBD5E1',
-                    backgroundColor: '#FFFFFF',
-                    color: '#1B4565',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <span>Fiche Monday</span>
-                  <ExternalLink size={13} />
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+          onClose={() => setSelectedContactId(null)}
+          onOpenMonday={openMondayCard}
+          onToggleContacted={() => void handleToggleContacted(selectedContactDetail)}
+          onSaveOnboardingParams={async (onboardingParams) => {
+            await upsertContactsMetaRemote([
+              {
+                itemId: selectedContactDetail.row.id,
+                boardId: String(BREVO_BOARD_ID),
+                onboardingParams,
+              },
+            ]);
+            setState((prev) => {
+              const cur = prev.contacts[selectedContactDetail.row.id];
+              return {
+                ...prev,
+                contacts: {
+                  ...prev.contacts,
+                  [selectedContactDetail.row.id]: {
+                    ...(cur || {
+                      itemId: selectedContactDetail.row.id,
+                      boardId: String(BREVO_BOARD_ID),
+                      goActive: false,
+                      contactedCommercial: false,
+                      stepStates: {},
+                      updatedAt: new Date().toISOString(),
+                    }),
+                    onboardingParams,
+                  },
+                },
+              };
+            });
+          }}
+        />
       )}
 
       {/* ================================================================= */}

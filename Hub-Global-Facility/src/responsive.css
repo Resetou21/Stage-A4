@@ -36,6 +36,11 @@ html, body, #root {
   flex-direction: column;
   background-color: #F4F9FC;
   overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.hub-main-content {
+  overscroll-behavior: contain;
 }
 
 .hub-master-header {

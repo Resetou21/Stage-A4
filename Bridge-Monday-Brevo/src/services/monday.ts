@@ -88,6 +88,8 @@ export interface MondayItemContext {
   statutTracking: string;
   nbClics: number;
   columns: BoardColumnMap;
+  extraParams: Record<string, string>;
+  attachments: Array<{ name: string; url: string }>;
 }
 
 function extractEmail(cv?: { text?: string | null; value?: string | null }): string {
@@ -114,11 +116,19 @@ export async function getItemContext(boardId: string, itemId: string): Promise<M
     items(ids: $itemId) {
       id
       name
+      assets {
+        id
+        name
+        public_url
+      }
       column_values {
         id
         type
         text
         value
+        column {
+          title
+        }
       }
     }
   }`;
@@ -127,7 +137,14 @@ export async function getItemContext(boardId: string, itemId: string): Promise<M
     items?: Array<{
       id: string;
       name: string;
-      column_values?: Array<{ id: string; type: string; text?: string | null; value?: string | null }>;
+      assets?: Array<{ id: string; name?: string | null; public_url?: string | null }>;
+      column_values?: Array<{
+        id: string;
+        type: string;
+        text?: string | null;
+        value?: string | null;
+        column?: { title?: string | null };
+      }>;
     }>;
   }>(query, { itemId: [String(itemId)] });
 
@@ -160,6 +177,31 @@ export async function getItemContext(boardId: string, itemId: string): Promise<M
   const parsedClicks = rawClicks ? Number.parseInt(rawClicks, 10) : 0;
   const nbClics = Number.isFinite(parsedClicks) && parsedClicks >= 0 ? parsedClicks : 0;
 
+  // Extraction dynamique des colonnes métier utiles aux templates Brevo (ex. Email 1 Onboarding Léa)
+  const extraParams: Record<string, string> = {};
+  for (const cv of item.column_values || []) {
+    const val = String(cv.text || '').trim();
+    if (!val) continue;
+    const t = normalizeColumnTitle(cv.column?.title || '');
+    if (t.includes('animateur') || t.includes('responsable secteur') || t.includes('responsable de secteur')) {
+      if (t.includes('tel') || t.includes('phone')) extraParams.ANIMATEUR_TEL = val;
+      else if (t.includes('photo')) extraParams.ANIMATEUR_PHOTO = val;
+      else if (!extraParams.ANIMATEUR_NOM) extraParams.ANIMATEUR_NOM = val;
+    } else if (t.includes('horaire') || t.includes('jours') || t.includes('intervenant') || t.includes('agent')) {
+      if (!extraParams.AGENTS_JOURS_HORAIRES) extraParams.AGENTS_JOURS_HORAIRES = val;
+    } else if (t.includes('contrat') || t.includes('frequence') || t.includes('perimetre')) {
+      if (!extraParams.CONTRAT_RESUME) extraParams.CONTRAT_RESUME = val;
+    } else if (t.includes('telephone') || t === 'tel') {
+      if (!extraParams.TELEPHONE) extraParams.TELEPHONE = val;
+    } else if (t.includes('adresse')) {
+      if (!extraParams.ADRESSE) extraParams.ADRESSE = val;
+    }
+  }
+
+  const attachments: Array<{ name: string; url: string }> = (item.assets || [])
+    .filter((a) => Boolean(a?.public_url && a?.name))
+    .map((a) => ({ name: String(a.name).trim(), url: String(a.public_url).trim() }));
+
   return {
     boardId: String(boardId),
     itemId: String(itemId),
@@ -172,6 +214,8 @@ export async function getItemContext(boardId: string, itemId: string): Promise<M
     statutTracking,
     nbClics,
     columns,
+    extraParams,
+    attachments,
   };
 }
 

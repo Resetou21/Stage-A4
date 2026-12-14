@@ -55,6 +55,16 @@ export interface ContactStepState {
   error?: string;
 }
 
+export interface ContactOnboardingParams {
+  animateurNom?: string;
+  animateurTel?: string;
+  animateurPhoto?: string;
+  agentsJoursHoraires?: string;
+  contratResume?: string;
+  cahierChargesUrl?: string;
+  cahierChargesNom?: string;
+}
+
 export interface ContactCampaignMeta {
   itemId: string;
   boardId: string;
@@ -65,6 +75,7 @@ export interface ContactCampaignMeta {
   email?: string;
   phone?: string;
   notes?: string;
+  onboardingParams?: ContactOnboardingParams;
   goActive: boolean;
   goStartedAt?: string;
   contactedCommercial: boolean;
@@ -72,6 +83,52 @@ export interface ContactCampaignMeta {
   contactedBy?: string;
   stepStates: Record<string, ContactStepState>;
   updatedAt: string;
+}
+
+export interface BrevoContactTimelineEvent {
+  event: string;
+  labelFr: string;
+  kind: 'open' | 'click' | 'delivered' | 'sent' | 'bounce' | 'unsub' | 'other';
+  date: string;
+  subject: string;
+  messageId: string;
+  templateId: number | null;
+  tag: string;
+  link: string;
+  from: string;
+}
+
+export interface BrevoContactMessageSummary {
+  messageId: string;
+  subject: string;
+  from: string;
+  sentAt: string;
+  lastEventAt: string;
+  statusLabel: string;
+  statusKind: 'click' | 'open' | 'delivered' | 'sent' | 'bounce' | 'unsub';
+  openCount: number;
+  clickCount: number;
+  clickedLinks: string[];
+  tags: string[];
+}
+
+export interface BrevoContactHistoryPayload {
+  ok: boolean;
+  email: string;
+  sentCount: number;
+  deliveredCount: number;
+  deliveredRate: number;
+  uniqueOpenedCount: number;
+  uniqueOpenedRate: number;
+  uniqueClickedCount: number;
+  uniqueClickedRate: number;
+  totalOpens: number;
+  totalClicks: number;
+  isUnsubscribed: boolean;
+  isHardBounced: boolean;
+  timeline: BrevoContactTimelineEvent[];
+  messages: BrevoContactMessageSummary[];
+  error?: string;
 }
 
 export interface BrevoContactInsightV2 {
@@ -183,6 +240,41 @@ export async function fetchProspectionState(forceRefresh = false): Promise<Prosp
       insights: { tags: [], templateTags: [], templateTagsById: {}, lists: [], byEmail: {} },
       error: err?.message || 'Serveur Prospection indisponible',
     };
+  }
+}
+
+export async function fetchContactBrevoHistory(email: string): Promise<BrevoContactHistoryPayload> {
+  const clean = String(email || '').trim();
+  const empty: BrevoContactHistoryPayload = {
+    ok: false,
+    email: clean,
+    sentCount: 0,
+    deliveredCount: 0,
+    deliveredRate: 0,
+    uniqueOpenedCount: 0,
+    uniqueOpenedRate: 0,
+    uniqueClickedCount: 0,
+    uniqueClickedRate: 0,
+    totalOpens: 0,
+    totalClicks: 0,
+    isUnsubscribed: false,
+    isHardBounced: false,
+    timeline: [],
+    messages: [],
+  };
+  if (!clean || !clean.includes('@')) return empty;
+  try {
+    const res = await fetch(
+      `${BREVO_BRIDGE_URL}/api/brevo/contact-history?email=${encodeURIComponent(clean)}`,
+      { method: 'GET', headers: { accept: 'application/json' } }
+    );
+    const data = await res.json();
+    if (!res.ok || !data?.ok) {
+      return { ...empty, error: data?.error || `HTTP ${res.status}` };
+    }
+    return data as BrevoContactHistoryPayload;
+  } catch (err: any) {
+    return { ...empty, error: err?.message || 'Historique Brevo indisponible' };
   }
 }
 
