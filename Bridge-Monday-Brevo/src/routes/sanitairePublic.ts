@@ -2241,10 +2241,17 @@ function renderSanitaireHtml(initialCode: string): string {
         <div id="photoBlock" style="margin-bottom:16px;">
           <label class="field-lbl">Photo justificative (optionnel — recommandé si anomalie/tag/fermeture)</label>
           <div class="photo-box">
-            <input type="file" id="inputPhoto" accept="image/*" capture="environment" style="display:none;" />
-            <button type="button" id="btnPickPhoto" class="btn btn-outline btn-sm">📷 Prendre / Ajouter une photo</button>
-            <div id="photoStatus" style="font-size:12px;color:#64748B;margin-top:6px;">Aucune photo jointe</div>
+            <input type="file" id="inputPhotoCam" accept="image/*" capture="environment" style="display:none;" />
+            <input type="file" id="inputPhotoGallery" accept="image/*" style="display:none;" />
+            <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;">
+              <button type="button" id="btnPickCamera" class="btn btn-outline btn-sm">📷 Prendre une photo</button>
+              <button type="button" id="btnPickGallery" class="btn btn-outline btn-sm">🖼️ Depuis la galerie</button>
+            </div>
+            <div id="photoStatus" style="font-size:12px;color:#64748B;margin-top:8px;">Aucune photo jointe</div>
             <img id="photoPreview" class="photo-preview" alt="Aperçu" />
+            <div id="photoClearWrap" class="hidden" style="margin-top:8px;">
+              <button type="button" id="btnClearPhoto" class="btn btn-outline btn-sm" style="color:#DC2626;border-color:#FECACA;background:#FEF2F2;">✕ Retirer la photo</button>
+            </div>
           </div>
         </div>
 
@@ -2687,9 +2694,7 @@ function renderSanitaireHtml(initialCode: string): string {
     });
 
     // Compression image côté client (max 1024px JPEG 0.72 -> ~120-250 Ko, instantané en 4G!)
-    $('btnPickPhoto').addEventListener('click', () => $('inputPhoto').click());
-    $('inputPhoto').addEventListener('change', (e) => {
-      const file = e.target.files && e.target.files[0];
+    function handlePhotoFile(file) {
       if (!file) return;
       $('photoStatus').textContent = 'Compression de la photo...';
       const reader = new FileReader();
@@ -2708,12 +2713,37 @@ function renderSanitaireHtml(initialCode: string): string {
           state.photoBase64 = canvas.toDataURL('image/jpeg', 0.72);
           $('photoPreview').src = state.photoBase64;
           $('photoPreview').style.display = 'inline-block';
+          $('photoClearWrap').classList.remove('hidden');
           const kb = Math.round((state.photoBase64.length * 0.75) / 1024);
           $('photoStatus').textContent = 'Photo prête (' + kb + ' Ko)';
         };
         img.src = reader.result;
       };
       reader.readAsDataURL(file);
+    }
+
+    $('btnPickCamera').addEventListener('click', () => {
+      $('inputPhotoCam').value = '';
+      $('inputPhotoCam').click();
+    });
+    $('btnPickGallery').addEventListener('click', () => {
+      $('inputPhotoGallery').value = '';
+      $('inputPhotoGallery').click();
+    });
+    $('inputPhotoCam').addEventListener('change', (e) => {
+      handlePhotoFile(e.target.files && e.target.files[0]);
+    });
+    $('inputPhotoGallery').addEventListener('change', (e) => {
+      handlePhotoFile(e.target.files && e.target.files[0]);
+    });
+    $('btnClearPhoto').addEventListener('click', () => {
+      state.photoBase64 = '';
+      $('inputPhotoCam').value = '';
+      $('inputPhotoGallery').value = '';
+      $('photoPreview').src = '';
+      $('photoPreview').style.display = 'none';
+      $('photoClearWrap').classList.add('hidden');
+      $('photoStatus').textContent = 'Aucune photo jointe';
     });
 
     // ========================================================================
