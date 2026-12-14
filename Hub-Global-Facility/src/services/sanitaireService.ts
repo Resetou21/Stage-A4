@@ -449,8 +449,23 @@ export async function sendSanitaireEndOfTourReport(params: {
   return { sentReports: data.sentReports || [] };
 }
 
+export type NameDisplayFormat = 'first_initial' | 'first_only' | 'full';
+export type TourDirection = 'normal' | 'inverse';
+export type DayKey = 'lun' | 'mar' | 'mer' | 'jeu' | 'ven' | 'sam' | 'dim';
+
+export const DAY_KEYS_ORDER: Array<{ key: DayKey; short: string; label: string }> = [
+  { key: 'lun', short: 'Lun', label: 'Lundi' },
+  { key: 'mar', short: 'Mar', label: 'Mardi' },
+  { key: 'mer', short: 'Mer', label: 'Mercredi' },
+  { key: 'jeu', short: 'Jeu', label: 'Jeudi' },
+  { key: 'ven', short: 'Ven', label: 'Vendredi' },
+  { key: 'sam', short: 'Sam', label: 'Samedi' },
+  { key: 'dim', short: 'Dim', label: 'Dimanche' },
+];
+
 export interface SanitaireAgentsConfig {
   mode: 'custom' | 'all_active';
+  nameFormat: NameDisplayFormat;
   agents: string[];
   allowFreeText: boolean;
   updatedAt: string;
@@ -461,6 +476,15 @@ export interface SanitaireAgentsPayload {
   config: SanitaireAgentsConfig;
   effectiveAgents: string[];
   companyActiveAgents: string[];
+}
+
+export interface SanitaireTourConfig {
+  customSectors: string[];
+  sectorDayDirections: Record<string, Partial<Record<DayKey, TourDirection>>>;
+  defaultTop6: string[];
+  sectorTop6: Record<string, string[]>;
+  updatedAt: string;
+  updatedBy?: string;
 }
 
 export async function fetchSanitaireAgentsConfig(): Promise<SanitaireAgentsPayload> {
@@ -478,6 +502,7 @@ export async function fetchSanitaireAgentsConfig(): Promise<SanitaireAgentsPaylo
 
 export async function saveSanitaireAgentsConfig(patch: {
   mode?: 'custom' | 'all_active';
+  nameFormat?: NameDisplayFormat;
   agents?: string[];
   allowFreeText?: boolean;
   updatedBy?: string;
@@ -496,6 +521,40 @@ export async function saveSanitaireAgentsConfig(patch: {
     effectiveAgents: data.effectiveAgents || [],
     companyActiveAgents: data.companyActiveAgents || [],
   };
+}
+
+export async function fetchSanitaireTourConfig(): Promise<{
+  today: { dayKey: DayKey; dayLabel: string };
+  config: SanitaireTourConfig;
+}> {
+  const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/config`);
+  const data = await resp.json();
+  if (!resp.ok || !data?.ok) {
+    throw new Error(data?.error || `Erreur serveur HTTP ${resp.status}`);
+  }
+  return {
+    today: data.today || { dayKey: 'lun', dayLabel: 'Lundi' },
+    config: data.config,
+  };
+}
+
+export async function saveSanitaireTourConfig(patch: {
+  customSectors?: string[];
+  sectorDayDirections?: Record<string, Partial<Record<DayKey, TourDirection>>>;
+  defaultTop6?: string[];
+  sectorTop6?: Record<string, string[]>;
+  updatedBy?: string;
+}): Promise<SanitaireTourConfig> {
+  const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data?.ok) {
+    throw new Error(data?.error || `Erreur serveur HTTP ${resp.status}`);
+  }
+  return data.config;
 }
 
 export interface FoCommuRow {

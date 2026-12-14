@@ -16,8 +16,13 @@ const BOARD_ANOMALIES_ID = '5110133801';
 const BOARD_SALARIES_ID = '5108574616';
 const SALARIE_STATUT_COL = 'color_mm9ea1d9';
 
-// Stockage persistant des agents autorisés sur la tournée sanitaire (géré depuis le Hub par Émilie / Animatrices)
+// Stockage persistant des agents & configuration des tournées (géré depuis le Hub par Émilie / Animatrices)
 const KEY_AGENTS_CONFIG = 'sanitaire_agents_config_v1';
+const KEY_TOUR_CONFIG = 'sanitaire_tour_config_v1';
+
+export type NameDisplayFormat = 'first_initial' | 'first_only' | 'full';
+export type TourDirection = 'normal' | 'inverse';
+export type DayKey = 'lun' | 'mar' | 'mer' | 'jeu' | 'ven' | 'sam' | 'dim';
 
 const SITE_COL = {
   code: 'text_mma1pys9',
@@ -140,21 +145,40 @@ export interface SanitaireAnomalyDto {
 
 export interface SanitaireAgentsConfig {
   mode: 'custom' | 'all_active';
+  nameFormat: NameDisplayFormat;
   agents: string[];
   allowFreeText: boolean;
   updatedAt: string;
   updatedBy?: string;
 }
 
+export interface SanitaireTourConfig {
+  customSectors: string[];
+  sectorDayDirections: Record<string, Partial<Record<DayKey, TourDirection>>>;
+  defaultTop6: string[];
+  sectorTop6: Record<string, string[]>;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 const DEFAULT_AGENTS_CONFIG: SanitaireAgentsConfig = {
   mode: 'all_active',
+  nameFormat: 'first_initial',
   agents: [],
   allowFreeText: true,
   updatedAt: '',
 };
 
+const DEFAULT_TOUR_CONFIG: SanitaireTourConfig = {
+  customSectors: [],
+  sectorDayDirections: {},
+  defaultTop6: [...TOP_6_PRIORITIES],
+  sectorTop6: {},
+  updatedAt: '',
+};
+
 // ============================================================================
-// STOCKAGE AGENTS TOURNÉE (SecureStorage + fallback mémoire)
+// STOCKAGE AGENTS & CONFIG TOURNÉES (SecureStorage + fallback mémoire)
 // ============================================================================
 
 const memoryKv = new Map<string, unknown>();
@@ -177,8 +201,11 @@ async function loadAgentsConfig(): Promise<SanitaireAgentsConfig> {
     try {
       const raw = await st.get<SanitaireAgentsConfig>(KEY_AGENTS_CONFIG);
       if (raw && typeof raw === 'object') {
+        const nf: NameDisplayFormat =
+          raw.nameFormat === 'first_only' || raw.nameFormat === 'full' ? raw.nameFormat : 'first_initial';
         return {
           mode: raw.mode === 'custom' ? 'custom' : 'all_active',
+          nameFormat: nf,
           agents: Array.isArray(raw.agents) ? raw.agents.map((s) => String(s || '').trim()).filter(Boolean) : [],
           allowFreeText: raw.allowFreeText !== false,
           updatedAt: String(raw.updatedAt || ''),
@@ -205,16 +232,60 @@ async function saveAgentsConfig(cfg: SanitaireAgentsConfig): Promise<void> {
   }
 }
 
-/**
- * Transforme "TOBIE Emilie" ou "DA SILVA FERREIRA Fabiana" en "Emilie TOBIE" / "Fabiana DA SILVA FERREIRA"
- * pour un affichage naturel par Prénom dans le sélecteur mobile.
- */
-function formatSalarieDisplayName(rawName: string): string {
+async function loadTourConfig(): Promise<SanitaireTourConfig> {
+  const st = getStorage();
+  if (st) {
+    try {
+      const raw = await st.get<SanitaireTourConfig>(KEY_TOUR_CONFIG);
+      if (raw && typeof raw === 'object') {
+        const defTop6 =
+          Array.isArray(raw.defaultTop6) && raw.defaultTop6.length > 0
+            ? raw.defaultTop6.map((s) => String(s || '').trim()).filter(Boolean)
+            : [...TOP_6_PRIORITIES];
+        return {
+          customSectors: Array.isArray(raw.customSectors)
+            ? raw.customSectors.map((s) => String(s || '').trim()).filter(Boolean)
+            : [],
+          sectorDayDirections:
+            raw.sectorDayDirections && typeof raw.sectorDayDirections === 'object' ? raw.sectorDayDirections : {},
+          defaultTop6: defTop6,
+          sectorTop6: raw.sectorTop6 && typeof raw.sectorTop6 === 'object' ? raw.sectorTop6 : {},
+          updatedAt: String(raw.updatedAt || ''),
+          updatedBy: raw.updatedBy ? String(raw.updatedBy) : undefined,
+        };
+      }
+    } catch (err) {
+      logger.warn('SecureStorage.get sanitaire tour config fallback mémoire', { err: String(err) });
+    }
+  }
+  const mem = memoryKv.get(KEY_TOUR_CONFIG) as SanitaireTourConfig | undefined;
+  return mem || { ...DEFAULT_TOUR_CONFIG, defaultTop6: [...TOP_6_PRIORITIES] };
+}
+
+async function saveTourConfig(cfg: SanitaireTourConfig): Promise<void> {
+  memoryKv.set(KEY_TOUR_CONFIG, cfg);
+  const st = getStorage();
+  if (st) {
+    try {
+      await st.set(KEY_TOUR_CONFIG, cfg as any);
+    } catch (err) {
+      logger.warn('SecureStorage.set sanitaire tour config échec', { err: String(err) });
+    }
+  }
+}
+
+interface ParsedEmployeeName {
+  firstName: string;
+  lastName: string;
+  fullFormatted: string;
+}
+
+function parseEmployeeName(rawName: string): ParsedEmployeeName | null {
   const cleaned = String(rawName || '')
     .replace(/\s*\(test\)\s*/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!cleaned) return '';
+  if (!cleaned) return null;
 
   const tokens = cleaned.split(' ');
   const upperPrefix: string[] = [];
@@ -231,17 +302,85 @@ function formatSalarieDisplayName(rawName: string): string {
   }
   const rest = tokens.slice(idx);
   if (upperPrefix.length > 0 && rest.length > 0) {
-    return `${rest.join(' ')} ${upperPrefix.join(' ')}`;
+    const firstName = rest.join(' ');
+    const lastName = upperPrefix.join(' ');
+    return { firstName, lastName, fullFormatted: `${firstName} ${lastName}` };
   }
-  return cleaned;
+  if (tokens.length >= 2) {
+    const firstName = tokens[0];
+    const lastName = tokens.slice(1).join(' ');
+    return { firstName, lastName, fullFormatted: `${firstName} ${lastName}` };
+  }
+  return { firstName: cleaned, lastName: '', fullFormatted: cleaned };
 }
 
-let cachedActiveSalaries: { ts: number; names: string[] } | null = null;
+function capitalizeLetters(s: string, count: number): string {
+  const letters = s.replace(/[^A-Za-zÀ-ÿ]/g, '');
+  if (!letters) return '';
+  const slice = letters.slice(0, count);
+  return slice.charAt(0).toUpperCase() + slice.slice(1).toLowerCase();
+}
+
+/**
+ * Formate une liste de salariés selon le format RGPD choisi (défaut : Prénom + Initiale, ex "Emilie T.")
+ * avec levée d'ambiguïté automatique en cas d'homonymes (ex "Patricia Ta." / "Patricia Th.").
+ */
+function formatEmployeesList(parsed: ParsedEmployeeName[], format: NameDisplayFormat): string[] {
+  if (format === 'full') {
+    return Array.from(new Set(parsed.map((p) => p.fullFormatted))).sort((a, b) =>
+      a.localeCompare(b, 'fr', { sensitivity: 'base' })
+    );
+  }
+
+  // Compter les occurrences par prénom seul et par prénom + 1re initiale
+  const firstCounts = new Map<string, number>();
+  const firstInit1Counts = new Map<string, number>();
+
+  for (const p of parsed) {
+    const fKey = p.firstName.toLowerCase();
+    firstCounts.set(fKey, (firstCounts.get(fKey) || 0) + 1);
+    const i1 = capitalizeLetters(p.lastName, 1);
+    const key1 = `${fKey}|${i1.toLowerCase()}`;
+    firstInit1Counts.set(key1, (firstInit1Counts.get(key1) || 0) + 1);
+  }
+
+  const out = new Set<string>();
+  for (const p of parsed) {
+    const fKey = p.firstName.toLowerCase();
+    const i1 = capitalizeLetters(p.lastName, 1);
+    const key1 = `${fKey}|${i1.toLowerCase()}`;
+
+    if (format === 'first_only') {
+      if ((firstCounts.get(fKey) || 0) <= 1 || !p.lastName) {
+        out.add(p.firstName);
+      } else if ((firstInit1Counts.get(key1) || 0) <= 1) {
+        out.add(`${p.firstName} ${i1}.`);
+      } else {
+        const i2 = capitalizeLetters(p.lastName, 2);
+        out.add(`${p.firstName} ${i2}.`);
+      }
+    } else {
+      // first_initial (défaut recommandé : Prénom + Initiale, 2 lettres si collision)
+      if (!p.lastName) {
+        out.add(p.firstName);
+      } else if ((firstInit1Counts.get(key1) || 0) <= 1) {
+        out.add(`${p.firstName} ${i1}.`);
+      } else {
+        const i2 = capitalizeLetters(p.lastName, 2);
+        out.add(`${p.firstName} ${i2}.`);
+      }
+    }
+  }
+
+  return Array.from(out).sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }));
+}
+
+let cachedActiveSalaries: { ts: number; parsed: ParsedEmployeeName[] } | null = null;
 const ACTIVE_SALARIES_TTL_MS = 5 * 60 * 1000;
 
-async function fetchActiveCompanySalaries(force = false): Promise<string[]> {
+async function fetchActiveCompanySalariesRaw(force = false): Promise<ParsedEmployeeName[]> {
   if (!force && cachedActiveSalaries && Date.now() - cachedActiveSalaries.ts < ACTIVE_SALARIES_TTL_MS) {
-    return cachedActiveSalaries.names;
+    return cachedActiveSalaries.parsed;
   }
   try {
     const data = await mondayGraphQL<{
@@ -261,21 +400,25 @@ async function fetchActiveCompanySalaries(force = false): Promise<string[]> {
       { boardId: [BOARD_SALARIES_ID] }
     );
     const items = data.boards?.[0]?.items_page?.items || [];
-    const unique = new Set<string>();
+    const seen = new Set<string>();
+    const parsed: ParsedEmployeeName[] = [];
     for (const it of items) {
       const statut = (it.column_values?.[0]?.text || '').trim().toLowerCase();
       if (statut === 'sorti') continue;
-      const formatted = formatSalarieDisplayName(it.name);
-      if (formatted) unique.add(formatted);
+      const p = parseEmployeeName(it.name);
+      if (p && !seen.has(p.fullFormatted.toLowerCase())) {
+        seen.add(p.fullFormatted.toLowerCase());
+        parsed.push(p);
+      }
     }
-    const sorted = Array.from(unique).sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }));
-    cachedActiveSalaries = { ts: Date.now(), names: sorted };
-    return sorted;
+    parsed.sort((a, b) => a.fullFormatted.localeCompare(b.fullFormatted, 'fr', { sensitivity: 'base' }));
+    cachedActiveSalaries = { ts: Date.now(), parsed };
+    return parsed;
   } catch (err) {
     logger.warn('Impossible de lire 👥 Liste des Salariés (5108574616) pour le select sanitaire', {
       err: String(err),
     });
-    return cachedActiveSalaries?.names || [];
+    return cachedActiveSalaries?.parsed || [];
   }
 }
 
@@ -285,26 +428,27 @@ async function resolveAgentsForDropdown(includeCompanyList = false): Promise<{
   companyActiveAgents?: string[];
 }> {
   const config = await loadAgentsConfig();
-  let companyAgents: string[] | undefined;
+  const parsedCompany = await fetchActiveCompanySalariesRaw();
+  const formattedCompany = formatEmployeesList(parsedCompany, config.nameFormat);
 
   if (config.mode === 'custom' && config.agents.length > 0) {
     const effective = Array.from(new Set(config.agents)).sort((a, b) =>
       a.localeCompare(b, 'fr', { sensitivity: 'base' })
     );
-    if (includeCompanyList) {
-      companyAgents = await fetchActiveCompanySalaries();
-    }
-    return { config, effectiveAgents: effective, companyActiveAgents: companyAgents };
+    return {
+      config,
+      effectiveAgents: effective,
+      companyActiveAgents: includeCompanyList ? formattedCompany : undefined,
+    };
   }
 
-  companyAgents = await fetchActiveCompanySalaries();
-  const merged = Array.from(new Set([...companyAgents, ...config.agents])).sort((a, b) =>
+  const merged = Array.from(new Set([...formattedCompany, ...config.agents])).sort((a, b) =>
     a.localeCompare(b, 'fr', { sensitivity: 'base' })
   );
   return {
     config,
     effectiveAgents: merged,
-    companyActiveAgents: includeCompanyList ? companyAgents : undefined,
+    companyActiveAgents: includeCompanyList ? formattedCompany : undefined,
   };
 }
 
@@ -312,7 +456,25 @@ async function resolveAgentsForDropdown(includeCompanyList = false): Promise<{
 // UTILITAIRES DATES & MAPPERS MONDAY
 // ============================================================================
 
-function getParisNow(): { isoDate: string; displayDate: string; hhmm: string; minutesOfDay: number } {
+const DAY_KEYS_FROM_JS: DayKey[] = ['dim', 'lun', 'mar', 'mer', 'jeu', 'ven', 'sam'];
+const DAY_LABELS_FR: Record<DayKey, string> = {
+  lun: 'Lundi',
+  mar: 'Mardi',
+  mer: 'Mercredi',
+  jeu: 'Jeudi',
+  ven: 'Vendredi',
+  sam: 'Samedi',
+  dim: 'Dimanche',
+};
+
+function getParisNow(): {
+  isoDate: string;
+  displayDate: string;
+  hhmm: string;
+  minutesOfDay: number;
+  dayKey: DayKey;
+  dayLabel: string;
+} {
   const now = new Date();
   const fmtDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Paris',
@@ -328,14 +490,29 @@ function getParisNow(): { isoDate: string; displayDate: string; hhmm: string; mi
   });
   const isoDate = fmtDate.format(now); // YYYY-MM-DD
   const hhmm = fmtTime.format(now).replace('h', ':'); // HH:MM
-  const [y, m, d] = isoDate.split('-');
+  const [y, m, d] = isoDate.split('-').map(Number);
   const [hh, mm] = hhmm.split(':').map(Number);
+  const utcDay = new Date(Date.UTC(y, (m || 1) - 1, d || 1)).getUTCDay();
+  const dayKey = DAY_KEYS_FROM_JS[utcDay] || 'lun';
   return {
     isoDate,
-    displayDate: `${d}/${m}/${y}`,
+    displayDate: `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`,
     hhmm,
     minutesOfDay: (hh || 0) * 60 + (mm || 0),
+    dayKey,
+    dayLabel: DAY_LABELS_FR[dayKey],
   };
+}
+
+function getDirectionForSectorDay(cfg: SanitaireTourConfig, secteur: string, dayKey: DayKey): TourDirection {
+  const d = cfg.sectorDayDirections?.[secteur]?.[dayKey];
+  return d === 'inverse' ? 'inverse' : 'normal';
+}
+
+function getTop6ForSector(cfg: SanitaireTourConfig, secteur: string): string[] {
+  const custom = cfg.sectorTop6?.[secteur];
+  if (Array.isArray(custom) && custom.length > 0) return custom;
+  return cfg.defaultTop6.length > 0 ? cfg.defaultTop6 : TOP_6_PRIORITIES;
 }
 
 function getYesterdayIso(isoDate: string): string {
@@ -592,8 +769,14 @@ sanitairePublicRouter.post('/api/sanitaire/agents', async (req: Request, res: Re
       a.localeCompare(b, 'fr', { sensitivity: 'base' })
     );
 
+    const nameFormat: NameDisplayFormat =
+      body.nameFormat === 'first_only' || body.nameFormat === 'full' || body.nameFormat === 'first_initial'
+        ? body.nameFormat
+        : prev.nameFormat;
+
     const nextCfg: SanitaireAgentsConfig = {
       mode,
+      nameFormat,
       agents: dedupAgents,
       allowFreeText: body.allowFreeText !== undefined ? Boolean(body.allowFreeText) : prev.allowFreeText,
       updatedAt: new Date().toISOString(),
@@ -616,17 +799,80 @@ sanitairePublicRouter.post('/api/sanitaire/agents', async (req: Request, res: Re
 });
 
 // ============================================================================
+// API CONFIG TOURNÉES, SENS PAR JOUR & TOP 6 PRIORITÉS CLIENT (pour Hub & mobile)
+// ============================================================================
+
+sanitairePublicRouter.get('/api/sanitaire/config', async (_req: Request, res: Response) => {
+  try {
+    const config = await loadTourConfig();
+    const { dayKey, dayLabel } = getParisNow();
+    return res.status(200).json({
+      ok: true,
+      today: { dayKey, dayLabel },
+      config,
+    });
+  } catch (err: any) {
+    logger.error('Erreur GET /api/sanitaire/config', { message: err?.message });
+    return res.status(500).json({ ok: false, error: 'Impossible de charger la configuration des tournées.' });
+  }
+});
+
+sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const prev = await loadTourConfig();
+
+    const customSectors: string[] = Array.isArray(body.customSectors)
+      ? Array.from(
+          new Set<string>(
+            (body.customSectors as unknown[]).map((s) => String(s || '').trim()).filter(Boolean)
+          )
+        )
+      : prev.customSectors;
+
+    const sectorDayDirections =
+      body.sectorDayDirections && typeof body.sectorDayDirections === 'object'
+        ? body.sectorDayDirections
+        : prev.sectorDayDirections;
+
+    const defaultTop6 =
+      Array.isArray(body.defaultTop6) && body.defaultTop6.length > 0
+        ? body.defaultTop6.map((s: unknown) => String(s || '').trim()).filter(Boolean)
+        : prev.defaultTop6;
+
+    const sectorTop6 =
+      body.sectorTop6 && typeof body.sectorTop6 === 'object' ? body.sectorTop6 : prev.sectorTop6;
+
+    const nextCfg: SanitaireTourConfig = {
+      customSectors,
+      sectorDayDirections,
+      defaultTop6,
+      sectorTop6,
+      updatedAt: new Date().toISOString(),
+      updatedBy: body.updatedBy ? String(body.updatedBy).trim() : prev.updatedBy,
+    };
+
+    await saveTourConfig(nextCfg);
+    return res.status(200).json({ ok: true, config: nextCfg });
+  } catch (err: any) {
+    logger.error('Erreur POST /api/sanitaire/config', { message: err?.message });
+    return res.status(500).json({ ok: false, error: 'Impossible de sauvegarder la configuration des tournées.' });
+  }
+});
+
+// ============================================================================
 // API JSON PUBLIQUE (mobile QR + Hub Global TEST)
 // ============================================================================
 
 sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: Response) => {
   try {
-    const { isoDate, displayDate, hhmm } = getParisNow();
+    const { isoDate, displayDate, hhmm, dayKey, dayLabel } = getParisNow();
     const yesterdayIso = getYesterdayIso(isoDate);
-    const [sites, passages, anomalies] = await Promise.all([
+    const [sites, passages, anomalies, tourConfig] = await Promise.all([
       fetchAllSites(),
       fetchRecentPassages(),
       fetchAllAnomalies(isoDate, yesterdayIso),
+      loadTourConfig(),
     ]);
     const todayPassages = passages.filter((p) => p.date === isoDate);
     const openAnomaliesByCode: Record<string, number> = {};
@@ -635,13 +881,20 @@ sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: 
         openAnomaliesByCode[a.code] = (openAnomaliesByCode[a.code] || 0) + 1;
       }
     }
+    const allSectors = Array.from(new Set([...sites.map((s) => s.secteur), ...tourConfig.customSectors]));
+    const todayDirectionsBySector: Record<string, TourDirection> = {};
+    for (const sec of allSectors) {
+      todayDirectionsBySector[sec] = getDirectionForSectorDay(tourConfig, sec, dayKey);
+    }
     return res.status(200).json({
       ok: true,
-      today: { isoDate, displayDate, hhmm },
+      today: { isoDate, displayDate, hhmm, dayKey, dayLabel },
       sites,
       todayPassages,
       openAnomaliesByCode,
-      top6: TOP_6_PRIORITIES,
+      todayDirectionsBySector,
+      tourConfig,
+      top6: tourConfig.defaultTop6,
     });
   } catch (err: any) {
     logger.error('Erreur GET /api/sanitaire/overview', { message: err?.message });
@@ -652,14 +905,15 @@ sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: 
 sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res: Response) => {
   try {
     const cleanCode = String(req.params.code || '').trim().toUpperCase();
-    const { isoDate, displayDate, hhmm, minutesOfDay } = getParisNow();
+    const { isoDate, displayDate, hhmm, minutesOfDay, dayKey, dayLabel } = getParisNow();
     const yesterdayIso = getYesterdayIso(isoDate);
 
-    const [sites, passages, anomalies, resolvedAgents] = await Promise.all([
+    const [sites, passages, anomalies, resolvedAgents, tourConfig] = await Promise.all([
       fetchAllSites(),
       fetchRecentPassages(),
       fetchAllAnomalies(isoDate, yesterdayIso),
       resolveAgentsForDropdown(false),
+      loadTourConfig(),
     ]);
 
     const site = sites.find((s) => s.code === cleanCode);
@@ -685,71 +939,73 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
       }
     }
 
-    // Anomalies & Tags en cours / de la veille sur ce sanitaire (Board 3, statut !== 'Résolu')
+    // Anomalies & Tags en cours sur ce sanitaire (Board 3, statut !== 'Résolu')
     const openAnomalies = anomalies.filter((a) => a.code === site.code && a.statut !== 'Résolu');
     const openTags = openAnomalies.filter((a) => a.isTag);
     const openOtherAnomalies = openAnomalies.filter((a) => !a.isTag);
 
-    // Dernier jour précédent (la veille ou dernier passage antérieur à aujourd'hui) sur Board 2
-    const earlierPassages = passages
-      .filter((p) => p.code === site.code && p.date && p.date < isoDate)
+    // Dernier scan enregistré sur ce sanitaire (aujourd'hui ou jour précédent) sur Board 2
+    const allSitePassagesSorted = passages
+      .filter((p) => p.code === site.code && p.date)
       .sort((a, b) => `${b.date} ${b.heure}`.localeCompare(`${a.date} ${a.heure}`));
 
-    let previousDay: {
-      date: string;
-      displayDate: string;
-      isYesterday: boolean;
-      passages: SanitairePassageDto[];
-    } | null = null;
+    const latestRaw = allSitePassagesSorted[0] || null;
+    const lastPassage = latestRaw
+      ? {
+          ...latestRaw,
+          displayDate: formatFrDate(latestRaw.date),
+          isToday: latestRaw.date === isoDate,
+          isYesterday: latestRaw.date === yesterdayIso,
+        }
+      : null;
 
-    if (earlierPassages.length > 0) {
-      const prevDate = earlierPassages[0].date;
-      const sameDayPassages = earlierPassages
-        .filter((p) => p.date === prevDate)
-        .sort((a, b) => a.passageNum - b.passageNum);
-      previousDay = {
-        date: prevDate,
-        displayDate: formatFrDate(prevDate),
-        isYesterday: prevDate === yesterdayIso,
-        passages: sameDayPassages,
-      };
-    }
-
-    // Progression du secteur aujourd'hui
+    // Progression du secteur aujourd'hui selon le sens configuré pour ce jour de la semaine
+    const todayDirection = getDirectionForSectorDay(tourConfig, site.secteur, dayKey);
     const sectorActiveSites = sites.filter((s) => s.secteur === site.secteur && s.statut === 'Actif');
+    const orderedSectorSites = todayDirection === 'inverse' ? [...sectorActiveSites].reverse() : sectorActiveSites;
     const doneCodes = new Set(todayPassages.map((p) => p.code));
-    const doneCount = sectorActiveSites.filter((s) => doneCodes.has(s.code)).length;
-    const missingSites = sectorActiveSites.filter((s) => !doneCodes.has(s.code));
+    const doneCount = orderedSectorSites.filter((s) => doneCodes.has(s.code)).length;
+    const missingSites = orderedSectorSites.filter((s) => !doneCodes.has(s.code));
 
     const remainingAfter = missingSites.filter((s) => s.code !== site.code);
-    const nextInLoop = remainingAfter.find((s) => s.ordre > site.ordre) || remainingAfter[0] || null;
+    const nextInLoop =
+      (todayDirection === 'inverse'
+        ? remainingAfter.find((s) => s.ordre < site.ordre)
+        : remainingAfter.find((s) => s.ordre > site.ordre)) ||
+      remainingAfter[0] ||
+      null;
+
+    const siteTop6 = getTop6ForSector(tourConfig, site.secteur);
 
     return res.status(200).json({
       ok: true,
-      today: { isoDate, displayDate, hhmm, yesterdayIso },
+      today: { isoDate, displayDate, hhmm, yesterdayIso, dayKey, dayLabel },
       site,
       siteTodayPassages,
       openAnomalies,
       openTags,
       openOtherAnomalies,
-      previousDay,
+      lastPassage,
       agents: resolvedAgents.effectiveAgents,
       agentsMode: resolvedAgents.config.mode,
+      agentsNameFormat: resolvedAgents.config.nameFormat,
       allowFreeTextAgent: resolvedAgents.config.allowFreeText,
+      todayDirection,
       nextPassageNum,
       nextPassageLabel,
       alreadyCompletedAllPasses: siteTodayPassages.length >= 3,
       recentScanWarning,
       sectorProgress: {
         secteur: site.secteur,
+        direction: todayDirection,
         doneCount,
-        totalCount: sectorActiveSites.length,
+        totalCount: orderedSectorSites.length,
         missingCount: missingSites.length,
         nextSite: nextInLoop
           ? { code: nextInLoop.code, name: nextInLoop.name, ordre: nextInLoop.ordre, consigne: nextInLoop.consigne }
           : null,
       },
-      top6: TOP_6_PRIORITIES,
+      top6: siteTop6,
     });
   } catch (err: any) {
     logger.error('Erreur GET /api/sanitaire/site/:code', { message: err?.message });
@@ -760,13 +1016,14 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
 sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Request, res: Response) => {
   try {
     const cleanCode = String(req.params.code || '').trim().toUpperCase();
-    const { isoDate, displayDate, hhmm } = getParisNow();
+    const { isoDate, displayDate, hhmm, dayKey } = getParisNow();
     const yesterdayIso = getYesterdayIso(isoDate);
 
-    const [sites, passages, anomalies] = await Promise.all([
+    const [sites, passages, anomalies, tourConfig] = await Promise.all([
       fetchAllSites(),
       fetchRecentPassages(),
       fetchAllAnomalies(isoDate, yesterdayIso),
+      loadTourConfig(),
     ]);
 
     const site = sites.find((s) => s.code === cleanCode);
@@ -1052,11 +1309,18 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
       photoUploaded = results.some(Boolean);
     }
 
+    const todayDirection = getDirectionForSectorDay(tourConfig, site.secteur, dayKey);
     const sectorActiveSites = sites.filter((s) => s.secteur === site.secteur && s.statut === 'Actif');
+    const orderedSectorSites = todayDirection === 'inverse' ? [...sectorActiveSites].reverse() : sectorActiveSites;
     const doneCodes = new Set(passages.filter((p) => p.date === isoDate).map((p) => p.code));
     doneCodes.add(site.code);
-    const missingSites = sectorActiveSites.filter((s) => !doneCodes.has(s.code));
-    const nextInLoop = missingSites.find((s) => s.ordre > site.ordre) || missingSites[0] || null;
+    const missingSites = orderedSectorSites.filter((s) => !doneCodes.has(s.code));
+    const nextInLoop =
+      (todayDirection === 'inverse'
+        ? missingSites.find((s) => s.ordre < site.ordre)
+        : missingSites.find((s) => s.ordre > site.ordre)) ||
+      missingSites[0] ||
+      null;
 
     return res.status(200).json({
       ok: true,
@@ -1719,10 +1983,10 @@ function renderSanitaireHtml(initialCode: string): string {
         <div id="antiDoubleBox" class="callout c-red hidden"></div>
       </div>
 
-      <!-- ANOMALIES & TAGS DE LA VEILLE / EN COURS -->
+      <!-- SUIVI DU DERNIER SCAN & INCIDENTS OUVERTS -->
       <div id="veilleCard" class="veille-card hidden">
         <div class="veille-head">
-          <div class="veille-title">📌 Anomalies &amp; Tags de la veille / en cours</div>
+          <div class="veille-title">📌 Suivi du dernier scan &amp; Incidents ouverts</div>
           <span class="badge b-orange" id="veilleCountBadge">0</span>
         </div>
         <div id="veilleList"></div>
@@ -1730,7 +1994,7 @@ function renderSanitaireHtml(initialCode: string): string {
 
       <div class="card" style="padding:12px 16px;">
         <div id="top6Toggle" style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;">
-          <span style="font-size:13px;font-weight:800;color:#0B2D48;">⭐ Top 6 priorités client (rappel qualité)</span>
+          <span id="top6Title" style="font-size:13px;font-weight:800;color:#0B2D48;">⭐ Priorités client (rappel qualité)</span>
           <span id="top6Arrow" style="font-size:12px;font-weight:800;color:#0097D7;">Afficher ▼</span>
         </div>
         <ul id="top6List" class="top6-list hidden"></ul>
@@ -1749,13 +2013,13 @@ function renderSanitaireHtml(initialCode: string): string {
         </div>
 
         <div style="margin-bottom:14px;">
-          <label class="field-lbl">Votre Prénom / Nom *</label>
+          <label class="field-lbl">Votre Prénom *</label>
           <div id="salarieSelectMount"></div>
           <div id="customSalarieWrap" class="hidden" style="margin-top:8px;">
             <input
               type="text"
               id="inputSalarieCustom"
-              placeholder="Saisissez votre Prénom et Nom..."
+              placeholder="Saisissez votre prénom (ex : Marie D.)..."
               autocomplete="off"
               autocorrect="off"
               spellcheck="false"
@@ -2280,21 +2544,25 @@ function renderSanitaireHtml(initialCode: string): string {
     });
 
     // ========================================================================
-    // RENDU ANOMALIES & TAGS DE LA VEILLE
+    // RENDU SUIVI DU DERNIER SCAN & INCIDENTS OUVERTS
     // ========================================================================
     function renderVeilleSection(data, initTagState) {
       const openAnoms = data.openAnomalies || [];
       const openTags = data.openTags || [];
       const openOthers = data.openOtherAnomalies || [];
-      const prevDay = data.previousDay || null;
+      const lastPass = data.lastPassage || null;
       state.openTags = openTags;
 
-      // Bannière dédiée dans la carte Tag si un tag est ouvert depuis la veille / avant
+      // Bannière dédiée dans la carte Tag si un tag est ouvert depuis le dernier scan / avant
       if (openTags.length > 0) {
         const latestTag = openTags[0];
-        const whenLbl = latestTag.isYesterday ? 'la veille (' + latestTag.displayDate + ')' : 'le ' + latestTag.displayDate;
+        const whenLbl = latestTag.isToday
+          ? 'aujourd’hui à ' + (latestTag.heure || '—')
+          : latestTag.isYesterday
+            ? 'hier (' + latestTag.displayDate + ')'
+            : 'le ' + latestTag.displayDate;
         $('tagVeilleBanner').innerHTML =
-          '<strong>📌 Tag signalé ' + esc(whenLbl) + ' :</strong> ' + esc(latestTag.detail || 'Tag présent') +
+          '<strong>📌 Tag signalé lors du dernier scan (' + esc(whenLbl) + ') :</strong> ' + esc(latestTag.detail || 'Tag présent') +
           (latestTag.salarie ? ' <span style="opacity:0.85;">(' + esc(latestTag.salarie) + ')</span>' : '');
         $('tagVeilleBanner').classList.remove('hidden');
         if (initTagState) setTagStatus('still_present');
@@ -2303,7 +2571,7 @@ function renderSanitaireHtml(initialCode: string): string {
         if (initTagState) setTagStatus('none');
       }
 
-      // Surligner les puces d'anomalies déjà ouvertes depuis la veille
+      // Surligner les puces d'anomalies déjà ouvertes
       const openTextJoined = openOthers.map((a) => (a.detail || '').toLowerCase()).join(' ');
       document.querySelectorAll('#anomChips .chip').forEach((c) => {
         const key = (c.dataset.anom || '').toLowerCase();
@@ -2314,19 +2582,11 @@ function renderSanitaireHtml(initialCode: string): string {
         }
       });
 
-      // Vérifier si le passage de la veille contenait une remarque ou anomalie utile à rappeler
-      const prevNotes = [];
-      if (prevDay && Array.isArray(prevDay.passages)) {
-        for (const p of prevDay.passages) {
-          const hasNote = (p.anomalies && p.anomalies !== 'RAS') || p.commentaire;
-          if (hasNote) {
-            prevNotes.push(p);
-          }
-        }
-      }
+      const lastPassHasNote =
+        lastPass && ((lastPass.anomalies && lastPass.anomalies !== 'RAS') || lastPass.commentaire);
 
-      const totalEntries = openAnoms.length + (openAnoms.length === 0 ? prevNotes.length : 0);
-      if (openAnoms.length === 0 && prevNotes.length === 0) {
+      const totalEntries = openAnoms.length + (openAnoms.length === 0 && lastPassHasNote ? 1 : 0);
+      if (totalEntries === 0) {
         $('veilleCard').classList.add('hidden');
         return;
       }
@@ -2336,10 +2596,10 @@ function renderSanitaireHtml(initialCode: string): string {
 
       for (const a of openAnoms) {
         const isResolved = state.resolvedAnomalyIds.has(a.id);
-        const dayTag = a.isYesterday
-          ? '<span class="badge b-orange">Veille · ' + esc(a.displayDate) + '</span>'
-          : a.isToday
-            ? '<span class="badge b-blue">Aujourd’hui · ' + esc(a.heure) + '</span>'
+        const dayTag = a.isToday
+          ? '<span class="badge b-blue">Dernier scan · Aujourd’hui ' + esc(a.heure) + '</span>'
+          : a.isYesterday
+            ? '<span class="badge b-orange">Hier · ' + esc(a.displayDate) + '</span>'
             : '<span class="badge b-red">Depuis le ' + esc(a.displayDate) + '</span>';
 
         const typeBadgeCls = a.isTag ? 'b-purple' : a.type === 'Fermeture' ? 'b-red' : 'b-orange';
@@ -2365,16 +2625,18 @@ function renderSanitaireHtml(initialCode: string): string {
         );
       }
 
-      if (prevNotes.length > 0 && openAnoms.length === 0) {
-        const lbl = prevDay.isYesterday ? 'Passage de la veille (' + prevDay.displayDate + ')' : 'Dernier passage (' + prevDay.displayDate + ')';
-        for (const p of prevNotes) {
-          htmlParts.push(
-            '<div class="veille-item">' +
-              '<div style="font-size:11.5px;font-weight:800;color:#B45309;margin-bottom:3px;">🕒 ' + esc(lbl) + ' · ' + esc(p.heure) + ' (' + esc(p.salarie || '—') + ')</div>' +
-              '<div style="font-size:13px;font-weight:700;color:#0B2D48;">' + esc(p.anomalies !== 'RAS' ? p.anomalies : '') + (p.commentaire ? (p.anomalies !== 'RAS' ? ' — ' : '') + esc(p.commentaire) : '') + '</div>' +
-            '</div>'
-          );
-        }
+      if (lastPassHasNote && openAnoms.length === 0) {
+        const lbl = lastPass.isToday
+          ? 'Dernier scan (Aujourd’hui · ' + lastPass.heure + ')'
+          : lastPass.isYesterday
+            ? 'Dernier scan (Hier · ' + lastPass.displayDate + ' ' + lastPass.heure + ')'
+            : 'Dernier scan (' + lastPass.displayDate + ' · ' + lastPass.heure + ')';
+        htmlParts.push(
+          '<div class="veille-item">' +
+            '<div style="font-size:11.5px;font-weight:800;color:#B45309;margin-bottom:3px;">🕒 ' + esc(lbl) + ' · ' + esc(lastPass.salarie || '—') + '</div>' +
+            '<div style="font-size:13px;font-weight:700;color:#0B2D48;">' + esc(lastPass.anomalies !== 'RAS' ? lastPass.anomalies : '') + (lastPass.commentaire ? (lastPass.anomalies !== 'RAS' ? ' — ' : '') + esc(lastPass.commentaire) : '') + '</div>' +
+          '</div>'
+        );
       }
 
       $('veilleList').innerHTML = htmlParts.join('');
@@ -2419,7 +2681,10 @@ function renderSanitaireHtml(initialCode: string): string {
           '<span class="badge ' + (s.statut === 'Actif' ? 'b-green' : 'b-orange') + '">' + esc(s.statut) + '</span>',
           '<span class="badge b-purple">' + esc(s.passagesJourLabel) + '/jour · ' + esc(s.creneau) + '</span>',
           '<span class="badge b-orange">' + esc(data.nextPassageLabel) + '</span>',
-        ];
+          data.todayDirection === 'inverse'
+            ? '<span class="badge b-blue">⬆️ Sens inversé (' + esc(data.today.dayLabel || '') + ')</span>'
+            : '',
+        ].filter(Boolean);
         $('siteBadges').innerHTML = badges.join('');
 
         const sp = data.sectorProgress;
@@ -2470,6 +2735,7 @@ function renderSanitaireHtml(initialCode: string): string {
 
         renderVeilleSection(data, true);
 
+        $('top6Title').textContent = '⭐ Priorités client — ' + s.secteur + ' (' + (data.top6 || []).length + ' pts)';
         $('top6List').innerHTML = (data.top6 || []).map((t) => '<li>' + esc(t) + '</li>').join('');
         setPassBtn(data.nextPassageNum || 1);
         $('siteView').classList.remove('hidden');
@@ -2658,9 +2924,13 @@ function renderSanitaireHtml(initialCode: string): string {
           return;
         }
         state.overview = data;
-        $('topSub').textContent = 'Tournée du ' + data.today.displayDate + ' · ' + data.today.hhmm;
+        $('topSub').textContent = (data.today.dayLabel ? data.today.dayLabel + ' · ' : '') + data.today.displayDate + ' · ' + data.today.hhmm;
         const sectors = Array.from(new Set((data.sites || []).map((s) => s.secteur)));
         sectors.forEach((s) => state.selectedSectors.add(s));
+        // Appliquer par défaut le sens configuré pour aujourd'hui si au moins un secteur est en inversé
+        const dirs = data.todayDirectionsBySector || {};
+        const firstDir = sectors.length > 0 ? dirs[sectors[0]] : 'normal';
+        if (firstDir === 'inverse') dirSelect.setValue('inverse');
         $('sectorChips').innerHTML = sectors
           .map((sec) => '<button type="button" class="chip active" data-sec="' + esc(sec) + '">' + esc(sec) + '</button>')
           .join('');

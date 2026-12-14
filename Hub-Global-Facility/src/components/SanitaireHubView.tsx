@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowDownUp,
+  ArrowUp,
   Calendar,
   CheckCircle2,
   ClipboardList,
@@ -9,6 +11,7 @@ import {
   ExternalLink,
   FileSpreadsheet,
   Mail,
+  MapPin,
   Pencil,
   Phone,
   Plus,
@@ -20,8 +23,10 @@ import {
   ShieldAlert,
   Smartphone,
   Sparkles,
+  Star,
   Sun,
   Snowflake,
+  Trash2,
   Users,
   Wrench,
   X,
@@ -33,6 +38,9 @@ import {
   BOARD_SANITAIRE_PASSAGES_ID,
   BOARD_SANITAIRE_SITES_ID,
   CRENEAU_OPTIONS,
+  DAY_KEYS_ORDER,
+  DayKey,
+  NameDisplayFormat,
   PASSAGES_JOUR_OPTIONS,
   SAISON_SITE_OPTIONS,
   SANITAIRE_BRIDGE_BASE,
@@ -42,16 +50,20 @@ import {
   SanitaireAnomaly,
   SanitaireDashboardData,
   SanitaireSite,
+  SanitaireTourConfig,
+  TourDirection,
   buildFoCommu003Rows,
   createSanitaireSite,
   exportFoCommu003Excel,
   fetchSanitaireAgentsConfig,
   fetchSanitaireDashboardData,
+  fetchSanitaireTourConfig,
   generateQrDataUrl,
   getTodayParisIso,
   printFoCommu003Pdf,
   printQrCodesSheet,
   saveSanitaireAgentsConfig,
+  saveSanitaireTourConfig,
   sendSanitaireEndOfTourReport,
   updateSanitaireAnomalyStatus,
   updateSanitaireSite,
@@ -158,11 +170,12 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [updatingAnomId, setUpdatingAnomId] = useState<string | null>(null);
   const [photoLightbox, setPhotoLightbox] = useState<{ url: string; title: string } | null>(null);
 
-  // Modale gestion des agents de la tournée (liste Prénoms/Noms du select QR mobile)
+  // Modale gestion des agents de la tournée (liste Prénoms du select QR mobile)
   const [agentsModalOpen, setAgentsModalOpen] = useState(false);
   const [agentsLoading, setAgentsLoading] = useState(false);
   const [agentsSaving, setAgentsSaving] = useState(false);
   const [agentsMode, setAgentsMode] = useState<'custom' | 'all_active'>('all_active');
+  const [agentsNameFormat, setAgentsNameFormat] = useState<NameDisplayFormat>('first_initial');
   const [agentsList, setAgentsList] = useState<string[]>([]);
   const [agentsAllowFreeText, setAgentsAllowFreeText] = useState(true);
   const [companyActiveAgents, setCompanyActiveAgents] = useState<string[]>([]);
@@ -170,6 +183,26 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [pickCompanyAgent, setPickCompanyAgent] = useState('');
   const [customAgentInput, setCustomAgentInput] = useState('');
   const [agentsMetaInfo, setAgentsMetaInfo] = useState<SanitaireAgentsConfig | null>(null);
+
+  // Configuration des tournées, sens par jour (Lun..Dim) & Top 6 priorités par client
+  const [tourConfig, setTourConfig] = useState<SanitaireTourConfig | null>(null);
+  const [todayDayInfo, setTodayDayInfo] = useState<{ dayKey: DayKey; dayLabel: string }>({
+    dayKey: 'lun',
+    dayLabel: 'Lundi',
+  });
+  const [toursModalOpen, setToursModalOpen] = useState(false);
+  const [savingToursConfig, setSavingToursConfig] = useState(false);
+  const [newSectorInput, setNewSectorInput] = useState('');
+  const [draftCustomSectors, setDraftCustomSectors] = useState<string[]>([]);
+  const [draftDayDirs, setDraftDayDirs] = useState<Record<string, Partial<Record<DayKey, TourDirection>>>>({});
+  const [reorderSector, setReorderSector] = useState<string>('Saint-Nazaire');
+  const [reorderingId, setReorderingId] = useState<string | null>(null);
+
+  const [top6ModalOpen, setTop6ModalOpen] = useState(false);
+  const [top6TargetSector, setTop6TargetSector] = useState<string>('__DEFAULT__');
+  const [draftDefaultTop6, setDraftDefaultTop6] = useState<string[]>([]);
+  const [draftSectorTop6, setDraftSectorTop6] = useState<Record<string, string[]>>({});
+  const [savingTop6, setSavingTop6] = useState(false);
 
   const showToast = useCallback((kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
@@ -199,9 +232,20 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     [monday]
   );
 
+  const loadTourConfig = useCallback(async () => {
+    try {
+      const payload = await fetchSanitaireTourConfig();
+      setTourConfig(payload.config);
+      setTodayDayInfo(payload.today);
+    } catch {
+      // ignore if bridge momentarily unavailable
+    }
+  }, []);
+
   useEffect(() => {
     void loadData(false);
-  }, [loadData]);
+    void loadTourConfig();
+  }, [loadData, loadTourConfig]);
 
   const loadAgentsConfig = useCallback(async () => {
     setAgentsLoading(true);
@@ -209,6 +253,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       const payload = await fetchSanitaireAgentsConfig();
       setAgentsMetaInfo(payload.config);
       setAgentsMode(payload.config.mode);
+      setAgentsNameFormat(payload.config.nameFormat || 'first_initial');
       setAgentsList(payload.config.agents || []);
       setAgentsAllowFreeText(payload.config.allowFreeText !== false);
       setCompanyActiveAgents(payload.companyActiveAgents || []);
@@ -223,6 +268,143 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const openAgentsModal = () => {
     setAgentsModalOpen(true);
     void loadAgentsConfig();
+  };
+
+  const openToursModal = () => {
+    setDraftCustomSectors(tourConfig?.customSectors || []);
+    setDraftDayDirs(JSON.parse(JSON.stringify(tourConfig?.sectorDayDirections || {})));
+    const firstSec = allSectors[0] || 'Saint-Nazaire';
+    setReorderSector(firstSec);
+    setNewSectorInput('');
+    setToursModalOpen(true);
+    void loadTourConfig();
+  };
+
+  const handleAddSectorDraft = () => {
+    const clean = newSectorInput.trim();
+    if (!clean) return;
+    if (!allSectorOptions.includes(clean)) {
+      setDraftCustomSectors((prev) => Array.from(new Set([...prev, clean])));
+    }
+    setNewSectorInput('');
+  };
+
+  const handleRemoveCustomSectorDraft = (sec: string) => {
+    setDraftCustomSectors((prev) => prev.filter((x) => x !== sec));
+  };
+
+  const toggleSectorDayDir = (sec: string, dayKey: DayKey) => {
+    setDraftDayDirs((prev) => {
+      const cur = prev[sec]?.[dayKey] || 'normal';
+      const next: TourDirection = cur === 'normal' ? 'inverse' : 'normal';
+      return {
+        ...prev,
+        [sec]: {
+          ...(prev[sec] || {}),
+          [dayKey]: next,
+        },
+      };
+    });
+  };
+
+  const handleSaveToursConfig = async () => {
+    setSavingToursConfig(true);
+    try {
+      const saved = await saveSanitaireTourConfig({
+        customSectors: draftCustomSectors,
+        sectorDayDirections: draftDayDirs,
+        updatedBy: currentUserName || 'Responsable de secteur',
+      });
+      setTourConfig(saved);
+      showToast('ok', 'Tournées et sens par jour enregistrés (appliqués en direct sur le QR mobile).');
+      setToursModalOpen(false);
+    } catch (err: any) {
+      showToast('err', err?.message || 'Impossible d’enregistrer la configuration des tournées.');
+    } finally {
+      setSavingToursConfig(false);
+    }
+  };
+
+  const handleMoveSiteOrder = async (sectorSites: SanitaireSite[], index: number, delta: -1 | 1) => {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= sectorSites.length) return;
+    const a = sectorSites[index];
+    const b = sectorSites[targetIdx];
+    const ordA = b.ordre === a.ordre ? index + 1 + delta : b.ordre;
+    const ordB = b.ordre === a.ordre ? index + 1 : a.ordre;
+    setReorderingId(a.id);
+    try {
+      await Promise.all([
+        updateSanitaireSite(monday, a.id, { ordre: ordA }),
+        updateSanitaireSite(monday, b.id, { ordre: ordB }),
+      ]);
+      showToast('ok', `Ordre mis à jour : ${a.name} ➔ #${ordA}`);
+      await loadData(true);
+    } catch (err: any) {
+      showToast('err', err?.message || 'Erreur lors du réordonnancement.');
+    } finally {
+      setReorderingId(null);
+    }
+  };
+
+  const openTop6Modal = () => {
+    setDraftDefaultTop6(
+      tourConfig?.defaultTop6 && tourConfig.defaultTop6.length > 0
+        ? [...tourConfig.defaultTop6]
+        : [
+            '1. Cuvette, abattant, urinoir & chasse d’eau propres et fonctionnels',
+            '2. Lavabo, robinetterie, miroir & sèche-mains impeccables',
+            '3. Consommables réapprovisionnés (papier toilette, savon, sacs)',
+            '4. Sols balayés, lavés et sans flaques (sécurité glissade)',
+            '5. Poubelles vidées, parois & poignées désinfectées (zéro odeur)',
+            '6. Sécurité & accès vérifiés (éclairage, serrure PMR, zéro tag / dégradation)',
+          ]
+    );
+    setDraftSectorTop6(JSON.parse(JSON.stringify(tourConfig?.sectorTop6 || {})));
+    setTop6TargetSector('__DEFAULT__');
+    setTop6ModalOpen(true);
+    void loadTourConfig();
+  };
+
+  const currentTop6Items = useMemo(() => {
+    if (top6TargetSector === '__DEFAULT__') return draftDefaultTop6;
+    return draftSectorTop6[top6TargetSector] || draftDefaultTop6;
+  }, [top6TargetSector, draftDefaultTop6, draftSectorTop6]);
+
+  const setCurrentTop6Items = (nextItems: string[]) => {
+    if (top6TargetSector === '__DEFAULT__') {
+      setDraftDefaultTop6(nextItems);
+    } else {
+      setDraftSectorTop6((prev) => ({ ...prev, [top6TargetSector]: nextItems }));
+    }
+  };
+
+  const handleSaveTop6 = async () => {
+    const cleanDefault = draftDefaultTop6.map((s) => s.trim()).filter(Boolean);
+    if (cleanDefault.length === 0) {
+      showToast('err', 'Ajoutez au moins une priorité dans le modèle général.');
+      return;
+    }
+    const cleanSectorMap: Record<string, string[]> = {};
+    for (const [k, arr] of Object.entries(draftSectorTop6)) {
+      const cleaned = arr.map((s) => s.trim()).filter(Boolean);
+      if (cleaned.length > 0) cleanSectorMap[k] = cleaned;
+    }
+    setSavingTop6(true);
+    try {
+      const saved = await saveSanitaireTourConfig({
+        defaultTop6: cleanDefault,
+        sectorTop6: cleanSectorMap,
+        updatedBy: currentUserName || 'Responsable de secteur',
+      });
+      setTourConfig(saved);
+      showToast('ok', 'Priorités client enregistrées (visibles instantanément au scan QR).');
+      setTop6ModalOpen(false);
+    } catch (err: any) {
+      showToast('err', err?.message || 'Erreur lors de la sauvegarde des priorités.');
+    } finally {
+      setSavingTop6(false);
+    }
   };
 
   const handleAddAgentFromCompany = () => {
@@ -258,6 +440,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     try {
       const res = await saveSanitaireAgentsConfig({
         mode: agentsMode,
+        nameFormat: agentsNameFormat,
         agents: agentsList,
         allowFreeText: agentsAllowFreeText,
         updatedBy: currentUserName || 'Animatrice / Admin',
@@ -277,8 +460,27 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   };
 
   const allSectors = useMemo(
-    () => Array.from(new Set((data?.sites || []).map((s) => s.secteur))),
-    [data]
+    () =>
+      Array.from(
+        new Set([
+          ...(data?.sites || []).map((s) => s.secteur),
+          ...(tourConfig?.customSectors || []),
+        ])
+      ),
+    [data, tourConfig]
+  );
+
+  const allSectorOptions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...SECTEUR_OPTIONS,
+          ...(data?.sites || []).map((s) => s.secteur),
+          ...(tourConfig?.customSectors || []),
+          ...draftCustomSectors,
+        ])
+      ),
+    [data, tourConfig, draftCustomSectors]
   );
 
   const todayPassages = useMemo(
@@ -1208,6 +1410,46 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                   <button
                     type="button"
+                    onClick={openToursModal}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '8px 13px',
+                      borderRadius: '10px',
+                      border: '1.5px solid #C7D2FE',
+                      background: '#EEF2FF',
+                      color: '#1E1B4B',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <MapPin size={15} />
+                    Tournées &amp; Sens
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openTop6Modal}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '8px 13px',
+                      borderRadius: '10px',
+                      border: '1.5px solid #FDE68A',
+                      background: '#FFFBEB',
+                      color: '#92400E',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Star size={15} />
+                    Priorités client
+                  </button>
+                  <button
+                    type="button"
                     onClick={openAgentsModal}
                     style={{
                       display: 'inline-flex',
@@ -1948,7 +2190,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 <FacilitySelect
                   value={formSecteur}
                   onChange={setFormSecteur}
-                  options={SECTEUR_OPTIONS.map((x) => ({ value: x, label: x }))}
+                  searchable
+                  options={allSectorOptions.map((x) => ({ value: x, label: x }))}
                   minWidth="100%"
                 />
               </div>
@@ -2180,6 +2423,42 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                   </button>
                 </div>
 
+                {/* Format d'affichage RGPD dans le select mobile */}
+                <div style={{ marginBottom: '14px' }}>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '6px' }}>
+                    Format d’affichage dans le QR Code mobile
+                  </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '7px' }}>
+                    {(
+                      [
+                        { id: 'first_initial', title: '🔒 Prénom + Initiale', sub: 'Ex : Emilie T. (RGPD)' },
+                        { id: 'first_only', title: '✨ Prénom seul', sub: 'Ex : Emilie (init. si doublon)' },
+                        { id: 'full', title: '📋 Prénom + NOM', sub: 'Ex : Emilie TOBIE' },
+                      ] as const
+                    ).map((opt) => {
+                      const act = agentsNameFormat === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setAgentsNameFormat(opt.id)}
+                          style={{
+                            textAlign: 'left',
+                            padding: '8px 9px',
+                            borderRadius: '10px',
+                            cursor: 'pointer',
+                            border: act ? '2px solid #0097D7' : '1.5px solid #E2E8F0',
+                            background: act ? '#EBF6FC' : '#F8FAFC',
+                          }}
+                        >
+                          <div style={{ fontSize: '11.5px', fontWeight: 900, color: '#0B2D48' }}>{opt.title}</div>
+                          <div style={{ fontSize: '10.5px', color: '#64748B', marginTop: '2px' }}>{opt.sub}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Ajout depuis Liste des Salariés */}
                 <div style={{ marginBottom: '12px' }}>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '5px' }}>
@@ -2381,6 +2660,476 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 </div>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================
+          MODALE GESTION DES TOURNÉES, SENS PAR JOUR & ORDRE DES SANITAIRES
+         ================================================================ */}
+      {toursModalOpen && (
+        <div
+          onClick={() => setToursModalOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            zIndex: 9999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: '#FFFFFF',
+              borderRadius: '20px',
+              padding: '20px',
+              maxWidth: '720px',
+              width: '100%',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              boxShadow: '0 20px 50px rgba(0,0,0,0.28)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 900, color: '#0B2D48' }}>
+                  🗺️ Gestion des tournées, sens par jour &amp; ordre
+                </h3>
+                <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
+                  Créez de nouvelles tournées, définissez le sens (Normal / Inversé) jour par jour et réordonnez les sanitaires.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToursModalOpen(false)}
+                style={{ background: '#F1F5F9', border: 'none', borderRadius: '8px', padding: '5px', cursor: 'pointer' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* 1. Ajouter une nouvelle tournée / secteur */}
+            <div style={{ marginBottom: '16px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
+                1. Ajouter une nouvelle tournée / secteur
+              </label>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <input
+                  type="text"
+                  value={newSectorInput}
+                  onChange={(e) => setNewSectorInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddSectorDraft();
+                    }
+                  }}
+                  placeholder="Ex : Guérande, Saint-Nazaire Après-midi, Pornichet Été..."
+                  style={{ flex: 1, padding: '8px 11px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '13px', outline: 'none' }}
+                />
+                <button
+                  type="button"
+                  onClick={handleAddSectorDraft}
+                  disabled={!newSectorInput.trim()}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '10px',
+                    border: 'none',
+                    background: newSectorInput.trim() ? '#0097D7' : '#CBD5E1',
+                    color: '#FFFFFF',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: newSectorInput.trim() ? 'pointer' : 'not-allowed',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  + Ajouter tournée
+                </button>
+              </div>
+              {draftCustomSectors.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                  {draftCustomSectors.map((sec) => (
+                    <span
+                      key={sec}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '3px 9px',
+                        borderRadius: '999px',
+                        background: '#EEF2FF',
+                        border: '1px solid #C7D2FE',
+                        color: '#1E1B4B',
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                      }}
+                    >
+                      {sec}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveCustomSectorDraft(sec)}
+                        style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Sens de tournée par jour de la semaine (Lun..Dim) */}
+            <div style={{ marginBottom: '16px' }}>
+              <div style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
+                2. Sens automatique par jour de la semaine (aujourd’hui : {todayDayInfo.dayLabel})
+              </div>
+              <div style={{ fontSize: '11.5px', color: '#64748B', marginBottom: '8px' }}>
+                Cliquez sur un jour pour basculer entre <strong>⬇️ Normal (1 ➔ Fin)</strong> et <strong>⬆️ Inversé (Fin ➔ 1)</strong>. Le QR mobile s’adapte automatiquement chaque matin.
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {Array.from(new Set([...allSectors, ...draftCustomSectors])).map((sec) => (
+                  <div
+                    key={sec}
+                    style={{
+                      background: '#FFFFFF',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '12px',
+                      padding: '10px 12px',
+                    }}
+                  >
+                    <div style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48', marginBottom: '7px' }}>{sec}</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '5px' }}>
+                      {DAY_KEYS_ORDER.map((d) => {
+                        const dir = draftDayDirs[sec]?.[d.key] || 'normal';
+                        const isInv = dir === 'inverse';
+                        const isToday = d.key === todayDayInfo.dayKey;
+                        return (
+                          <button
+                            key={d.key}
+                            type="button"
+                            onClick={() => toggleSectorDayDir(sec, d.key)}
+                            style={{
+                              padding: '6px 4px',
+                              borderRadius: '9px',
+                              cursor: 'pointer',
+                              border: isToday ? '2px solid #0097D7' : '1px solid #CBD5E1',
+                              background: isInv ? '#FEF3C7' : '#F0FDF4',
+                              color: isInv ? '#92400E' : '#065F46',
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              textAlign: 'center',
+                            }}
+                          >
+                            <div>{d.short}</div>
+                            <div style={{ fontSize: '10px', marginTop: '2px' }}>{isInv ? '⬆️ Inv.' : '⬇️ Norm.'}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* 3. Réordonner les sanitaires d'une tournée (met à jour la colonne Ordre dans Monday) */}
+            <div style={{ marginBottom: '16px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>
+                  3. Ordre de passage des sanitaires (sauvegarde directe dans Monday)
+                </div>
+                <FacilitySelect
+                  value={reorderSector}
+                  onChange={setReorderSector}
+                  options={allSectors.map((s) => ({ value: s, label: s }))}
+                  minWidth="180px"
+                  compact
+                />
+              </div>
+              {(() => {
+                const secSites = (data?.sites || [])
+                  .filter((s) => s.secteur === reorderSector)
+                  .sort((a, b) => a.ordre - b.ordre || a.code.localeCompare(b.code));
+                if (secSites.length === 0) {
+                  return <div style={{ fontSize: '12px', color: '#94A3B8', fontStyle: 'italic' }}>Aucun sanitaire dans cette tournée pour le moment.</div>;
+                }
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', maxHeight: '210px', overflowY: 'auto' }}>
+                    {secSites.map((st, idx) => (
+                      <div
+                        key={st.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          background: '#FFFFFF',
+                          border: '1px solid #E2E8F0',
+                          borderRadius: '9px',
+                          padding: '6px 10px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                          <span style={{ fontSize: '11.5px', fontWeight: 900, color: '#0097D7', minWidth: '24px' }}>#{st.ordre}</span>
+                          <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#0B2D48', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {st.name}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            disabled={idx === 0 || reorderingId !== null}
+                            onClick={() => void handleMoveSiteOrder(secSites, idx, -1)}
+                            style={{
+                              padding: '4px 6px',
+                              borderRadius: '7px',
+                              border: '1px solid #CBD5E1',
+                              background: idx === 0 ? '#F1F5F9' : '#FFFFFF',
+                              color: idx === 0 ? '#94A3B8' : '#0B2D48',
+                              cursor: idx === 0 ? 'not-allowed' : 'pointer',
+                            }}
+                          >
+                            <ArrowUp size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === secSites.length - 1 || reorderingId !== null}
+                            onClick={() => void handleMoveSiteOrder(secSites, idx, 1)}
+                            style={{
+                              padding: '4px 6px',
+                              borderRadius: '7px',
+                              border: '1px solid #CBD5E1',
+                              background: idx === secSites.length - 1 ? '#F1F5F9' : '#FFFFFF',
+                              color: idx === secSites.length - 1 ? '#94A3B8' : '#0B2D48',
+                              cursor: idx === secSites.length - 1 ? 'not-allowed' : 'pointer',
+                            }}
+                          >
+                            <ArrowDown size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setToursModalOpen(false)}
+                style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', background: '#fff', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Fermer
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveToursConfig()}
+                disabled={savingToursConfig}
+                style={{
+                  padding: '9px 16px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  background: 'linear-gradient(135deg, #0B2D48, #0097D7)',
+                  color: '#fff',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {savingToursConfig ? 'Enregistrement...' : 'Enregistrer tournées & sens'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================
+          MODALE TOP 6 PRIORITÉS CLIENT (ÉDITABLE PAR RESPONSABLE DE SECTEUR)
+         ================================================================ */}
+      {top6ModalOpen && (
+        <div
+          onClick={() => setTop6ModalOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            zIndex: 9999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: '#FFFFFF',
+              borderRadius: '20px',
+              padding: '20px',
+              maxWidth: '620px',
+              width: '100%',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              boxShadow: '0 20px 50px rgba(0,0,0,0.28)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 900, color: '#0B2D48' }}>
+                  ⭐ Priorités client (Top 6 par secteur / client)
+                </h3>
+                <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
+                  Définies par les Responsables de Secteur : affichées aux agents lors de chaque scan QR Code.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTop6ModalOpen(false)}
+                style={{ background: '#F1F5F9', border: 'none', borderRadius: '8px', padding: '5px', cursor: 'pointer' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ marginBottom: '12px' }}>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '5px' }}>
+                Client / Tournée à personnaliser
+              </label>
+              <FacilitySelect
+                value={top6TargetSector}
+                onChange={setTop6TargetSector}
+                options={[
+                  { value: '__DEFAULT__', label: '🌍 Modèle général (tous les secteurs par défaut)' },
+                  ...allSectorOptions.map((sec) => ({
+                    value: sec,
+                    label: sec,
+                    badge: draftSectorTop6[sec]?.length ? 'Personnalisé' : undefined,
+                  })),
+                ]}
+                minWidth="100%"
+              />
+            </div>
+
+            {top6TargetSector !== '__DEFAULT__' && !draftSectorTop6[top6TargetSector] && (
+              <div style={{ fontSize: '12px', background: '#F0F9FF', border: '1px solid #BAE6FD', color: '#0C4A6E', borderRadius: '10px', padding: '8px 10px', marginBottom: '10px', fontWeight: 700 }}>
+                Ce secteur utilise actuellement le modèle général. Modifiez un point ci-dessous pour créer une liste spécifique à <strong>{top6TargetSector}</strong>.
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '7px', marginBottom: '12px' }}>
+              {currentTop6Items.map((line, idx) => (
+                <div key={idx} style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    value={line}
+                    onChange={(e) => {
+                      const next = [...currentTop6Items];
+                      next[idx] = e.target.value;
+                      setCurrentTop6Items(next);
+                    }}
+                    placeholder={`Priorité ${idx + 1}...`}
+                    style={{
+                      flex: 1,
+                      padding: '8px 10px',
+                      borderRadius: '10px',
+                      border: '1px solid #CBD5E1',
+                      fontSize: '13px',
+                      outline: 'none',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setCurrentTop6Items(currentTop6Items.filter((_, i) => i !== idx))}
+                    style={{
+                      padding: '8px',
+                      borderRadius: '9px',
+                      border: '1px solid #FECACA',
+                      background: '#FEF2F2',
+                      color: '#B91C1C',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
+              <button
+                type="button"
+                onClick={() => setCurrentTop6Items([...currentTop6Items, `${currentTop6Items.length + 1}. `])}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '7px 12px',
+                  borderRadius: '9px',
+                  border: '1px solid #CBD5E1',
+                  background: '#F8FAFC',
+                  color: '#0B2D48',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                <Plus size={14} /> Ajouter une priorité
+              </button>
+
+              {top6TargetSector !== '__DEFAULT__' && draftSectorTop6[top6TargetSector] && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraftSectorTop6((prev) => {
+                      const copy = { ...prev };
+                      delete copy[top6TargetSector];
+                      return copy;
+                    })
+                  }
+                  style={{
+                    padding: '7px 11px',
+                    borderRadius: '9px',
+                    border: '1px solid #FED7AA',
+                    background: '#FFF7ED',
+                    color: '#C2410C',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Revenir au modèle général
+                </button>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setTop6ModalOpen(false)}
+                style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', background: '#fff', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveTop6()}
+                disabled={savingTop6}
+                style={{
+                  padding: '9px 16px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  background: 'linear-gradient(135deg, #0B2D48, #0097D7)',
+                  color: '#fff',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {savingTop6 ? 'Enregistrement...' : 'Enregistrer les priorités'}
+              </button>
+            </div>
           </div>
         </div>
       )}
