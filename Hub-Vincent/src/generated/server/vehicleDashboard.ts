@@ -115,7 +115,7 @@ export type FleetFinancialData = {
 };
 
 const OVERVIEW_LS_KEY = 'hub_vincent_fleet_overview_v2';
-const FIN_LS_KEY = 'hub_vincent_fleet_financial_v3';
+const FIN_LS_KEY = 'hub_vincent_fleet_financial_v4';
 const LS_TTL_MS = 30 * 60 * 1000;
 
 let memOverview: { expires: number; data: FleetOverviewData } | null = null;
@@ -132,6 +132,7 @@ export function clearVehicleDashboardCache() {
     localStorage.removeItem(OVERVIEW_LS_KEY);
     localStorage.removeItem('hub_vincent_fleet_overview_v1');
     localStorage.removeItem(FIN_LS_KEY);
+    localStorage.removeItem('hub_vincent_fleet_financial_v3');
     localStorage.removeItem('hub_vincent_fleet_financial_v2');
   } catch {}
 }
@@ -492,6 +493,7 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
         'formula_mm0ztfrj',
         'single_select0akaarp',
         'dropdown_mm0r2vyg',
+        'dropdown_mm0rw6zg',
       ];
       const fields =
         'cursor items { name created_at group { id title } column_values(ids: $ids) { id text ... on FormulaValue { display_value } } }';
@@ -566,10 +568,23 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
       const elecMonthly = Array.from({ length: 12 }, () => 0);
       const wellMonthly = Array.from({ length: 12 }, () => 0);
 
-      const classifyInterv = (menuRaw: string, prestaRaw: string): 'entretien' | 'mecanique' | 'carrosserie' => {
+      const classifyInterv = (menuRaw: string, prestaRaw: string, fournRaw: string): 'entretien' | 'mecanique' | 'carrosserie' => {
         const m = norm(menuRaw);
         const p = norm(prestaRaw);
-        if (m.includes('carrosser') || p.includes('carrosser') || p.includes('parebrise') || p.includes('pare-brise') || p.includes('pare brise') || p.includes('vitre') || p.includes('tolerie')) {
+        const f = norm(fournRaw);
+        if (
+          m.includes('carrosser') ||
+          p.includes('carrosser') ||
+          p.includes('parebrise') ||
+          p.includes('pare-brise') ||
+          p.includes('pare brise') ||
+          p.includes('vitre') ||
+          p.includes('tolerie') ||
+          f.includes('parebrise') ||
+          f.includes('pare-brise') ||
+          f.includes('pare brise') ||
+          f.includes('carrosser')
+        ) {
           return 'carrosserie';
         }
         if (m.includes('mecan')) {
@@ -678,7 +693,8 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
 
         const menuVal = g('single_select0akaarp');
         const prestaVal = g('dropdown_mm0r2vyg');
-        const intervCat = classifyInterv(menuVal, prestaVal);
+        const fournVal = g('dropdown_mm0rw6zg');
+        const intervCat = classifyInterv(menuVal, prestaVal, fournVal);
 
         if (dateStr >= '2025-01-01' && dateStr <= '2025-12-31' && isInterv) {
           addInterv(interv2025Map, plate, amt, intervCat);

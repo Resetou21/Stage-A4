@@ -584,16 +584,11 @@ export default function VehicleDashboardPanel({
                       }}
                       contentStyle={{ background: 'hsl(var(--popover))', border: '1px solid hsl(var(--border))', borderRadius: 10, fontSize: 12 }}
                     />
-                    {intervCat === 'all' ? (
-                      <>
-                        <Legend wrapperStyle={{ fontSize: 11 }} />
-                        <Bar dataKey="entretien" name="Entretien" stackId="int" fill="#10B981" maxBarSize={18} />
-                        <Bar dataKey="mecanique" name="Mécanique" stackId="int" fill="#39A9DC" maxBarSize={18} />
-                        <Bar dataKey="carrosserie" name="Carrosserie" stackId="int" fill="#F59E0B" radius={[0, 5, 5, 0]} maxBarSize={18} />
-                      </>
-                    ) : (
-                      <Bar dataKey="total" name={catMeta[intervCat].label} fill={catMeta[intervCat].color} radius={[0, 5, 5, 0]} maxBarSize={18} />
-                    )}
+                    {intervCat === 'all' && <Legend wrapperStyle={{ fontSize: 11 }} />}
+                    {intervCat === 'all' && <Bar dataKey="entretien" name="Entretien" stackId="int" fill="#10B981" maxBarSize={18} />}
+                    {intervCat === 'all' && <Bar dataKey="mecanique" name="Mécanique" stackId="int" fill="#39A9DC" maxBarSize={18} />}
+                    {intervCat === 'all' && <Bar dataKey="carrosserie" name="Carrosserie" stackId="int" fill="#F59E0B" radius={[0, 5, 5, 0]} maxBarSize={18} />}
+                    {intervCat !== 'all' && <Bar dataKey="total" name={catMeta[intervCat].label} fill={catMeta[intervCat].color} radius={[0, 5, 5, 0]} maxBarSize={18} />}
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -633,16 +628,11 @@ export default function VehicleDashboardPanel({
                   }}
                   contentStyle={{ background: 'hsl(var(--popover))', border: '1px solid hsl(var(--border))', borderRadius: 10, fontSize: 12 }}
                 />
-                {intervCat === 'all' ? (
-                  <>
-                    <Legend wrapperStyle={{ fontSize: 11 }} />
-                    <Bar dataKey="entretien" name="Entretien" stackId="int" fill="#10B981" maxBarSize={40} />
-                    <Bar dataKey="mecanique" name="Mécanique" stackId="int" fill="#39A9DC" maxBarSize={40} />
-                    <Bar dataKey="carrosserie" name="Carrosserie" stackId="int" fill="#F59E0B" radius={[6, 6, 0, 0]} maxBarSize={40} />
-                  </>
-                ) : (
-                  <Bar dataKey="total" name={catMeta[intervCat].label} fill={catMeta[intervCat].color} radius={[6, 6, 0, 0]} maxBarSize={40} />
-                )}
+                {intervCat === 'all' && <Legend wrapperStyle={{ fontSize: 11 }} />}
+                {intervCat === 'all' && <Bar dataKey="entretien" name="Entretien" stackId="int" fill="#10B981" maxBarSize={40} />}
+                {intervCat === 'all' && <Bar dataKey="mecanique" name="Mécanique" stackId="int" fill="#39A9DC" maxBarSize={40} />}
+                {intervCat === 'all' && <Bar dataKey="carrosserie" name="Carrosserie" stackId="int" fill="#F59E0B" radius={[6, 6, 0, 0]} maxBarSize={40} />}
+                {intervCat !== 'all' && <Bar dataKey="total" name={catMeta[intervCat].label} fill={catMeta[intervCat].color} radius={[6, 6, 0, 0]} maxBarSize={40} />}
               </BarChart>
             </ResponsiveContainer>
           </div>
