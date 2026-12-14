@@ -33,6 +33,8 @@ import {
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import HubTabBar from './HubTabBar';
 import ParcoursManagerPanel from './ParcoursManagerPanel';
+import BrevoContactHistoryModal from './BrevoContactHistoryModal';
+import { upsertContactsMetaRemote } from '../services/prospectionCampaignService';
 import {
   BREVO_BOARD_ID,
   BrevoAccountMeta,
@@ -204,6 +206,7 @@ export default function ProspectionBrevoHubView({
   const [heatCriteria, setHeatCriteria] = useState<HeatCriteria>(() => loadHeatCriteria());
 
   // Onglet Contacts & Envois
+  const [historyContactRow, setHistoryContactRow] = useState<BrevoContactRow | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
   const [contactFilter, setContactFilter] = useState<ContactFilter>('all');
   const [search, setSearch] = useState('');
@@ -1317,27 +1320,52 @@ export default function ProspectionBrevoHubView({
                               </div>
                             </td>
                             <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
-                              <button
-                                type="button"
-                                disabled={!canSend || isBusy}
-                                onClick={() => void handleSendOne(row)}
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '5px',
-                                  padding: '6px 12px',
-                                  borderRadius: '8px',
-                                  border: 'none',
-                                  backgroundColor: canSend ? '#39A9DC' : '#E2E8F0',
-                                  color: canSend ? '#FFFFFF' : '#94A3B8',
-                                  fontSize: '11.5px',
-                                  fontWeight: 800,
-                                  cursor: canSend && !isBusy ? 'pointer' : 'not-allowed',
-                                }}
-                              >
-                                {isBusy ? <Loader2 size={12} className="animate-spin" /> : <Send size={11} />}
-                                <span>Envoyer</span>
-                              </button>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                <button
+                                  type="button"
+                                  disabled={!row.email}
+                                  onClick={() => setHistoryContactRow(row)}
+                                  title="Voir l'historique complet Brevo (ouvertures, clics, timeline) & infos Email 1"
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '6px 10px',
+                                    borderRadius: '8px',
+                                    border: '1px solid #CBD5E1',
+                                    backgroundColor: '#FFFFFF',
+                                    color: '#0B2D48',
+                                    fontSize: '11.5px',
+                                    fontWeight: 800,
+                                    cursor: row.email ? 'pointer' : 'not-allowed',
+                                    opacity: row.email ? 1 : 0.5,
+                                  }}
+                                >
+                                  <Clock size={12} color="#0097D7" />
+                                  <span>Historique</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canSend || isBusy}
+                                  onClick={() => void handleSendOne(row)}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '6px 12px',
+                                    borderRadius: '8px',
+                                    border: 'none',
+                                    backgroundColor: canSend ? '#39A9DC' : '#E2E8F0',
+                                    color: canSend ? '#FFFFFF' : '#94A3B8',
+                                    fontSize: '11.5px',
+                                    fontWeight: 800,
+                                    cursor: canSend && !isBusy ? 'pointer' : 'not-allowed',
+                                  }}
+                                >
+                                  {isBusy ? <Loader2 size={12} className="animate-spin" /> : <Send size={11} />}
+                                  <span>Envoyer</span>
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -2411,6 +2439,38 @@ export default function ProspectionBrevoHubView({
             <X size={14} />
           </button>
         </div>
+      )}
+      {/* Fiche Contact & Historique façon Brevo (depuis Contacts & Envois) */}
+      {historyContactRow && (
+        <BrevoContactHistoryModal
+          contact={{
+            itemId: historyContactRow.id,
+            companyName: historyContactRow.name,
+            interlocuteur: historyContactRow.interlocuteur,
+            email: historyContactRow.email,
+            optOut: historyContactRow.optOut,
+            isHot: historyContactRow.nbClics > 0,
+            tags: [],
+          }}
+          onClose={() => setHistoryContactRow(null)}
+          onOpenMonday={(itemId) => {
+            try {
+              monday.execute('openItemCard', { itemId: Number(itemId) });
+            } catch {
+              window.open(`https://groupefacility.monday.com/boards/${BREVO_BOARD_ID}/pulses/${itemId}`, '_blank');
+            }
+          }}
+          onSaveOnboardingParams={async (onboardingParams) => {
+            await upsertContactsMetaRemote([
+              {
+                itemId: historyContactRow.id,
+                boardId: String(BREVO_BOARD_ID),
+                onboardingParams,
+              },
+            ]);
+            setToast({ type: 'ok', text: 'Infos Email n° 1 enregistrées pour ce contact !' });
+          }}
+        />
       )}
     </div>
   );
