@@ -152,11 +152,50 @@ export interface SanitaireAgentsConfig {
   updatedBy?: string;
 }
 
+export interface SanitaireFormConfig {
+  anomalyOptions: string[];
+  closureReasons: string[];
+  showSdf: boolean;
+  showTag: boolean;
+  showClosure: boolean;
+  showPhoto: boolean;
+  showTop6: boolean;
+}
+
+export const DEFAULT_ANOMALY_OPTIONS: string[] = [
+  'Porte',
+  'Lumière',
+  "Fuite / Chasse d'eau",
+  'WC bouché',
+  'WC bouché débouché',
+  'Vandalisme',
+];
+
+export const DEFAULT_CLOSURE_REASONS: string[] = [
+  'WC bouché',
+  "Pas d'électricité",
+  'Vandalisme',
+  'Tags injurieux',
+  'Autre',
+];
+
+export const DEFAULT_FORM_CONFIG: SanitaireFormConfig = {
+  anomalyOptions: [...DEFAULT_ANOMALY_OPTIONS],
+  closureReasons: [...DEFAULT_CLOSURE_REASONS],
+  showSdf: true,
+  showTag: true,
+  showClosure: true,
+  showPhoto: true,
+  showTop6: true,
+};
+
 export interface SanitaireTourConfig {
   customSectors: string[];
   sectorDayDirections: Record<string, Partial<Record<DayKey, TourDirection>>>;
+  sectorDayStartCode: Record<string, Partial<Record<DayKey, string>>>;
   defaultTop6: string[];
   sectorTop6: Record<string, string[]>;
+  formConfig: SanitaireFormConfig;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -172,8 +211,10 @@ const DEFAULT_AGENTS_CONFIG: SanitaireAgentsConfig = {
 const DEFAULT_TOUR_CONFIG: SanitaireTourConfig = {
   customSectors: [],
   sectorDayDirections: {},
+  sectorDayStartCode: {},
   defaultTop6: [...TOP_6_PRIORITIES],
   sectorTop6: {},
+  formConfig: { ...DEFAULT_FORM_CONFIG },
   updatedAt: '',
 };
 
@@ -232,6 +273,37 @@ async function saveAgentsConfig(cfg: SanitaireAgentsConfig): Promise<void> {
   }
 }
 
+function normalizeFormConfig(raw: any): SanitaireFormConfig {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      anomalyOptions: [...DEFAULT_ANOMALY_OPTIONS],
+      closureReasons: [...DEFAULT_CLOSURE_REASONS],
+      showSdf: true,
+      showTag: true,
+      showClosure: true,
+      showPhoto: true,
+      showTop6: true,
+    };
+  }
+  const anomalyOptions: string[] =
+    Array.isArray(raw.anomalyOptions) && raw.anomalyOptions.length > 0
+      ? Array.from(new Set<string>((raw.anomalyOptions as unknown[]).map((s) => String(s || '').trim()).filter(Boolean)))
+      : [...DEFAULT_ANOMALY_OPTIONS];
+  const closureReasons: string[] =
+    Array.isArray(raw.closureReasons) && raw.closureReasons.length > 0
+      ? Array.from(new Set<string>((raw.closureReasons as unknown[]).map((s) => String(s || '').trim()).filter(Boolean)))
+      : [...DEFAULT_CLOSURE_REASONS];
+  return {
+    anomalyOptions,
+    closureReasons,
+    showSdf: raw.showSdf !== false,
+    showTag: raw.showTag !== false,
+    showClosure: raw.showClosure !== false,
+    showPhoto: raw.showPhoto !== false,
+    showTop6: raw.showTop6 !== false,
+  };
+}
+
 async function loadTourConfig(): Promise<SanitaireTourConfig> {
   const st = getStorage();
   if (st) {
@@ -248,8 +320,11 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
             : [],
           sectorDayDirections:
             raw.sectorDayDirections && typeof raw.sectorDayDirections === 'object' ? raw.sectorDayDirections : {},
+          sectorDayStartCode:
+            raw.sectorDayStartCode && typeof raw.sectorDayStartCode === 'object' ? raw.sectorDayStartCode : {},
           defaultTop6: defTop6,
           sectorTop6: raw.sectorTop6 && typeof raw.sectorTop6 === 'object' ? raw.sectorTop6 : {},
+          formConfig: normalizeFormConfig(raw.formConfig),
           updatedAt: String(raw.updatedAt || ''),
           updatedBy: raw.updatedBy ? String(raw.updatedBy) : undefined,
         };
@@ -259,7 +334,13 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
     }
   }
   const mem = memoryKv.get(KEY_TOUR_CONFIG) as SanitaireTourConfig | undefined;
-  return mem || { ...DEFAULT_TOUR_CONFIG, defaultTop6: [...TOP_6_PRIORITIES] };
+  return (
+    mem || {
+      ...DEFAULT_TOUR_CONFIG,
+      defaultTop6: [...TOP_6_PRIORITIES],
+      formConfig: normalizeFormConfig(null),
+    }
+  );
 }
 
 async function saveTourConfig(cfg: SanitaireTourConfig): Promise<void> {
@@ -507,6 +588,36 @@ function getParisNow(): {
 function getDirectionForSectorDay(cfg: SanitaireTourConfig, secteur: string, dayKey: DayKey): TourDirection {
   const d = cfg.sectorDayDirections?.[secteur]?.[dayKey];
   return d === 'inverse' ? 'inverse' : 'normal';
+}
+
+function getStartCodeForSectorDay(cfg: SanitaireTourConfig, secteur: string, dayKey: DayKey): string {
+  return String(cfg.sectorDayStartCode?.[secteur]?.[dayKey] || '').trim().toUpperCase();
+}
+
+function isSiteScheduledOnDay(site: SanitaireSiteDto, dayKey: DayKey): boolean {
+  const raw = String(site.joursActifs || '').trim();
+  if (!raw) return true;
+  const tokens = raw
+    .toLowerCase()
+    .split(/[,;/\s]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return true;
+  return tokens.some((t) => t.startsWith(dayKey));
+}
+
+function orderSectorSitesForDay(
+  sites: SanitaireSiteDto[],
+  direction: TourDirection,
+  startCode?: string
+): SanitaireSiteDto[] {
+  const sorted = [...sites].sort((a, b) => a.ordre - b.ordre || a.code.localeCompare(b.code));
+  const directed = direction === 'inverse' ? [...sorted].reverse() : sorted;
+  const cleanStart = String(startCode || '').trim().toUpperCase();
+  if (!cleanStart) return directed;
+  const idx = directed.findIndex((s) => s.code === cleanStart);
+  if (idx <= 0) return directed;
+  return [...directed.slice(idx), ...directed.slice(0, idx)];
 }
 
 function getTop6ForSector(cfg: SanitaireTourConfig, secteur: string): string[] {
@@ -835,6 +946,11 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
         ? body.sectorDayDirections
         : prev.sectorDayDirections;
 
+    const sectorDayStartCode =
+      body.sectorDayStartCode && typeof body.sectorDayStartCode === 'object'
+        ? body.sectorDayStartCode
+        : prev.sectorDayStartCode;
+
     const defaultTop6 =
       Array.isArray(body.defaultTop6) && body.defaultTop6.length > 0
         ? body.defaultTop6.map((s: unknown) => String(s || '').trim()).filter(Boolean)
@@ -843,11 +959,18 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
     const sectorTop6 =
       body.sectorTop6 && typeof body.sectorTop6 === 'object' ? body.sectorTop6 : prev.sectorTop6;
 
+    const formConfig =
+      body.formConfig && typeof body.formConfig === 'object'
+        ? normalizeFormConfig(body.formConfig)
+        : prev.formConfig;
+
     const nextCfg: SanitaireTourConfig = {
       customSectors,
       sectorDayDirections,
+      sectorDayStartCode,
       defaultTop6,
       sectorTop6,
+      formConfig,
       updatedAt: new Date().toISOString(),
       updatedBy: body.updatedBy ? String(body.updatedBy).trim() : prev.updatedBy,
     };
@@ -883,16 +1006,23 @@ sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: 
     }
     const allSectors = Array.from(new Set([...sites.map((s) => s.secteur), ...tourConfig.customSectors]));
     const todayDirectionsBySector: Record<string, TourDirection> = {};
+    const todayStartCodesBySector: Record<string, string> = {};
     for (const sec of allSectors) {
       todayDirectionsBySector[sec] = getDirectionForSectorDay(tourConfig, sec, dayKey);
+      todayStartCodesBySector[sec] = getStartCodeForSectorDay(tourConfig, sec, dayKey);
     }
+    const enrichedSites = sites.map((s) => ({
+      ...s,
+      scheduledToday: isSiteScheduledOnDay(s, dayKey),
+    }));
     return res.status(200).json({
       ok: true,
       today: { isoDate, displayDate, hhmm, dayKey, dayLabel },
-      sites,
+      sites: enrichedSites,
       todayPassages,
       openAnomaliesByCode,
       todayDirectionsBySector,
+      todayStartCodesBySector,
       tourConfig,
       top6: tourConfig.defaultTop6,
     });
@@ -959,21 +1089,26 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
         }
       : null;
 
-    // Progression du secteur aujourd'hui selon le sens configuré pour ce jour de la semaine
+    // Progression du secteur aujourd'hui selon le planning du jour (L-D), le sens et le point de départ
     const todayDirection = getDirectionForSectorDay(tourConfig, site.secteur, dayKey);
-    const sectorActiveSites = sites.filter((s) => s.secteur === site.secteur && s.statut === 'Actif');
-    const orderedSectorSites = todayDirection === 'inverse' ? [...sectorActiveSites].reverse() : sectorActiveSites;
+    const todayStartCode = getStartCodeForSectorDay(tourConfig, site.secteur, dayKey);
+    const sectorActiveSites = sites.filter(
+      (s) =>
+        s.secteur === site.secteur &&
+        s.statut === 'Actif' &&
+        (isSiteScheduledOnDay(s, dayKey) || s.code === site.code)
+    );
+    const orderedSectorSites = orderSectorSitesForDay(sectorActiveSites, todayDirection, todayStartCode);
     const doneCodes = new Set(todayPassages.map((p) => p.code));
     const doneCount = orderedSectorSites.filter((s) => doneCodes.has(s.code)).length;
     const missingSites = orderedSectorSites.filter((s) => !doneCodes.has(s.code));
 
-    const remainingAfter = missingSites.filter((s) => s.code !== site.code);
-    const nextInLoop =
-      (todayDirection === 'inverse'
-        ? remainingAfter.find((s) => s.ordre < site.ordre)
-        : remainingAfter.find((s) => s.ordre > site.ordre)) ||
-      remainingAfter[0] ||
-      null;
+    const curIdx = orderedSectorSites.findIndex((s) => s.code === site.code);
+    const rotatedAfterCurrent =
+      curIdx >= 0
+        ? [...orderedSectorSites.slice(curIdx + 1), ...orderedSectorSites.slice(0, curIdx)]
+        : orderedSectorSites;
+    const nextInLoop = rotatedAfterCurrent.find((s) => !doneCodes.has(s.code)) || null;
 
     const siteTop6 = getTop6ForSector(tourConfig, site.secteur);
 
@@ -991,6 +1126,8 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
       agentsNameFormat: resolvedAgents.config.nameFormat,
       allowFreeTextAgent: resolvedAgents.config.allowFreeText,
       todayDirection,
+      todayStartCode,
+      formConfig: tourConfig.formConfig,
       nextPassageNum,
       nextPassageLabel,
       alreadyCompletedAllPasses: siteTodayPassages.length >= 3,
@@ -1310,17 +1447,23 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
     }
 
     const todayDirection = getDirectionForSectorDay(tourConfig, site.secteur, dayKey);
-    const sectorActiveSites = sites.filter((s) => s.secteur === site.secteur && s.statut === 'Actif');
-    const orderedSectorSites = todayDirection === 'inverse' ? [...sectorActiveSites].reverse() : sectorActiveSites;
+    const todayStartCode = getStartCodeForSectorDay(tourConfig, site.secteur, dayKey);
+    const sectorActiveSites = sites.filter(
+      (s) =>
+        s.secteur === site.secteur &&
+        s.statut === 'Actif' &&
+        (isSiteScheduledOnDay(s, dayKey) || s.code === site.code)
+    );
+    const orderedSectorSites = orderSectorSitesForDay(sectorActiveSites, todayDirection, todayStartCode);
     const doneCodes = new Set(passages.filter((p) => p.date === isoDate).map((p) => p.code));
     doneCodes.add(site.code);
     const missingSites = orderedSectorSites.filter((s) => !doneCodes.has(s.code));
-    const nextInLoop =
-      (todayDirection === 'inverse'
-        ? missingSites.find((s) => s.ordre < site.ordre)
-        : missingSites.find((s) => s.ordre > site.ordre)) ||
-      missingSites[0] ||
-      null;
+    const curIdx = orderedSectorSites.findIndex((s) => s.code === site.code);
+    const rotatedAfterCurrent =
+      curIdx >= 0
+        ? [...orderedSectorSites.slice(curIdx + 1), ...orderedSectorSites.slice(0, curIdx)]
+        : orderedSectorSites;
+    const nextInLoop = rotatedAfterCurrent.find((s) => !doneCodes.has(s.code)) || null;
 
     return res.status(200).json({
       ok: true,
@@ -1359,7 +1502,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
     const overrideEmail = String(body.toEmail || '').trim();
     const salarie = String(body.salarie || '').trim() || 'Équipe terrain';
     const saison = String(body.saison || 'Hiver');
-    const { isoDate, displayDate, hhmm } = getParisNow();
+    const { isoDate, displayDate, hhmm, dayKey } = getParisNow();
 
     const [sites, passages] = await Promise.all([fetchAllSites(), fetchRecentPassages()]);
     const todayPassages = passages.filter((p) => p.date === isoDate);
@@ -1373,6 +1516,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
         (s) =>
           s.secteur === sec &&
           s.statut === 'Actif' &&
+          isSiteScheduledOnDay(s, dayKey) &&
           (saison === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement')
       );
       if (secSites.length === 0) continue;
@@ -1931,8 +2075,11 @@ function renderSanitaireHtml(initialCode: string): string {
     <!-- VUE 1 : SÉLECTEUR MA TOURNÉE (sans code QR) -->
     <div id="tourView" class="hidden">
       <div class="card">
-        <p class="sec-label">Ma tournée du jour</p>
-        <h2 class="site-title">Choisissez vos secteurs</h2>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <p class="sec-label" style="margin:0;">Ma tournée du jour</p>
+          <button type="button" id="btnToggleDayFilter" class="chip active" style="padding:4px 10px;font-size:11px;">📅 Aujourd’hui</button>
+        </div>
+        <h2 class="site-title" style="margin-top:6px;">Choisissez vos secteurs</h2>
         <div id="sectorChips" class="chips" style="margin-top:10px;"></div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
           <div>
@@ -1992,7 +2139,7 @@ function renderSanitaireHtml(initialCode: string): string {
         <div id="veilleList"></div>
       </div>
 
-      <div class="card" style="padding:12px 16px;">
+      <div class="card" id="top6Card" style="padding:12px 16px;">
         <div id="top6Toggle" style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;">
           <span id="top6Title" style="font-size:13px;font-weight:800;color:#0B2D48;">⭐ Priorités client (rappel qualité)</span>
           <span id="top6Arrow" style="font-size:12px;font-weight:800;color:#0097D7;">Afficher ▼</span>
@@ -2091,7 +2238,7 @@ function renderSanitaireHtml(initialCode: string): string {
           <textarea id="inputComment" rows="2" placeholder="Optionnel : infos consommables, accès, remarque..."></textarea>
         </div>
 
-        <div style="margin-bottom:16px;">
+        <div id="photoBlock" style="margin-bottom:16px;">
           <label class="field-lbl">Photo justificative (optionnel — recommandé si anomalie/tag/fermeture)</label>
           <div class="photo-box">
             <input type="file" id="inputPhoto" accept="image/*" capture="environment" style="display:none;" />
@@ -2140,6 +2287,7 @@ function renderSanitaireHtml(initialCode: string): string {
       photoBase64: '',
       overview: null,
       selectedSectors: new Set(),
+      onlyScheduledToday: true,
       allowFreeTextAgent: true,
     };
 
@@ -2442,18 +2590,43 @@ function renderSanitaireHtml(initialCode: string): string {
       b.addEventListener('click', () => setPassBtn(Number(b.dataset.pass)));
     });
 
-    document.querySelectorAll('#anomChips .chip').forEach((c) => {
-      c.addEventListener('click', () => {
-        const val = c.dataset.anom;
-        if (state.anomalies.has(val)) {
-          state.anomalies.delete(val);
-          c.classList.remove('active-warn');
-        } else {
-          state.anomalies.add(val);
-          c.classList.add('active-warn');
-        }
+    function anomalyEmoji(label) {
+      const l = String(label || '').toLowerCase();
+      if (l.includes('porte')) return '🚪 ';
+      if (l.includes('lumi')) return '💡 ';
+      if (l.includes('fuite') || l.includes('chasse')) return '💧 ';
+      if (l.includes('débouch')) return '✅ ';
+      if (l.includes('bouch')) return '🚽 ';
+      if (l.includes('vandal')) return '🔨 ';
+      if (l.includes('savon') || l.includes('papier')) return '🧻 ';
+      return '⚠️ ';
+    }
+
+    function renderAnomalyChips(options) {
+      const list = Array.isArray(options) && options.length > 0
+        ? options
+        : ['Porte', 'Lumière', "Fuite / Chasse d'eau", 'WC bouché', 'WC bouché débouché', 'Vandalisme'];
+      $('anomChips').innerHTML = list
+        .map((opt) => {
+          const disp = opt === 'WC bouché débouché' ? '✅ Débouché par mes soins' : anomalyEmoji(opt) + opt;
+          return '<button type="button" class="chip" data-anom="' + esc(opt) + '">' + esc(disp) + '</button>';
+        })
+        .join('');
+      document.querySelectorAll('#anomChips .chip').forEach((c) => {
+        c.addEventListener('click', () => {
+          const val = c.dataset.anom;
+          if (state.anomalies.has(val)) {
+            state.anomalies.delete(val);
+            c.classList.remove('active-warn');
+          } else {
+            state.anomalies.add(val);
+            c.classList.add('active-warn');
+          }
+        });
       });
-    });
+    }
+
+    renderAnomalyChips(null);
 
     $('rowSdf').addEventListener('click', () => {
       state.sdf = !state.sdf;
@@ -2733,6 +2906,25 @@ function renderSanitaireHtml(initialCode: string): string {
           $('customSalarieWrap').classList.add('hidden');
         }
 
+        // Appliquer la personnalisation du formulaire définie par Émilie / Responsables de secteur
+        const fc = data.formConfig || {};
+        if (Array.isArray(fc.anomalyOptions) && fc.anomalyOptions.length > 0) {
+          renderAnomalyChips(fc.anomalyOptions);
+        }
+        if (Array.isArray(fc.closureReasons) && fc.closureReasons.length > 0) {
+          fermetureMotifSelect.setOptions(
+            fc.closureReasons.map((r) => ({ value: r, label: r })),
+            ''
+          );
+        }
+        $('rowSdf').classList.toggle('hidden', fc.showSdf === false);
+        $('tagBox').classList.toggle('hidden', fc.showTag === false);
+        if (fc.showTag === false) $('panelTag').classList.remove('show');
+        $('rowFerme').classList.toggle('hidden', fc.showClosure === false);
+        if (fc.showClosure === false) $('panelFerme').classList.remove('show');
+        $('photoBlock').classList.toggle('hidden', fc.showPhoto === false);
+        $('top6Card').classList.toggle('hidden', fc.showTop6 === false);
+
         renderVeilleSection(data, true);
 
         $('top6Title').textContent = '⭐ Priorités client — ' + s.secteur + ' (' + (data.top6 || []).length + ' pts)';
@@ -2856,7 +3048,30 @@ function renderSanitaireHtml(initialCode: string): string {
       filtered = filtered.filter((s) =>
         saison === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement'
       );
-      if (dir === 'inverse') filtered = [...filtered].reverse();
+      if (state.onlyScheduledToday) {
+        filtered = filtered.filter((s) => s.scheduledToday !== false);
+      }
+
+      // Réordonner par secteur selon le sens + point de départ configuré pour aujourd'hui
+      const startMap = ov.todayStartCodesBySector || {};
+      const bySec = new Map();
+      for (const s of filtered) {
+        const arr = bySec.get(s.secteur) || [];
+        arr.push(s);
+        bySec.set(s.secteur, arr);
+      }
+      const ordered = [];
+      for (const [sec, list] of bySec.entries()) {
+        let arr = [...list].sort((a, b) => a.ordre - b.ordre || a.code.localeCompare(b.code));
+        if (dir === 'inverse') arr = arr.reverse();
+        const stCode = (startMap[sec] || '').toUpperCase();
+        if (stCode) {
+          const idx = arr.findIndex((x) => x.code === stCode);
+          if (idx > 0) arr = [...arr.slice(idx), ...arr.slice(0, idx)];
+        }
+        ordered.push(...arr);
+      }
+      filtered = ordered;
 
       const active = filtered.filter((s) => s.statut === 'Actif');
       const doneActive = active.filter((s) => (doneMap.get(s.code) || []).length > 0);
@@ -2873,12 +3088,14 @@ function renderSanitaireHtml(initialCode: string): string {
           const isDone = passes.length > 0;
           const isPaused = s.statut !== 'Actif';
           const openCnt = openByCode[s.code] || 0;
+          const isStartToday = (startMap[s.secteur] || '').toUpperCase() === s.code;
           const cls = isPaused ? 'site-list-item paused' : isDone ? 'site-list-item done' : 'site-list-item';
           return (
             '<a class="' + cls + '" href="/sanitaire/' + encodeURIComponent(s.code) + '">' +
               '<div>' +
                 '<div style="font-size:14px;font-weight:800;color:#0B2D48;">' +
                   (isPaused ? '🚧 ' : isDone ? '✅ ' : '⬜ ') + esc(s.name) +
+                  (isStartToday ? ' <span class="badge b-green" style="font-size:10px;padding:2px 6px;">🏁 Départ</span>' : '') +
                 '</div>' +
                 '<div style="font-size:11.5px;color:#64748B;margin-top:2px;">' +
                   esc(s.secteur) + ' · ' + esc(s.code) + ' · ' + esc(s.passagesJourLabel) + '/j' +
@@ -2931,6 +3148,20 @@ function renderSanitaireHtml(initialCode: string): string {
         const dirs = data.todayDirectionsBySector || {};
         const firstDir = sectors.length > 0 ? dirs[sectors[0]] : 'normal';
         if (firstDir === 'inverse') dirSelect.setValue('inverse');
+
+        const dayBtn = $('btnToggleDayFilter');
+        const refreshDayBtn = () => {
+          dayBtn.textContent = state.onlyScheduledToday
+            ? '📅 Prévus ' + (data.today.dayLabel || 'aujourd’hui')
+            : '🗓️ Toute la semaine';
+          dayBtn.classList.toggle('active', state.onlyScheduledToday);
+        };
+        refreshDayBtn();
+        dayBtn.addEventListener('click', () => {
+          state.onlyScheduledToday = !state.onlyScheduledToday;
+          refreshDayBtn();
+          renderTourView();
+        });
         $('sectorChips').innerHTML = sectors
           .map((sec) => '<button type="button" class="chip active" data-sec="' + esc(sec) + '">' + esc(sec) + '</button>')
           .join('');

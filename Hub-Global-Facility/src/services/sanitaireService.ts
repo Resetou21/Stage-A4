@@ -323,6 +323,7 @@ export async function createSanitaireSite(
     saison: string;
     passagesJourLabel: string;
     creneau: string;
+    joursActifs?: string;
     tel02: string;
     emailClient: string;
     consigne: string;
@@ -338,7 +339,7 @@ export async function createSanitaireSite(
     [SITE_COL.saison]: { label: input.saison || "Toute l'année" },
     [SITE_COL.passagesJour]: { label: input.passagesJourLabel || '1 passage' },
     [SITE_COL.creneau]: { label: input.creneau || 'Matin' },
-    [SITE_COL.joursActifs]: 'Lun,Mar,Mer,Jeu,Ven,Sam,Dim',
+    [SITE_COL.joursActifs]: (input.joursActifs || 'Lun,Mar,Mer,Jeu,Ven,Sam,Dim').trim(),
     [SITE_COL.tel02]: input.tel02.trim(),
     [SITE_COL.emailClient]: input.emailClient.trim(),
     [SITE_COL.consigne]: input.consigne.trim(),
@@ -375,6 +376,7 @@ export async function updateSanitaireSite(
     saison?: string;
     passagesJourLabel?: string;
     creneau?: string;
+    joursActifs?: string;
     tel02?: string;
     emailClient?: string;
     consigne?: string;
@@ -388,6 +390,7 @@ export async function updateSanitaireSite(
   if (patch.saison !== undefined) cols[SITE_COL.saison] = { label: patch.saison };
   if (patch.passagesJourLabel !== undefined) cols[SITE_COL.passagesJour] = { label: patch.passagesJourLabel };
   if (patch.creneau !== undefined) cols[SITE_COL.creneau] = { label: patch.creneau };
+  if (patch.joursActifs !== undefined) cols[SITE_COL.joursActifs] = patch.joursActifs.trim();
   if (patch.tel02 !== undefined) cols[SITE_COL.tel02] = patch.tel02.trim();
   if (patch.emailClient !== undefined) cols[SITE_COL.emailClient] = patch.emailClient.trim();
   if (patch.consigne !== undefined) cols[SITE_COL.consigne] = patch.consigne.trim();
@@ -453,15 +456,57 @@ export type NameDisplayFormat = 'first_initial' | 'first_only' | 'full';
 export type TourDirection = 'normal' | 'inverse';
 export type DayKey = 'lun' | 'mar' | 'mer' | 'jeu' | 'ven' | 'sam' | 'dim';
 
-export const DAY_KEYS_ORDER: Array<{ key: DayKey; short: string; label: string }> = [
-  { key: 'lun', short: 'Lun', label: 'Lundi' },
-  { key: 'mar', short: 'Mar', label: 'Mardi' },
-  { key: 'mer', short: 'Mer', label: 'Mercredi' },
-  { key: 'jeu', short: 'Jeu', label: 'Jeudi' },
-  { key: 'ven', short: 'Ven', label: 'Vendredi' },
-  { key: 'sam', short: 'Sam', label: 'Samedi' },
-  { key: 'dim', short: 'Dim', label: 'Dimanche' },
+export const DAY_KEYS_ORDER: Array<{ key: DayKey; short: string; letter: string; label: string }> = [
+  { key: 'lun', short: 'Lun', letter: 'L', label: 'Lundi' },
+  { key: 'mar', short: 'Mar', letter: 'M', label: 'Mardi' },
+  { key: 'mer', short: 'Mer', letter: 'M', label: 'Mercredi' },
+  { key: 'jeu', short: 'Jeu', letter: 'J', label: 'Jeudi' },
+  { key: 'ven', short: 'Ven', letter: 'V', label: 'Vendredi' },
+  { key: 'sam', short: 'Sam', letter: 'S', label: 'Samedi' },
+  { key: 'dim', short: 'Dim', letter: 'D', label: 'Dimanche' },
 ];
+
+export function parseJoursActifs(raw: string): DayKey[] {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return DAY_KEYS_ORDER.map((d) => d.key);
+  const tokens = trimmed
+    .toLowerCase()
+    .split(/[,;/\s]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const matched = DAY_KEYS_ORDER.filter((d) => tokens.some((t) => t.startsWith(d.key))).map((d) => d.key);
+  return matched.length > 0 ? matched : DAY_KEYS_ORDER.map((d) => d.key);
+}
+
+export function serializeJoursActifs(days: DayKey[]): string {
+  const set = new Set(days);
+  const ordered = DAY_KEYS_ORDER.filter((d) => set.has(d.key)).map((d) => d.short);
+  return ordered.length > 0 ? ordered.join(',') : 'Lun,Mar,Mer,Jeu,Ven,Sam,Dim';
+}
+
+export function isSiteActiveOnDay(site: SanitaireSite, dayKey: DayKey): boolean {
+  return parseJoursActifs(site.joursActifs).includes(dayKey);
+}
+
+export interface SanitaireFormConfig {
+  anomalyOptions: string[];
+  closureReasons: string[];
+  showSdf: boolean;
+  showTag: boolean;
+  showClosure: boolean;
+  showPhoto: boolean;
+  showTop6: boolean;
+}
+
+export const DEFAULT_FORM_CONFIG: SanitaireFormConfig = {
+  anomalyOptions: ['Porte', 'Lumière', "Fuite / Chasse d'eau", 'WC bouché', 'WC bouché débouché', 'Vandalisme'],
+  closureReasons: ['WC bouché', "Pas d'électricité", 'Vandalisme', 'Tags injurieux', 'Autre'],
+  showSdf: true,
+  showTag: true,
+  showClosure: true,
+  showPhoto: true,
+  showTop6: true,
+};
 
 export interface SanitaireAgentsConfig {
   mode: 'custom' | 'all_active';
@@ -481,8 +526,10 @@ export interface SanitaireAgentsPayload {
 export interface SanitaireTourConfig {
   customSectors: string[];
   sectorDayDirections: Record<string, Partial<Record<DayKey, TourDirection>>>;
+  sectorDayStartCode: Record<string, Partial<Record<DayKey, string>>>;
   defaultTop6: string[];
   sectorTop6: Record<string, string[]>;
+  formConfig: SanitaireFormConfig;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -541,8 +588,10 @@ export async function fetchSanitaireTourConfig(): Promise<{
 export async function saveSanitaireTourConfig(patch: {
   customSectors?: string[];
   sectorDayDirections?: Record<string, Partial<Record<DayKey, TourDirection>>>;
+  sectorDayStartCode?: Record<string, Partial<Record<DayKey, string>>>;
   defaultTop6?: string[];
   sectorTop6?: Record<string, string[]>;
+  formConfig?: SanitaireFormConfig;
   updatedBy?: string;
 }): Promise<SanitaireTourConfig> {
   const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/config`, {
