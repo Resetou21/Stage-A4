@@ -1703,12 +1703,25 @@ function renderSanitaireHtml(initialCode: string): string {
       --purple: #7C3AED;
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    body {
+    html, body {
       margin: 0;
+      max-width: 100%;
+      overflow-x: hidden;
+    }
+    body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       background: var(--bg);
       color: var(--text);
       padding-bottom: 52px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .grid-2 > * { min-width: 0; }
+    @media (max-width: 360px) {
+      .grid-2 { grid-template-columns: 1fr; }
     }
     .topbar {
       background: linear-gradient(135deg, #0B2D48 0%, #0E4A73 55%, #0097D7 100%);
@@ -1790,24 +1803,27 @@ function renderSanitaireHtml(initialCode: string): string {
     input[type="text"]:focus, textarea:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(0,151,215,0.14); }
 
     /* ===== FACILITY SELECT CUSTOM COMPONENT (0 native <select>) ===== */
-    .fs-wrap { position: relative; width: 100%; }
+    .fs-wrap { position: relative; width: 100%; min-width: 0; }
     .fs-trigger {
       width: 100%;
-      min-height: 45px;
+      min-width: 0;
+      max-width: 100%;
+      min-height: 44px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 10px 12px;
+      gap: 6px;
+      padding: 9px 10px;
       border-radius: 12px;
       border: 1.5px solid #CBD5E1;
       background: #FFFFFF;
       color: #0B2D48;
-      font-size: 14.5px;
+      font-size: 13.5px;
       font-weight: 700;
       font-family: inherit;
       cursor: pointer;
       text-align: left;
+      overflow: hidden;
       transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
     }
     .fs-trigger:hover { border-color: #93C5FD; background: #FAFDFF; }
@@ -2088,8 +2104,20 @@ function renderSanitaireHtml(initialCode: string): string {
       padding: 12px; border: 1.5px solid var(--border); border-radius: 14px; margin-bottom: 8px;
       background: #fff; text-decoration: none; color: inherit;
     }
+    .site-list-item > div:first-child { min-width: 0; flex: 1; }
     .site-list-item.done { background: #F0FDF4; border-color: #BBF7D0; }
+    .site-list-item.partial { background: #F0F9FF; border-color: #7DD3FC; }
     .site-list-item.paused { background: #F8FAFC; border-color: #E2E8F0; opacity: 0.65; }
+    .tour-opt-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-top: 10px; padding: 8px 11px; border-radius: 11px;
+      background: #F8FAFC; border: 1px solid #E2E8F0;
+      font-size: 12px; font-weight: 700; color: #334155; cursor: pointer; width: 100%; text-align: left;
+    }
+    .tour-filter-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin: 4px 0 10px; flex-wrap: wrap;
+    }
     .top6-list { margin: 8px 0 0; padding-left: 0; list-style: none; font-size: 12.5px; color: #0F172A; }
     .top6-list li { padding: 5px 0; border-bottom: 1px dashed #E2E8F0; }
     .top6-list li:last-child { border-bottom: none; }
@@ -2154,7 +2182,11 @@ function renderSanitaireHtml(initialCode: string): string {
         </div>
         <h2 class="site-title" style="margin-top:6px;">Choisissez vos secteurs</h2>
         <div id="sectorChips" class="chips" style="margin-top:10px;"></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
+        <button type="button" id="btnToggleTourOpts" class="tour-opt-bar">
+          <span id="tourOptSummary">❄️ Hiver · ⬇️ Sens normal</span>
+          <span style="color:#0097D7;font-weight:800;white-space:nowrap;" id="tourOptArrow">⚙️ Options ▾</span>
+        </button>
+        <div id="tourOptsPanel" class="grid-2 hidden" style="margin-top:10px;">
           <div>
             <label class="field-lbl">Saison</label>
             <div id="seasonSelectMount"></div>
@@ -2171,6 +2203,14 @@ function renderSanitaireHtml(initialCode: string): string {
           </div>
           <div class="progress-bar"><div id="tourProgFill" class="progress-fill" style="width:0%"></div></div>
         </div>
+      </div>
+
+      <div class="tour-filter-row">
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="btnFilterAll" class="chip active" style="padding:5px 11px;font-size:12px;">Tous</button>
+          <button type="button" id="btnFilterTodo" class="chip" style="padding:5px 11px;font-size:12px;">À faire</button>
+        </div>
+        <span style="font-size:11.5px;color:#64748B;font-weight:700;">Touchez un sanitaire pour ouvrir</span>
       </div>
 
       <div id="tourSitesList"></div>
@@ -2284,7 +2324,7 @@ function renderSanitaireHtml(initialCode: string): string {
         </div>
 
         <div class="sub-panel" id="panelTag">
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+          <div class="grid-2" style="margin-bottom:8px;">
             <div>
               <label class="field-lbl">Taille du tag</label>
               <div id="tagTailleMount"></div>
@@ -2347,9 +2387,12 @@ function renderSanitaireHtml(initialCode: string): string {
 
         <div id="nextSiteBox" class="callout c-blue hidden" style="text-align:left;margin-bottom:14px;"></div>
 
+        <div id="directReportFeedback" class="callout c-green hidden" style="text-align:left;margin-bottom:12px;"></div>
+
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
+          <button type="button" id="btnDirectCloseTour" class="btn btn-primary hidden">📧 Clôturer &amp; Envoyer rapport client</button>
           <a id="btnGoNext" class="btn btn-primary hidden" href="#">➡️ Ouvrir le prochain sanitaire</a>
-          <a class="btn btn-outline" href="/sanitaire">📋 Voir toute ma tournée du jour</a>
+          <a id="btnSeeMyTour" class="btn btn-outline" href="/sanitaire">📋 Voir ma tournée du jour</a>
         </div>
       </div>
     </div>
@@ -2375,6 +2418,7 @@ function renderSanitaireHtml(initialCode: string): string {
       overview: null,
       selectedSectors: new Set(),
       onlyScheduledToday: true,
+      tourListFilter: 'all',
       allowFreeTextAgent: true,
     };
 
@@ -2593,8 +2637,8 @@ function renderSanitaireHtml(initialCode: string): string {
     const seasonSelect = createFacilitySelect($('seasonSelectMount'), {
       value: 'Hiver',
       options: [
-        { value: 'Hiver', label: '❄️ Hiver (hors estivaux)' },
-        { value: 'Été', label: '☀️ Été (tous les sites)' },
+        { value: 'Hiver', label: '❄️ Hiver' },
+        { value: 'Été', label: '☀️ Été' },
       ],
       onChange: () => renderTourView(),
     });
@@ -2602,8 +2646,8 @@ function renderSanitaireHtml(initialCode: string): string {
     const dirSelect = createFacilitySelect($('dirSelectMount'), {
       value: 'normal',
       options: [
-        { value: 'normal', label: '⬇️ Sens normal (1 ➔ fin)' },
-        { value: 'inverse', label: '⬆️ Sens inverse (fin ➔ 1)' },
+        { value: 'normal', label: '⬇️ Normal (1 ➔ fin)' },
+        { value: 'inverse', label: '⬆️ Inversé (fin ➔ 1)' },
       ],
       onChange: () => renderTourView(),
     });
@@ -3062,6 +3106,12 @@ function renderSanitaireHtml(initialCode: string): string {
 
         const s = data.site;
         state.allowFreeTextAgent = data.allowFreeTextAgent !== false;
+        const tourHref = '/sanitaire?secteur=' + encodeURIComponent(s.secteur || '');
+        if ($('btnMyTour')) $('btnMyTour').href = tourHref;
+        if ($('btnSeeMyTour')) {
+          $('btnSeeMyTour').href = tourHref;
+          $('btnSeeMyTour').textContent = '📋 Voir ma tournée (' + s.secteur + ')';
+        }
         $('topSub').textContent = s.secteur + ' · ' + data.today.displayDate + ' ' + data.today.hhmm;
         $('siteName').textContent = s.name;
         $('siteCodeBadge').textContent = s.code;
@@ -3232,8 +3282,44 @@ function renderSanitaireHtml(initialCode: string): string {
           $('secProgFill').style.width = pct + '%';
 
           if (sp.missingCount === 0) {
+            $('nextSiteBox').className = 'callout c-green';
             $('nextSiteBox').innerHTML = '🎉 <strong>Tournée ' + esc(sp.secteur) + ' terminée à 100 % !</strong> Tous les sanitaires actifs ont été contrôlés aujourd’hui.';
             $('nextSiteBox').classList.remove('hidden');
+            const closeBtn = $('btnDirectCloseTour');
+            closeBtn.textContent = '📧 Clôturer & Envoyer le rapport ' + sp.secteur;
+            closeBtn.classList.remove('hidden');
+            closeBtn.onclick = async () => {
+              closeBtn.disabled = true;
+              closeBtn.textContent = '⏳ Envoi du rapport ' + sp.secteur + '...';
+              try {
+                const r = await fetch('/api/sanitaire/tour/report', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    secteurs: [sp.secteur],
+                    saison: 'Hiver',
+                    salarie,
+                  }),
+                });
+                const j = await r.json();
+                const fb = $('directReportFeedback');
+                fb.classList.remove('hidden');
+                if (j.ok && j.sentReports && j.sentReports.length > 0) {
+                  fb.className = 'callout c-green';
+                  fb.innerHTML = '✅ <strong>Rapport ' + esc(sp.secteur) + ' envoyé !</strong><br/>' +
+                    j.sentReports.map((x) => '• ' + esc(x.secteur) + ' ➔ ' + esc(x.toEmail)).join('<br/>');
+                  closeBtn.textContent = '✅ Rapport envoyé';
+                } else {
+                  fb.className = 'callout c-amber';
+                  fb.textContent = j.error || 'Aucun rapport envoyé.';
+                  closeBtn.disabled = false;
+                  closeBtn.textContent = '📧 Clôturer & Envoyer le rapport ' + sp.secteur;
+                }
+              } catch {
+                closeBtn.disabled = false;
+                closeBtn.textContent = '📧 Clôturer & Envoyer le rapport ' + sp.secteur;
+              }
+            };
           } else if (sp.nextSite) {
             $('nextSiteBox').innerHTML =
               '<strong>➡️ Prochain sanitaire (' + sp.missingCount + ' restant' + (sp.missingCount > 1 ? 's' : '') + ') :</strong><br/>' +
@@ -3258,6 +3344,12 @@ function renderSanitaireHtml(initialCode: string): string {
       if (!ov) return;
       const saison = seasonSelect.getValue();
       const dir = dirSelect.getValue();
+      if ($('tourOptSummary')) {
+        $('tourOptSummary').textContent =
+          (saison === 'Été' ? '☀️ Été' : '❄️ Hiver') +
+          ' · ' +
+          (dir === 'inverse' ? '⬆️ Sens inversé' : '⬇️ Sens normal');
+      }
       const doneMap = new Map();
       for (const p of ov.todayPassages || []) {
         const arr = doneMap.get(p.code) || [];
@@ -3265,6 +3357,20 @@ function renderSanitaireHtml(initialCode: string): string {
         doneMap.set(p.code, arr);
       }
       const openByCode = ov.openAnomaliesByCode || {};
+
+      // Mettre à jour les compteurs sur chaque pilule secteur (ex: Pornichet 2/2)
+      document.querySelectorAll('#sectorChips .chip').forEach((btn) => {
+        const sec = btn.dataset.sec;
+        const secSitesAll = (ov.sites || []).filter(
+          (s) =>
+            s.secteur === sec &&
+            s.statut === 'Actif' &&
+            (saison === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement') &&
+            (!state.onlyScheduledToday || s.scheduledToday !== false)
+        );
+        const secDone = secSitesAll.filter((s) => (doneMap.get(s.code) || []).length > 0).length;
+        btn.textContent = sec + ' (' + secDone + '/' + secSitesAll.length + ')';
+      });
 
       let filtered = ov.sites.filter((s) => state.selectedSectors.has(s.secteur));
       filtered = filtered.filter((s) =>
@@ -3304,19 +3410,38 @@ function renderSanitaireHtml(initialCode: string): string {
       $('tourProgPct').textContent = pct + '%';
       $('tourProgFill').style.width = pct + '%';
 
-      $('tourSitesList').innerHTML = filtered
+      const todoCount = active.filter((s) => (doneMap.get(s.code) || []).length < Math.max(1, s.passagesJour || 1)).length;
+      if ($('btnFilterAll')) $('btnFilterAll').textContent = 'Tous (' + filtered.length + ')';
+      if ($('btnFilterTodo')) $('btnFilterTodo').textContent = 'À faire (' + todoCount + ')';
+
+      const visibleList =
+        state.tourListFilter === 'todo'
+          ? filtered.filter((s) => s.statut === 'Actif' && (doneMap.get(s.code) || []).length < Math.max(1, s.passagesJour || 1))
+          : filtered;
+
+      $('tourSitesList').innerHTML = visibleList.length === 0
+        ? '<div class="card" style="text-align:center;color:#047857;font-weight:800;font-size:13.5px;">🎉 Tous les passages prévus sont terminés !</div>'
+        : visibleList
         .map((s) => {
           const passes = doneMap.get(s.code) || [];
-          const isDone = passes.length > 0;
+          const reqPasses = Math.max(1, s.passagesJour || 1);
+          const isFullyDone = passes.length >= reqPasses;
+          const isPartial = passes.length > 0 && passes.length < reqPasses;
           const isPaused = s.statut !== 'Actif';
           const openCnt = openByCode[s.code] || 0;
           const isStartToday = (startMap[s.secteur] || '').toUpperCase() === s.code;
-          const cls = isPaused ? 'site-list-item paused' : isDone ? 'site-list-item done' : 'site-list-item';
+          const cls = isPaused
+            ? 'site-list-item paused'
+            : isFullyDone
+              ? 'site-list-item done'
+              : isPartial
+                ? 'site-list-item partial'
+                : 'site-list-item';
           return (
             '<a class="' + cls + '" href="/sanitaire/' + encodeURIComponent(s.code) + '">' +
               '<div>' +
-                '<div style="font-size:14px;font-weight:800;color:#0B2D48;">' +
-                  (isPaused ? '🚧 ' : isDone ? '✅ ' : '⬜ ') + esc(s.name) +
+                '<div style="font-size:14px;font-weight:800;color:#0B2D48;word-break:break-word;">' +
+                  (isPaused ? '🚧 ' : isFullyDone ? '✅ ' : isPartial ? '⏳ ' : '⬜ ') + esc(s.name) +
                   (isStartToday ? ' <span class="badge b-green" style="font-size:10px;padding:2px 6px;">🏁 Départ</span>' : '') +
                 '</div>' +
                 '<div style="font-size:11.5px;color:#64748B;margin-top:2px;">' +
@@ -3330,17 +3455,28 @@ function renderSanitaireHtml(initialCode: string): string {
               '<div style="text-align:right;flex-shrink:0;">' +
                 (isPaused
                   ? '<span class="badge b-orange">' + esc(s.statut) + '</span>'
-                  : isDone
-                    ? '<span class="badge b-green">' + passes.length + '/' + s.passagesJour + ' (' + esc(passes[passes.length - 1].heure) + ')</span>'
-                    : '<span class="badge b-blue">À faire</span>') +
+                  : isFullyDone
+                    ? '<span class="badge b-green">✓ ' + passes.length + '/' + reqPasses + ' (' + esc(passes[passes.length - 1].heure) + ')</span>'
+                    : isPartial
+                      ? '<span class="badge b-orange">⏳ ' + passes.length + '/' + reqPasses + ' (' + esc(passes[passes.length - 1].heure) + ')</span>'
+                      : '<span class="badge b-blue">À faire</span>') +
               '</div>' +
             '</a>'
           );
         })
         .join('');
 
+      const selSecArr = Array.from(state.selectedSectors);
+      const reportBtn = $('btnSendTourReport');
+      if (reportBtn) {
+        reportBtn.textContent =
+          selSecArr.length === 1
+            ? '📧 Clôturer & Envoyer rapport ' + selSecArr[0]
+            : '📧 Clôturer & Envoyer rapports (' + selSecArr.length + ' secteurs)';
+      }
+
       if (missingActive.length === 0 && active.length > 0) {
-        $('missingSummaryBox').className = 'callout c-blue';
+        $('missingSummaryBox').className = 'callout c-green';
         $('missingSummaryBox').innerHTML = '✅ <strong>Aucun oubli !</strong> Tous les sanitaires sélectionnés ont été contrôlés.';
       } else if (missingActive.length > 0) {
         $('missingSummaryBox').className = 'callout c-amber';
@@ -3365,11 +3501,48 @@ function renderSanitaireHtml(initialCode: string): string {
         state.overview = data;
         $('topSub').textContent = (data.today.dayLabel ? data.today.dayLabel + ' · ' : '') + data.today.displayDate + ' · ' + data.today.hhmm;
         const sectors = Array.from(new Set((data.sites || []).map((s) => s.secteur)));
-        sectors.forEach((s) => state.selectedSectors.add(s));
-        // Appliquer par défaut le sens configuré pour aujourd'hui si au moins un secteur est en inversé
+
+        // Focus automatique sur le secteur passé en URL (?secteur=Pornichet) ou mémorisé
+        const urlSec = new URLSearchParams(window.location.search).get('secteur');
+        let initialSectors = [];
+        if (urlSec && sectors.includes(urlSec)) {
+          initialSectors = [urlSec];
+          try { localStorage.setItem('gf_sanitaire_sectors', JSON.stringify(initialSectors)); } catch {}
+        } else {
+          try {
+            const saved = JSON.parse(localStorage.getItem('gf_sanitaire_sectors') || '[]');
+            if (Array.isArray(saved)) {
+              initialSectors = saved.filter((s) => sectors.includes(s));
+            }
+          } catch {}
+        }
+        if (initialSectors.length === 0) initialSectors = sectors;
+        initialSectors.forEach((s) => state.selectedSectors.add(s));
+
+        // Appliquer par défaut le sens configuré pour aujourd'hui pour le 1er secteur actif
         const dirs = data.todayDirectionsBySector || {};
-        const firstDir = sectors.length > 0 ? dirs[sectors[0]] : 'normal';
+        const firstDir = initialSectors.length > 0 ? dirs[initialSectors[0]] : 'normal';
         if (firstDir === 'inverse') dirSelect.setValue('inverse');
+
+        $('btnToggleTourOpts').addEventListener('click', () => {
+          const panel = $('tourOptsPanel');
+          const open = panel.classList.contains('hidden');
+          panel.classList.toggle('hidden', !open);
+          $('tourOptArrow').textContent = open ? 'Masquer ▴' : '⚙️ Options ▾';
+        });
+
+        $('btnFilterAll').addEventListener('click', () => {
+          state.tourListFilter = 'all';
+          $('btnFilterAll').classList.add('active');
+          $('btnFilterTodo').classList.remove('active');
+          renderTourView();
+        });
+        $('btnFilterTodo').addEventListener('click', () => {
+          state.tourListFilter = 'todo';
+          $('btnFilterTodo').classList.add('active');
+          $('btnFilterAll').classList.remove('active');
+          renderTourView();
+        });
 
         const dayBtn = $('btnToggleDayFilter');
         const refreshDayBtn = () => {
@@ -3385,18 +3558,21 @@ function renderSanitaireHtml(initialCode: string): string {
           renderTourView();
         });
         $('sectorChips').innerHTML = sectors
-          .map((sec) => '<button type="button" class="chip active" data-sec="' + esc(sec) + '">' + esc(sec) + '</button>')
+          .map((sec) => '<button type="button" class="chip' + (state.selectedSectors.has(sec) ? ' active' : '') + '" data-sec="' + esc(sec) + '">' + esc(sec) + '</button>')
           .join('');
         document.querySelectorAll('#sectorChips .chip').forEach((btn) => {
           btn.addEventListener('click', () => {
             const sec = btn.dataset.sec;
             if (state.selectedSectors.has(sec)) {
-              state.selectedSectors.delete(sec);
-              btn.classList.remove('active');
+              if (state.selectedSectors.size > 1) {
+                state.selectedSectors.delete(sec);
+                btn.classList.remove('active');
+              }
             } else {
               state.selectedSectors.add(sec);
               btn.classList.add('active');
             }
+            try { localStorage.setItem('gf_sanitaire_sectors', JSON.stringify(Array.from(state.selectedSectors))); } catch {}
             renderTourView();
           });
         });
