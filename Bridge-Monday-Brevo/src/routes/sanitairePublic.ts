@@ -1056,8 +1056,15 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
       .filter((p) => p.code === site.code)
       .sort((a, b) => a.passageNum - b.passageNum);
 
+    const expectedPassages = Math.min(3, Math.max(1, site.passagesJour || 1));
+    const alreadyCompletedExpected = siteTodayPassages.length >= expectedPassages;
     const nextPassageNum = Math.min(3, siteTodayPassages.length + 1);
-    const nextPassageLabel = passageLabelFromNum(nextPassageNum);
+    const nextPassageLabel =
+      expectedPassages === 1 && siteTodayPassages.length === 0
+        ? 'Passage unique'
+        : alreadyCompletedExpected
+          ? `${passageLabelFromNum(nextPassageNum)} (suppl.)`
+          : `${passageLabelFromNum(nextPassageNum)} (${nextPassageNum}/${expectedPassages})`;
 
     // Protection anti-double scan accidentel < 15 minutes
     let recentScanWarning: string | null = null;
@@ -1128,6 +1135,8 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
       todayDirection,
       todayStartCode,
       formConfig: tourConfig.formConfig,
+      expectedPassages,
+      alreadyCompletedExpected,
       nextPassageNum,
       nextPassageLabel,
       alreadyCompletedAllPasses: siteTodayPassages.length >= 3,
@@ -2037,11 +2046,27 @@ function renderSanitaireHtml(initialCode: string): string {
     .top6-list li { padding: 5px 0; border-bottom: 1px dashed #E2E8F0; }
     .top6-list li:last-child { border-bottom: none; }
     .pass-selector { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .pass-selector.cols-1 { grid-template-columns: 1fr; }
+    .pass-selector.cols-2 { grid-template-columns: repeat(2, 1fr); }
+    .pass-selector.cols-3 { grid-template-columns: repeat(3, 1fr); }
     .pass-btn {
       border: 1.5px solid #CBD5E1; border-radius: 12px; padding: 10px 6px; text-align: center;
       font-size: 12.5px; font-weight: 800; background: #F8FAFC; color: #334155; cursor: pointer;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+      transition: all .15s ease;
     }
-    .pass-btn.active { background: #0097D7; color: #fff; border-color: #0097D7; }
+    .pass-btn.done-today { background: #ECFDF5; border-color: #6EE7B7; color: #065F46; }
+    .pass-btn.active { background: #0097D7; color: #fff; border-color: #0097D7; box-shadow: 0 3px 10px rgba(0,151,215,0.24); }
+    .pass-sub { font-size: 10.5px; font-weight: 700; opacity: 0.88; }
+    .pass-single-pill {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 11px 14px; border-radius: 12px; background: #EBF6FC; border: 1.5px solid #7DD3FC; color: #0B2D48;
+    }
+    .pass-extra-btn {
+      margin-top: 7px; border: none; background: transparent; color: #64748B;
+      font-size: 11.5px; font-weight: 700; cursor: pointer; padding: 2px 0; text-decoration: underline;
+    }
+    .pass-extra-btn:hover { color: #0097D7; }
     .hidden { display: none !important; }
     .spinner {
       width: 34px; height: 34px; border: 3.5px solid #E2E8F0; border-top-color: var(--cyan);
@@ -2150,13 +2175,16 @@ function renderSanitaireHtml(initialCode: string): string {
       <form id="passForm" class="card" autocomplete="off">
         <div id="formErr" class="err-banner"></div>
 
-        <div style="margin-bottom:14px;">
-          <label class="field-lbl">Passage du jour (détecté automatiquement)</label>
+        <div id="passBlock" style="margin-bottom:14px;">
+          <label class="field-lbl" id="passFieldLabel">Passage du jour (détecté automatiquement)</label>
+          <div id="passAlreadyDoneBanner" class="callout c-green hidden" style="margin-top:0;margin-bottom:8px;"></div>
+          <div id="passSinglePill" class="pass-single-pill hidden"></div>
           <div class="pass-selector" id="passSelector">
             <button type="button" class="pass-btn" data-pass="1">1er passage</button>
             <button type="button" class="pass-btn" data-pass="2">2e passage</button>
             <button type="button" class="pass-btn" data-pass="3">3e passage</button>
           </div>
+          <button type="button" id="btnExtraPass" class="pass-extra-btn hidden"></button>
         </div>
 
         <div style="margin-bottom:14px;">
@@ -2285,6 +2313,10 @@ function renderSanitaireHtml(initialCode: string): string {
 
     let state = {
       passNum: 1,
+      expectedPassages: 1,
+      extraPassCount: 0,
+      siteData: null,
+      siteTodayPassages: [],
       anomalies: new Set(),
       resolvedAnomalyIds: new Set(),
       openTags: [],
@@ -2588,13 +2620,120 @@ function renderSanitaireHtml(initialCode: string): string {
 
     function setPassBtn(n) {
       state.passNum = n;
-      document.querySelectorAll('.pass-btn').forEach((b) => {
+      document.querySelectorAll('#passSelector .pass-btn').forEach((b) => {
         b.classList.toggle('active', Number(b.dataset.pass) === n);
       });
     }
 
-    document.querySelectorAll('.pass-btn').forEach((b) => {
-      b.addEventListener('click', () => setPassBtn(Number(b.dataset.pass)));
+    function renderPassSelector() {
+      const s = state.siteData;
+      const expected = Math.min(3, Math.max(1, Number(state.expectedPassages || (s && s.passagesJour) || 1)));
+      const todayPasses = Array.isArray(state.siteTodayPassages) ? state.siteTodayPassages : [];
+      const doneByNum = {};
+      for (const p of todayPasses) {
+        const pn = Number(p.passageNum || 1);
+        doneByNum[pn] = p;
+      }
+
+      const alreadyAllDone = todayPasses.length >= expected;
+      const neededMax = Math.min(
+        3,
+        Math.max(
+          expected,
+          todayPasses.length > 0 && alreadyAllDone ? Math.min(3, todayPasses.length + 1) : expected,
+          expected + Number(state.extraPassCount || 0)
+        )
+      );
+
+      const bannerEl = $('passAlreadyDoneBanner');
+      const singleEl = $('passSinglePill');
+      const selEl = $('passSelector');
+      const extraBtn = $('btnExtraPass');
+      const lblEl = $('passFieldLabel');
+
+      // Bandeau rassurant si tous les passages prévus du jour ont déjà été faits
+      if (alreadyAllDone && todayPasses.length > 0) {
+        const lastP = todayPasses[todayPasses.length - 1];
+        bannerEl.innerHTML =
+          '<strong>✓ ' +
+          (expected === 1 ? 'Passage unique déjà réalisé' : todayPasses.length + '/' + expected + ' passages déjà réalisés') +
+          '</strong> aujourd’hui (dernier à ' + esc(lastP.heure || '—') +
+          (lastP.salarie ? ' par ' + esc(lastP.salarie) : '') +
+          '). Vous pouvez valider un passage supplémentaire si demandé.';
+        bannerEl.classList.remove('hidden');
+      } else {
+        bannerEl.classList.add('hidden');
+      }
+
+      // Cas 1 passage/jour non encore fait (et pas de passage exceptionnel demandé) -> zéro bouton 2e / 3e !
+      if (expected === 1 && todayPasses.length === 0 && !state.extraPassCount) {
+        lblEl.textContent = 'Passage du jour (configuré à 1 passage/jour)';
+        singleEl.innerHTML =
+          '<div>' +
+            '<div style="font-size:13.5px;font-weight:900;color:#0B2D48;">✅ 1er passage · Passage unique</div>' +
+            '<div style="font-size:11.5px;color:#475569;margin-top:2px;">' +
+              esc((s && s.creneau) ? 'Créneau prévu : ' + s.creneau : '1 passage prévu aujourd’hui') +
+            '</div>' +
+          '</div>' +
+          '<span class="badge b-blue">1 / 1</span>';
+        singleEl.classList.remove('hidden');
+        selEl.classList.add('hidden');
+        extraBtn.textContent = '+ Besoin d’enregistrer un passage exceptionnel (2e) ?';
+        extraBtn.classList.remove('hidden');
+        setPassBtn(1);
+        return;
+      }
+
+      // Cas multi-passages (2 ou 3/jour) ou passage exceptionnel débloqué
+      singleEl.classList.add('hidden');
+      selEl.classList.remove('hidden');
+      lblEl.textContent =
+        'Passage du jour (' +
+        expected +
+        ' passage' + (expected > 1 ? 's' : '') + '/jour · détecté automatiquement)';
+
+      selEl.className = 'pass-selector cols-' + neededMax;
+      const labels = ['1er passage', '2e passage', '3e passage'];
+      const htmlBtns = [];
+      for (let i = 1; i <= neededMax; i++) {
+        const done = doneByNum[i];
+        const isExtra = i > expected;
+        const cls = 'pass-btn' + (done ? ' done-today' : '') + (state.passNum === i ? ' active' : '');
+        const subText = done
+          ? '✓ ' + esc(done.heure || 'Fait')
+          : isExtra
+            ? 'Exceptionnel'
+            : (i === 1 && expected === 2 && s && s.creneau && s.creneau.toLowerCase().includes('matin')
+                ? 'Matin'
+                : i === 2 && expected === 2 && s && s.creneau && s.creneau.toLowerCase().includes('apr')
+                  ? 'Après-midi'
+                  : '');
+        htmlBtns.push(
+          '<button type="button" class="' + cls + '" data-pass="' + i + '">' +
+            '<span>' + labels[i - 1] + '</span>' +
+            (subText ? '<span class="pass-sub">' + subText + '</span>' : '') +
+          '</button>'
+        );
+      }
+      selEl.innerHTML = htmlBtns.join('');
+      selEl.querySelectorAll('.pass-btn').forEach((b) => {
+        b.addEventListener('click', () => setPassBtn(Number(b.dataset.pass)));
+      });
+
+      if (neededMax < 3) {
+        extraBtn.textContent = '+ Besoin d’un passage exceptionnel (' + (neededMax + 1) + 'e) ?';
+        extraBtn.classList.remove('hidden');
+      } else {
+        extraBtn.classList.add('hidden');
+      }
+      setPassBtn(Math.min(neededMax, Math.max(1, state.passNum)));
+    }
+
+    $('btnExtraPass').addEventListener('click', () => {
+      state.extraPassCount = Math.min(3, Number(state.extraPassCount || 0) + 1);
+      const nextTarget = Math.min(3, state.expectedPassages + state.extraPassCount);
+      state.passNum = nextTarget;
+      renderPassSelector();
     });
 
     function anomalyEmoji(label) {
@@ -2959,7 +3098,12 @@ function renderSanitaireHtml(initialCode: string): string {
 
         $('top6Title').textContent = '⭐ Priorités client — ' + s.secteur + ' (' + (data.top6 || []).length + ' pts)';
         $('top6List').innerHTML = (data.top6 || []).map((t) => '<li>' + esc(t) + '</li>').join('');
-        setPassBtn(data.nextPassageNum || 1);
+        state.siteData = s;
+        state.siteTodayPassages = data.siteTodayPassages || [];
+        state.expectedPassages = Math.min(3, Math.max(1, Number(data.expectedPassages || s.passagesJour || 1)));
+        state.extraPassCount = 0;
+        state.passNum = Number(data.nextPassageNum || 1);
+        renderPassSelector();
         $('siteView').classList.remove('hidden');
       } catch (e) {
         $('loadingBox').innerHTML = '<div style="color:#B91C1C;font-weight:800;">Erreur réseau. Vérifiez votre connexion.</div>';
