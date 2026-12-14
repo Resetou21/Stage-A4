@@ -34,7 +34,8 @@ export type ViewId =
   | 'hub_francois'
   | 'salaries_rh'
   | 'qhse_fiona'
-  | 'bdese_rh';
+  | 'bdese_rh'
+  | 'tournee_sanitaire';
 
 export const PERMISSIONS_BOARD_ID = 5108553085;
 export const PERMISSIONS_BOARD_URL = `https://groupefacility.monday.com/boards/${PERMISSIONS_BOARD_ID}`;
@@ -219,4 +220,5 @@ export const VIEW_TO_HUB_KEY: Record<ViewId, HubKey | null> = {
   salaries_rh: 'salaries',
   qhse_fiona: 'qhse',
   bdese_rh: 'bdese',
+  tournee_sanitaire: null,
 };

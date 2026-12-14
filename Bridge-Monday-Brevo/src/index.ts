@@ -5,6 +5,7 @@ import { brevoWebhookRouter } from './routes/brevoWebhook';
 import { brevoMetaRouter } from './routes/brevoMeta';
 import { prospectionRouter, runDueProspectionSteps } from './routes/prospection';
 import { troussesPublicRouter } from './routes/troussesPublic';
+import { sanitairePublicRouter } from './routes/sanitairePublic';
 import { chantiersNewBadgeRouter } from './routes/chantiersNewBadge';
 import { indicateursClientsRouter, triggerAutoMonthlySnapshotIfNeeded } from './routes/indicateursClients';
 import { whatsappWebhookRouter } from './routes/whatsappWebhook';
@@ -36,7 +37,7 @@ export function createApp() {
     return next();
   });
 
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   // Filet de sécurité anti-sommeil Monday Code : 0 appel API une fois le mois précédent vérifié/créé
   app.use((_req, _res, next) => {
@@ -60,6 +61,9 @@ export function createApp() {
 
   // Page & API publiques QR Code Trousses de secours (sans compte Monday)
   app.use(troussesPublicRouter);
+
+  // Page & API publiques QR Code Tournée Sanitaire [TEST] (sans compte Monday)
+  app.use(sanitairePublicRouter);
 
   // Nettoyage automatique du badge 🆕 sur Tableau complet chantier (J+90)
   app.use(chantiersNewBadgeRouter);

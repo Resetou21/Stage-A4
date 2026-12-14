@@ -31,6 +31,7 @@ import {
   Palette,
   Pencil,
   Phone,
+  QrCode,
   Receipt,
   RefreshCw,
   Search,
@@ -101,6 +102,7 @@ import CommercialHubView from './components/CommercialHubView';
 import ProspectionBrevoHubView from './components/ProspectionBrevoHubView';
 import SalariesHubView from './components/SalariesHubView';
 import BdeseHubView from './components/BdeseHubView';
+import SanitaireHubView from './components/SanitaireHubView';
 import NewsHubView from './components/NewsHubView';
 import FinanceHubView from './components/FinanceHubView';
 import CommunicationStudioModal from './components/CommunicationStudioModal';
@@ -212,6 +214,7 @@ const VALID_VIEWS: ViewId[] = [
   'salaries_rh',
   'qhse_fiona',
   'bdese_rh',
+  'tournee_sanitaire',
 ];
 
 const getInitialView = (): ViewId => {
@@ -415,10 +418,15 @@ export default function App() {
   const todaysBirthdays = useMemo(() => getTodaysBirthdays(birthdaysList), [birthdaysList]);
 
   const firstName = useMemo(() => {
+    const emailNorm = (userEmail || '').trim().toLowerCase();
     const clean = (userName || '').trim();
+    const nameNorm = clean.toLowerCase();
+    if (emailNorm === 'vriviere@groupefacility.fr' || nameNorm === 'riviere' || nameNorm === 'rivière') {
+      return 'Vincent';
+    }
     if (!clean) return 'Collaborateur';
     return clean.split(/\s+/)[0];
-  }, [userName]);
+  }, [userName, userEmail]);
 
   const greetingText = useMemo(() => {
     const h = new Date().getHours();
@@ -1043,6 +1051,29 @@ export default function App() {
               { label: 'DOETH & Seniors', section: 'doeth' },
               { label: 'Égalité Pro (H/F)', section: 'egalite' },
             ],
+          },
+        ],
+      });
+    }
+
+    if (IS_TEST_ENV) {
+      cards.push({
+        key: 'tournee_sanitaire_test',
+        title: 'Tournée Sanitaire (TEST)',
+        description:
+          'Prototype complet sur ton espace Guillaume TEST : QR Codes multi-passages (1er/2e/3e), cahier FO-COMMU003, anomalies & alertes fermeture.',
+        image: './images/hub-secteurs.jpg',
+        accentColor: '#0097D7',
+        bgLight: '#EBF6FC',
+        menuLabel: 'Tournée Sanitaire',
+        defaultView: 'tournee_sanitaire',
+        icon: QrCode,
+        items: [
+          {
+            id: 'tournee_sanitaire',
+            title: 'Hub Tournée Sanitaire (TEST)',
+            description: 'Pilotage du jour, QR Codes scannables, FO-COMMU003 PDF & Anomalies',
+            icon: QrCode,
           },
         ],
       });
@@ -1905,6 +1936,7 @@ export default function App() {
     if (v === 'comm_studio') return 'Studio Communication';
     if (v === 'comm_interne') return 'Communication Interne';
     if (v === 'alertes_globales') return 'Tableau Alertes Global';
+    if (v === 'tournee_sanitaire') return 'Tournée Sanitaire (TEST)';
     for (const card of allHubCards) {
       const found = card.items.find((it) => it.id === v);
       if (found) return found.title;
@@ -4194,6 +4226,15 @@ export default function App() {
               isViewerAccount={isViewerAccount}
               initialSection={activeSections.bdese_rh?.section}
               sectionNonce={activeSections.bdese_rh?.nonce}
+            />
+          </div>
+        )}
+
+        {IS_TEST_ENV && currentView === 'tournee_sanitaire' && (
+          <div className="hub-view-container" style={{ padding: '16px 24px', maxWidth: '1440px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
+            <SanitaireHubView
+              monday={monday}
+              currentUserName={userName || firstName}
             />
           </div>
         )}

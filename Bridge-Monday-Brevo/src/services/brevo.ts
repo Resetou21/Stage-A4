@@ -771,3 +771,59 @@ export async function createBrandedFacilityTemplate(
     tag: cleanTag,
   };
 }
+
+export interface SendCustomHtmlEmailInput {
+  toEmail: string;
+  toName?: string;
+  subject: string;
+  htmlContent: string;
+  tags?: string[];
+  attachment?: Array<{ name: string; content: string }>;
+}
+
+/**
+ * Envoie un e-mail transactionnel HTML libre via Brevo (ex. alerte fermeture sanitaire instant T ou rapport fin de tournée).
+ */
+export async function sendCustomHtmlEmail(
+  input: SendCustomHtmlEmailInput
+): Promise<{ messageId: string }> {
+  const apiKey = getSecret('BREVO_API_KEY');
+  const sender = await resolveDefaultBrevoSender(apiKey);
+  const payload: Record<string, unknown> = {
+    sender,
+    to: [
+      {
+        email: input.toEmail.trim(),
+        ...(input.toName && input.toName.trim() ? { name: input.toName.trim() } : {}),
+      },
+    ],
+    subject: input.subject.trim(),
+    htmlContent: input.htmlContent,
+    tags: input.tags && input.tags.length > 0 ? input.tags : ['tournee-sanitaire-test'],
+    ...(input.attachment && input.attachment.length > 0 ? { attachment: input.attachment } : {}),
+  };
+
+  const response = await fetch(`${BREVO_API_BASE}/smtp/email`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'api-key': apiKey,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    let detail = `HTTP ${response.status}`;
+    try {
+      const err = (await response.json()) as { code?: string; message?: string };
+      if (err?.message) detail = `${response.status} (${err.code || 'brevo_error'}): ${err.message}`;
+    } catch {
+      // ignore
+    }
+    throw new Error(`Envoi e-mail Brevo impossible : ${detail}`);
+  }
+
+  const data = (await response.json()) as { messageId?: string };
+  return { messageId: data.messageId || '' };
+}
