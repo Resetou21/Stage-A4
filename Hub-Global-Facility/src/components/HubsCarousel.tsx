@@ -29,7 +29,7 @@ export interface HubCardSubItem {
 }
 
 export interface HubCardData {
-  key: HubKey | 'prospection' | 'comm_interne';
+  key: HubKey | 'prospection' | 'comm_interne' | 'tournee_sanitaire_test';
   title: string;
   description: string;
   image: string;

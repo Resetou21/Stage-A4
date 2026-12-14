@@ -64,6 +64,9 @@ export type VehicleCostTotalRow = {
   model: string;
   category: VehicleCategory;
   total: number;
+  entretien?: number;
+  mecanique?: number;
+  carrosserie?: number;
 };
 
 export type VehicleCost2026Row = {
@@ -112,7 +115,7 @@ export type FleetFinancialData = {
 };
 
 const OVERVIEW_LS_KEY = 'hub_vincent_fleet_overview_v2';
-const FIN_LS_KEY = 'hub_vincent_fleet_financial_v2';
+const FIN_LS_KEY = 'hub_vincent_fleet_financial_v3';
 const LS_TTL_MS = 30 * 60 * 1000;
 
 let memOverview: { expires: number; data: FleetOverviewData } | null = null;
@@ -129,6 +132,7 @@ export function clearVehicleDashboardCache() {
     localStorage.removeItem(OVERVIEW_LS_KEY);
     localStorage.removeItem('hub_vincent_fleet_overview_v1');
     localStorage.removeItem(FIN_LS_KEY);
+    localStorage.removeItem('hub_vincent_fleet_financial_v2');
   } catch {}
 }
 
@@ -480,26 +484,46 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
       const now = new Date();
       const sixMonthsStart = new Date(now.getFullYear(), now.getMonth() - 5, 1);
 
-      const cols = ['date4', 'numeric_mm0r8ag0', 'numeric_mm0r9f1k', 'text_mm0xqkkm', 'formula_mm0ztfrj'];
+      const cols = [
+        'date4',
+        'numeric_mm0r8ag0',
+        'numeric_mm0r9f1k',
+        'text_mm0xqkkm',
+        'formula_mm0ztfrj',
+        'single_select0akaarp',
+        'dropdown_mm0r2vyg',
+      ];
       const fields =
         'cursor items { name created_at group { id title } column_values(ids: $ids) { id text ... on FormulaValue { display_value } } }';
 
-      // Fetch Wellborne + Controle visuel Km in parallel with Data sur véhicule first page
-      const wellbornePromise = callMondayApi(
-        `query ($qp: ItemsQuery) {
-          boards(ids: [${WELLBORNE_BOARD_ID}]) {
-            items_page(limit: 500, query_params: $qp) {
-              items {
-                created_at
-                column_values(ids: ["formula_mm8j8c6f", "formula_mm8jfb2a"]) {
-                  id text ... on FormulaValue { display_value }
-                }
-              }
-            }
-          }
-        }`,
-        { variables: { qp: { rules: [{ column_id: 'name', compare_value: [String(year)], operator: 'contains_text' }] } } },
-      ).catch(() => null);
+      // Pagination complète sur Data wellborne (4 300+ lignes) pour couvrir les 12 mois de l'année sans troncature à 500
+      const wellbornePromise = (async (): Promise<any[]> => {
+        const allWell: any[] = [];
+        let wCursor: string | null = null;
+        let wGuard = 0;
+        const wFields =
+          'cursor items { name created_at column_values(ids: ["text_mm8j8x0k", "formula_mm8j8c6f", "formula_mm8jfb2a"]) { id text ... on FormulaValue { display_value } } }';
+        try {
+          do {
+            const wq = wCursor
+              ? `query ($c: String!) { next_items_page(limit: 500, cursor: $c) { ${wFields} } }`
+              : `query ($qp: ItemsQuery) { boards(ids: [${WELLBORNE_BOARD_ID}]) { items_page(limit: 500, query_params: $qp) { ${wFields} } } }`;
+            const wRes: any = await callMondayApi(
+              wq,
+              wCursor
+                ? { variables: { c: wCursor } }
+                : { variables: { qp: { rules: [{ column_id: 'name', compare_value: [String(year)], operator: 'contains_text' }] } } },
+            );
+            const wPage = wCursor ? wRes?.next_items_page : wRes?.boards?.[0]?.items_page;
+            if (wPage?.items?.length) allWell.push(...wPage.items);
+            wCursor = wPage?.cursor ?? null;
+            wGuard++;
+          } while (wCursor && wGuard < 20);
+        } catch {
+          // non bloquant
+        }
+        return allWell;
+      })();
 
       const cvKmPromise = callMondayApi(
         `query {
@@ -528,18 +552,45 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
         pageGuard++;
       } while (cursor && pageGuard < 15);
 
-      const [wellRes, cvKmRes] = await Promise.all([wellbornePromise, cvKmPromise]);
+      const [wellItems, cvKmRes] = await Promise.all([wellbornePromise, cvKmPromise]);
 
       // Aggregates
+      type IntervAcc = { total: number; entretien: number; mecanique: number; carrosserie: number };
       const since2025Map = new Map<string, number>();
       const in2026Map = new Map<string, { fixe: number; interventions: number; chargemap: number; carburant: number; total: number }>();
-      const interv2025Map = new Map<string, number>();
-      const interv2026Map = new Map<string, number>();
+      const interv2025Map = new Map<string, IntervAcc>();
+      const interv2026Map = new Map<string, IntervAcc>();
       const conso6mElecMap = new Map<string, number>();
       const conso6mTotalMap = new Map<string, number>();
       const carbMonthly = Array.from({ length: 12 }, () => 0);
       const elecMonthly = Array.from({ length: 12 }, () => 0);
       const wellMonthly = Array.from({ length: 12 }, () => 0);
+
+      const classifyInterv = (menuRaw: string, prestaRaw: string): 'entretien' | 'mecanique' | 'carrosserie' => {
+        const m = norm(menuRaw);
+        const p = norm(prestaRaw);
+        if (m.includes('carrosser') || p.includes('carrosser') || p.includes('parebrise') || p.includes('pare-brise') || p.includes('pare brise') || p.includes('vitre') || p.includes('tolerie')) {
+          return 'carrosserie';
+        }
+        if (m.includes('mecan')) {
+          return 'mecanique';
+        }
+        if (m.includes('entretien')) {
+          return 'entretien';
+        }
+        // Fallback propre sur les anciennes saisies "Réparation" ou vides selon la prestation
+        if (p.includes('vidange') || p.includes('lavage') || p.includes('controle technique') || p.includes('carte grise') || p.includes('pneu')) {
+          return 'entretien';
+        }
+        return 'mecanique';
+      };
+
+      const addInterv = (map: Map<string, IntervAcc>, plate: string, amt: number, cat: 'entretien' | 'mecanique' | 'carrosserie') => {
+        const cur = map.get(plate) || { total: 0, entretien: 0, mecanique: 0, carrosserie: 0 };
+        cur.total += amt;
+        cur[cat] += amt;
+        map.set(plate, cur);
+      };
 
       // Historique des Km relevés par plaque (pour exclure les relevés antérieurs à la date d'acquisition, ex: réaffectation #19 -> HL-982-ZP)
       const kmHistoryMap = new Map<string, Array<{ km: number; date: string }>>();
@@ -558,16 +609,20 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
         if (pl && !Number.isNaN(km)) recordKm(pl, km, g('date_mm1cfecy'));
       }
 
-      const wellItems = wellRes?.boards?.[0]?.items_page?.items || [];
       for (const it of wellItems) {
         const g = (id: string) => {
           const v = it.column_values?.find((c: any) => c.id === id);
           return (v?.display_value || v?.text || '').trim();
         };
-        const d = parseDateFlexible(g('formula_mm8jfb2a') || it.created_at || '');
+        const nameIso = String(it.name || '').trim().match(/^(\d{4}-\d{2}-\d{2})/)?.[1] || '';
+        const d = parseDateFlexible(nameIso || g('formula_mm8jfb2a') || it.created_at || '');
         if (Number.isNaN(d.getTime()) || d.getFullYear() !== year) continue;
-        const amt = parseNum(g('formula_mm8j8c6f'));
-        if (!Number.isNaN(amt)) wellMonthly[d.getMonth()] += amt;
+        let amt = parseNum(g('formula_mm8j8c6f'));
+        if (Number.isNaN(amt)) {
+          const kwh = parseNum(g('text_mm8j8x0k'));
+          if (!Number.isNaN(kwh)) amt = kwh * 0.2;
+        }
+        if (!Number.isNaN(amt) && amt > 0) wellMonthly[d.getMonth()] += amt;
       }
 
       for (const it of allDataItems) {
@@ -621,8 +676,12 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
           since2025Map.set(plate, (since2025Map.get(plate) || 0) + amt);
         }
 
+        const menuVal = g('single_select0akaarp');
+        const prestaVal = g('dropdown_mm0r2vyg');
+        const intervCat = classifyInterv(menuVal, prestaVal);
+
         if (dateStr >= '2025-01-01' && dateStr <= '2025-12-31' && isInterv) {
-          interv2025Map.set(plate, (interv2025Map.get(plate) || 0) + amt);
+          addInterv(interv2025Map, plate, amt, intervCat);
         }
 
         if (dateStr >= `${year}-01-01` && dateStr <= `${year}-12-31`) {
@@ -635,7 +694,7 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
           in2026Map.set(plate, cur);
 
           if (isInterv) {
-            interv2026Map.set(plate, (interv2026Map.get(plate) || 0) + amt);
+            addInterv(interv2026Map, plate, amt, intervCat);
           }
         }
       }
@@ -656,6 +715,24 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
               model: meta?.model || '',
               category: meta?.category || 'thermique',
               total: Math.round(total),
+            };
+          })
+          .sort((a, b) => b.total - a.total);
+
+      const toIntervRows = (m: Map<string, IntervAcc>): VehicleCostTotalRow[] =>
+        [...m.entries()]
+          .filter(([, v]) => v.total > 0)
+          .map(([plate, v]) => {
+            const meta = lookupMeta(plate);
+            return {
+              plate,
+              num: meta?.num || '',
+              model: meta?.model || '',
+              category: meta?.category || 'thermique',
+              total: Math.round(v.total),
+              entretien: Math.round(v.entretien),
+              mecanique: Math.round(v.mecanique),
+              carrosserie: Math.round(v.carrosserie),
             };
           })
           .sort((a, b) => b.total - a.total);
@@ -737,8 +814,8 @@ export const getFleetFinancialAnalytics = createServerFn({ method: 'GET' })
         year,
         costSince2025: toTotalRows(since2025Map),
         cost2026,
-        interventions2025: toTotalRows(interv2025Map),
-        interventions2026: toTotalRows(interv2026Map),
+        interventions2025: toIntervRows(interv2025Map),
+        interventions2026: toIntervRows(interv2026Map),
         energyMonthly,
         lldKm,
         conso6mElec: toTotalRows(conso6mElecMap),

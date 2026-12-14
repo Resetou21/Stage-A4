@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
@@ -53,8 +54,31 @@ const fmtDate = (iso: string | null) =>
 const fmtShortDate = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' }) : 'Jamais';
 
-const qrImgUrl = (targetUrl: string) =>
-  `https://api.qrserver.com/v1/create-qr-code/?size=180x180&margin=6&data=${encodeURIComponent(targetUrl)}`;
+const trousseQrCache = new Map<string, string>();
+async function generateTrousseQrDataUrl(targetUrl: string, size = 240): Promise<string> {
+  const key = `${size}|${targetUrl}`;
+  const cached = trousseQrCache.get(key);
+  if (cached) return cached;
+  const dataUrl = await QRCode.toDataURL(targetUrl, {
+    width: size,
+    margin: 2,
+    color: { dark: '#0B2D48', light: '#FFFFFF' },
+    errorCorrectionLevel: 'M',
+  });
+  trousseQrCache.set(key, dataUrl);
+  return dataUrl;
+}
+
+function TrousseQrImg({ url, alt, className }: { url: string; alt: string; className?: string }) {
+  const [src, setSrc] = useState('');
+  useEffect(() => {
+    let active = true;
+    generateTrousseQrDataUrl(url, 320).then((d) => active && setSrc(d)).catch(() => {});
+    return () => { active = false; };
+  }, [url]);
+  if (!src) return <div className={className} />;
+  return <img src={src} alt={alt} className={className} />;
+}
 
 function statutBadge(s: string) {
   const l = s.toLowerCase();
@@ -192,18 +216,19 @@ export default function TroussesSection() {
     return maxN + 1;
   };
 
-  const handlePrintQrs = (items: TrousseItem[]) => {
+  const handlePrintQrs = async (items: TrousseItem[]) => {
     const win = window.open('', '_blank', 'width=900,height=700');
     if (!win) {
       toast.error('Autorisez les fenêtres pop-up pour imprimer les QR Codes.');
       return;
     }
+    const qrUrls = await Promise.all(items.map((t) => generateTrousseQrDataUrl(t.qrUrl, 260)));
     const cards = items
       .map(
-        (t) => `
+        (t, idx) => `
         <div class="card">
           <div class="brand">GROUPE FACILITY</div>
-          <img src="${qrImgUrl(t.qrUrl)}" alt="${t.numero}" />
+          <img src="${qrUrls[idx]}" alt="${t.numero}" />
           <div class="num">${t.numero}</div>
           <div class="sub">${t.type || 'Trousse de secours'}</div>
           <div class="hint">Scanner pour contrôle / utilisation</div>
@@ -623,8 +648,8 @@ export default function TroussesSection() {
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
               {modal.kind === 'qr' && (
                 <div className="text-center space-y-3">
-                  <img
-                    src={qrImgUrl(modal.items[0].qrUrl)}
+                  <TrousseQrImg
+                    url={modal.items[0].qrUrl}
                     alt={modal.items[0].numero}
                     className="mx-auto h-44 w-44 rounded-2xl border border-slate-200 p-2.5 shadow-xs"
                   />

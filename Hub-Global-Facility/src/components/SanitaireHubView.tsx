@@ -41,10 +41,10 @@ import {
   SanitaireDashboardData,
   SanitaireSite,
   buildFoCommu003Rows,
-  buildQrImageUrl,
   createSanitaireSite,
   exportFoCommu003Excel,
   fetchSanitaireDashboardData,
+  generateQrDataUrl,
   getTodayParisIso,
   printFoCommu003Pdf,
   printQrCodesSheet,
@@ -52,6 +52,53 @@ import {
   updateSanitaireAnomalyStatus,
   updateSanitaireSite,
 } from '../services/sanitaireService';
+
+function LocalQrImg({
+  url,
+  size = 130,
+  alt,
+  style,
+  onClick,
+}: {
+  url: string;
+  size?: number;
+  alt: string;
+  style?: React.CSSProperties;
+  onClick?: () => void;
+}) {
+  const [src, setSrc] = useState<string>('');
+  useEffect(() => {
+    let alive = true;
+    generateQrDataUrl(url, size * 2)
+      .then((d) => {
+        if (alive) setSrc(d);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [url, size]);
+  if (!src) {
+    return (
+      <div
+        onClick={onClick}
+        style={{
+          ...style,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: '#F8FAFC',
+          color: '#94A3B8',
+          fontSize: '10px',
+          fontWeight: 700,
+        }}
+      >
+        QR...
+      </div>
+    );
+  }
+  return <img src={src} alt={alt} style={style} onClick={onClick} />;
+}
 
 interface SanitaireHubViewProps {
   monday: any;
@@ -1045,7 +1092,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                   <button
                     type="button"
-                    onClick={() => printQrCodesSheet(filteredSites)}
+                    onClick={() => void printQrCodesSheet(filteredSites)}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -1108,8 +1155,9 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                     }}
                   >
                     <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-                      <img
-                        src={buildQrImageUrl(s.qrUrl, 130)}
+                      <LocalQrImg
+                        url={s.qrUrl}
+                        size={130}
                         alt={`QR ${s.code}`}
                         onClick={() => setQrPreviewSite(s)}
                         style={{
@@ -1622,13 +1670,14 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
             <h3 style={{ margin: '0 0 12px', fontSize: '16px', fontWeight: 900, color: '#0B2D48' }}>
               {qrPreviewSite.name}
             </h3>
-            <img
-              src={buildQrImageUrl(qrPreviewSite.qrUrl, 260)}
+            <LocalQrImg
+              url={qrPreviewSite.qrUrl}
+              size={260}
               alt={`QR ${qrPreviewSite.code}`}
               style={{ width: '230px', height: '230px', margin: '0 auto 10px', display: 'block', borderRadius: '12px', border: '2px solid #0B2D48', padding: '6px' }}
             />
             <div style={{ fontSize: '12px', fontWeight: 700, color: '#047857', marginBottom: '12px' }}>
-              Scanne avec ton téléphone pour tester le 1er / 2e / 3e passage auto !
+              Scanne avec ton téléphone (aucun compte Monday requis) pour tester le 1er / 2e / 3e passage auto !
             </div>
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
               <a
@@ -1654,7 +1703,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
               </a>
               <button
                 type="button"
-                onClick={() => printQrCodesSheet([qrPreviewSite])}
+                onClick={() => void printQrCodesSheet([qrPreviewSite])}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',

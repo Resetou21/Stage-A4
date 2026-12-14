@@ -118,7 +118,8 @@ export default function VehicleDashboardPanel({
 
   // Sous-filtres contextuels par graphique
   const [scopeMode, setScopeMode] = useState<'top' | 'all'>('top');
-  const [intervYear, setIntervYear] = useState<'2025' | '2026'>('2025');
+  const [intervYear, setIntervYear] = useState<'2025' | '2026'>('2026');
+  const [intervCat, setIntervCat] = useState<'all' | 'entretien' | 'mecanique' | 'carrosserie'>('all');
   const [includeWellborne, setIncludeWellborne] = useState(true);
   const [consoEnergy, setConsoEnergy] = useState<'elec' | 'total'>('elec');
   const [consoScope, setConsoScope] = useState<'all' | 'top5' | 'top10'>('all');
@@ -186,12 +187,19 @@ export default function VehicleDashboardPanel({
 
   const interventionsData = useMemo(() => {
     if (!fin) return [];
-    const list = intervYear === '2025' ? fin.interventions2025 : fin.interventions2026;
+    const base = intervYear === '2025' ? fin.interventions2025 : fin.interventions2026;
+    const list =
+      intervCat === 'all'
+        ? base
+        : base
+            .map((r) => ({ ...r, total: r[intervCat] ?? 0 }))
+            .filter((r) => r.total > 0)
+            .sort((a, b) => b.total - a.total);
     if (scopeMode === 'top') {
       return list.slice(0, 8).reverse();
     }
     return list;
-  }, [fin, intervYear, scopeMode]);
+  }, [fin, intervYear, intervCat, scopeMode]);
 
   const consoData = useMemo(() => {
     if (!fin) return [];
@@ -525,13 +533,31 @@ export default function VehicleDashboardPanel({
 
       case 'interventions': {
         if (!fin) return null;
+        const catMeta: Record<'all' | 'entretien' | 'mecanique' | 'carrosserie', { label: string; color: string }> = {
+          all: { label: `Interventions ${intervYear}`, color: '#39A9DC' },
+          entretien: { label: `Entretien ${intervYear}`, color: '#10B981' },
+          mecanique: { label: `Mécanique ${intervYear}`, color: '#39A9DC' },
+          carrosserie: { label: `Carrosserie ${intervYear}`, color: '#F59E0B' },
+        };
         if (interventionsData.length === 0) {
           return (
             <div className="flex items-center justify-center text-sm text-muted-foreground" style={{ height: chartBoxHeight }}>
-              Aucune intervention enregistrée sur {intervYear}.
+              Aucune intervention ({catMeta[intervCat].label}) enregistrée.
             </div>
           );
         }
+        const fmtIntervTooltip = (v: any, name: any) => {
+          const n = String(name || '');
+          const lbl =
+            n === 'entretien'
+              ? 'Entretien'
+              : n === 'mecanique'
+                ? 'Mécanique'
+                : n === 'carrosserie'
+                  ? 'Carrosserie'
+                  : catMeta[intervCat].label;
+          return [eur(Number(v)), lbl];
+        };
         if (scopeMode === 'all') {
           const h = Math.max(260, interventionsData.length * 28 + 24);
           return (
@@ -551,14 +577,23 @@ export default function VehicleDashboardPanel({
                     <YAxis type="category" dataKey="plate" width={88} tickLine={false} axisLine={false} fontSize={10} stroke="hsl(var(--foreground))" />
                     <Tooltip
                       cursor={{ fill: 'hsl(var(--muted))' }}
-                      formatter={(v: any) => [eur(Number(v)), `Interventions ${intervYear}`]}
+                      formatter={fmtIntervTooltip}
                       labelFormatter={(lbl: any) => {
                         const row = interventionsData.find((r) => r.plate === String(lbl));
                         return row ? `${row.plate}${row.model ? ` — ${row.model}` : ''}` : String(lbl);
                       }}
                       contentStyle={{ background: 'hsl(var(--popover))', border: '1px solid hsl(var(--border))', borderRadius: 10, fontSize: 12 }}
                     />
-                    <Bar dataKey="total" fill="#39A9DC" radius={[0, 5, 5, 0]} maxBarSize={18} />
+                    {intervCat === 'all' ? (
+                      <>
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                        <Bar dataKey="entretien" name="Entretien" stackId="int" fill="#10B981" maxBarSize={18} />
+                        <Bar dataKey="mecanique" name="Mécanique" stackId="int" fill="#39A9DC" maxBarSize={18} />
+                        <Bar dataKey="carrosserie" name="Carrosserie" stackId="int" fill="#F59E0B" radius={[0, 5, 5, 0]} maxBarSize={18} />
+                      </>
+                    ) : (
+                      <Bar dataKey="total" name={catMeta[intervCat].label} fill={catMeta[intervCat].color} radius={[0, 5, 5, 0]} maxBarSize={18} />
+                    )}
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -591,14 +626,23 @@ export default function VehicleDashboardPanel({
                 />
                 <Tooltip
                   cursor={{ fill: 'hsl(var(--muted))' }}
-                  formatter={(v: any) => [eur(Number(v)), `Interventions ${intervYear}`]}
+                  formatter={fmtIntervTooltip}
                   labelFormatter={(lbl: any) => {
                     const row = interventionsData.find((r) => r.plate === String(lbl));
                     return row ? `${row.plate}${row.model ? ` — ${row.model}` : ''}` : String(lbl);
                   }}
                   contentStyle={{ background: 'hsl(var(--popover))', border: '1px solid hsl(var(--border))', borderRadius: 10, fontSize: 12 }}
                 />
-                <Bar dataKey="total" name={`Interventions ${intervYear}`} fill="#39A9DC" radius={[6, 6, 0, 0]} maxBarSize={40} />
+                {intervCat === 'all' ? (
+                  <>
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Bar dataKey="entretien" name="Entretien" stackId="int" fill="#10B981" maxBarSize={40} />
+                    <Bar dataKey="mecanique" name="Mécanique" stackId="int" fill="#39A9DC" maxBarSize={40} />
+                    <Bar dataKey="carrosserie" name="Carrosserie" stackId="int" fill="#F59E0B" radius={[6, 6, 0, 0]} maxBarSize={40} />
+                  </>
+                ) : (
+                  <Bar dataKey="total" name={catMeta[intervCat].label} fill={catMeta[intervCat].color} radius={[6, 6, 0, 0]} maxBarSize={40} />
+                )}
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -952,21 +996,43 @@ export default function VehicleDashboardPanel({
           {(activeTab === 'cost2026' || activeTab === 'costSince2025' || activeTab === 'interventions') && (
             <>
               {activeTab === 'interventions' && (
-                <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-[11px] font-bold">
-                  {(['2025', '2026'] as const).map((y) => (
-                    <button
-                      key={y}
-                      type="button"
-                      onClick={() => setIntervYear(y)}
-                      className={cn(
-                        'rounded px-2 py-0.5 transition cursor-pointer',
-                        intervYear === y ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {y}
-                    </button>
-                  ))}
-                </div>
+                <>
+                  <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-[11px] font-bold">
+                    {([
+                      { id: 'all', label: 'Toutes' },
+                      { id: 'entretien', label: 'Entretien' },
+                      { id: 'mecanique', label: 'Mécanique' },
+                      { id: 'carrosserie', label: 'Carrosserie' },
+                    ] as const).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setIntervCat(c.id)}
+                        className={cn(
+                          'rounded px-2 py-0.5 transition cursor-pointer',
+                          intervCat === c.id ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-[11px] font-bold">
+                    {(['2025', '2026'] as const).map((y) => (
+                      <button
+                        key={y}
+                        type="button"
+                        onClick={() => setIntervYear(y)}
+                        className={cn(
+                          'rounded px-2 py-0.5 transition cursor-pointer',
+                          intervYear === y ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {y}
+                      </button>
+                    ))}
+                  </div>
+                </>
               )}
               <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-[11px] font-bold">
                 <button

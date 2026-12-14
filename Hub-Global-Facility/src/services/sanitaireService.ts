@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import QRCode from 'qrcode';
 
 export const SANITAIRE_BRIDGE_BASE = 'https://d9981-service-29717078-ec134457.eu.monday.app';
 
@@ -136,8 +137,24 @@ export function buildSanitaireQrUrl(code: string): string {
   return `${SANITAIRE_BRIDGE_BASE}/sanitaire/${encodeURIComponent(code.trim().toUpperCase())}`;
 }
 
+const qrDataUrlCache = new Map<string, string>();
+
+export async function generateQrDataUrl(targetUrl: string, size = 240): Promise<string> {
+  const key = `${size}|${targetUrl}`;
+  const cached = qrDataUrlCache.get(key);
+  if (cached) return cached;
+  const url = await QRCode.toDataURL(targetUrl, {
+    width: size,
+    margin: 2,
+    color: { dark: '#0B2D48', light: '#FFFFFF' },
+    errorCorrectionLevel: 'M',
+  });
+  qrDataUrlCache.set(key, url);
+  return url;
+}
+
 export function buildQrImageUrl(targetUrl: string, size = 240): string {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=8&data=${encodeURIComponent(targetUrl)}`;
+  return qrDataUrlCache.get(`${size}|${targetUrl}`) || '';
 }
 
 export function getTodayParisIso(): string {
@@ -614,15 +631,16 @@ export function printFoCommu003Pdf(site: SanitaireSite, yearMonth: string, rows:
   }
 }
 
-export function printQrCodesSheet(sites: SanitaireSite[]): void {
+export async function printQrCodesSheet(sites: SanitaireSite[]): Promise<void> {
+  const urls = await Promise.all(sites.map((s) => generateQrDataUrl(s.qrUrl, 240)));
   const cards = sites
     .map(
-      (s) => `
+      (s, i) => `
       <div class="qr-card">
         <div class="sec">${escHtml(s.secteur)} · ${escHtml(s.code)}</div>
         <div class="name">${escHtml(s.name)}</div>
-        <img src="${buildQrImageUrl(s.qrUrl, 220)}" alt="QR ${escHtml(s.code)}" />
-        <div class="hint">1 seul QR Code · 1er / 2e / 3e passage auto</div>
+        <img src="${urls[i]}" alt="QR ${escHtml(s.code)}" />
+        <div class="hint">1 seul QR Code · 1er / 2e / 3e passage auto (sans compte Monday)</div>
         <div class="url">${escHtml(s.qrUrl)}</div>
       </div>`
     )

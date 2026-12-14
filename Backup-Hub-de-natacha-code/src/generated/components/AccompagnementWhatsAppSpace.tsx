@@ -245,7 +245,11 @@ function PillSelect({
 export default function AccompagnementWhatsAppSpace({ firstName }: AccompagnementWhatsAppSpaceProps) {
   const animatriceFull = ANIMATRICE_FULL_MAP[firstName] || firstName;
 
-  const [tab, setTab] = useState<'compose' | 'library' | 'salaries'>('compose');
+  const [tab, setTab] = useState<'compose' | 'nonvus' | 'library' | 'salaries'>('compose');
+  const [nonVusMonths, setNonVusMonths] = useState<number>(6);
+  const [nonVusOnlyNever, setNonVusOnlyNever] = useState<boolean>(false);
+  const [nonVusSector, setNonVusSector] = useState<string>('all');
+  const [nonVusSearch, setNonVusSearch] = useState<string>('');
   const [salaries, setSalaries] = useState<SalarieRecord[]>([]);
   const [rawBoardRecords, setRawBoardRecords] = useState<AccompagnementRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -795,6 +799,118 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
 
   const activeSalaries = useMemo(() => salaries.filter((s) => s.statut !== 'Sorti'), [salaries]);
 
+  // Liste des salariés en poste non vus depuis X mois (croisement annuaire RH + historique des échanges)
+  const nonVusSectors = useMemo(() => {
+    const set = new Set<string>();
+    activeSalaries.forEach((s) => {
+      if (s.secteur) set.add(s.secteur);
+    });
+    return [
+      { value: 'all', label: `Tous les secteurs (${activeSalaries.length})` },
+      ...Array.from(set)
+        .sort((a, b) => a.localeCompare(b, 'fr'))
+        .map((sec) => ({ value: sec, label: sec })),
+    ];
+  }, [activeSalaries]);
+
+  const unseenEmployees = useMemo(() => {
+    const normKey = (s: string) =>
+      String(s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const lastExchangeByKey = new Map<string, { date: string; animatrice: string; theme: string; count: number }>();
+    for (const h of history) {
+      const k = normKey(h.salarie);
+      if (!k) continue;
+      const cur = lastExchangeByKey.get(k);
+      const d = (h.date || '').trim();
+      if (!cur) {
+        lastExchangeByKey.set(k, { date: d, animatrice: h.animatrice, theme: h.theme, count: 1 });
+      } else {
+        cur.count += 1;
+        if (d && (!cur.date || d > cur.date)) {
+          cur.date = d;
+          cur.animatrice = h.animatrice;
+          cur.theme = h.theme;
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const thresholdDays = nonVusMonths * 30.4375;
+    const q = nonVusSearch.trim().toLowerCase();
+
+    return activeSalaries
+      .map((s) => {
+        const info = lastExchangeByKey.get(normKey(s.name));
+        const lastDate = info?.date || '';
+        const lastMs = lastDate ? new Date(lastDate).getTime() : NaN;
+        const daysSince = !Number.isNaN(lastMs) ? Math.max(0, Math.floor((nowMs - lastMs) / 86_400_000)) : null;
+        return {
+          ...s,
+          lastDate,
+          lastAnimatrice: info?.animatrice || '',
+          lastTheme: info?.theme || '',
+          exchangesCount: info?.count || 0,
+          daysSince,
+        };
+      })
+      .filter((row) => {
+        if (nonVusOnlyNever) return row.daysSince === null;
+        return row.daysSince === null || row.daysSince >= thresholdDays;
+      })
+      .filter((row) => {
+        if (nonVusSector !== 'all' && row.secteur !== nonVusSector) return false;
+        if (!q) return true;
+        return (
+          row.name.toLowerCase().includes(q) ||
+          (row.secteur || '').toLowerCase().includes(q) ||
+          (row.chantier || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (a.daysSince === null && b.daysSince !== null) return -1;
+        if (a.daysSince !== null && b.daysSince === null) return 1;
+        if (a.daysSince !== null && b.daysSince !== null && b.daysSince !== a.daysSince) {
+          return b.daysSince - a.daysSince;
+        }
+        return a.name.localeCompare(b.name, 'fr');
+      });
+  }, [activeSalaries, history, nonVusMonths, nonVusOnlyNever, nonVusSector, nonVusSearch]);
+
+  const handleExportUnseenExcel = () => {
+    const rows = unseenEmployees.map((r) => ({
+      Salarié: r.name,
+      'Secteur / Animatrice': r.secteur || '—',
+      Chantier: r.chantier || '—',
+      Téléphone: r.phone ? formatPhoneDisplay(r.phone) : '—',
+      Langue: r.langue || 'Français',
+      'Dernier échange': r.lastDate || 'Jamais vu',
+      'Jours sans échange': r.daysSince === null ? 'Jamais vu' : r.daysSince,
+      'Nb échanges': r.exchangesCount,
+    }));
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 26 },
+      { wch: 20 },
+      { wch: 24 },
+      { wch: 18 },
+      { wch: 12 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 12 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, 'Salaries_non_vus');
+    const tag = nonVusOnlyNever ? 'jamais_vus' : `plus_${nonVusMonths}_mois`;
+    XLSX.writeFile(wb, `Salaries_non_vus_${tag}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    toast.success(`Export Excel téléchargé (${rows.length} salariés).`);
+  };
+
   const historySalariesOptions = useMemo(() => {
     const counts = new Map<string, number>();
     history.forEach((h) => {
@@ -886,12 +1002,43 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
         </button>
       </div>
 
-      {/* Onglets (Bibliothèque & Annuaire RH centralisés côté Enchantement Salarié) */}
+      {/* Onglets */}
       <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/40 px-4 py-2.5 sm:px-6">
-        <div className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-bold text-primary-foreground shadow-sm">
+        <button
+          type="button"
+          onClick={() => setTab('compose')}
+          className={cn(
+            'inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer',
+            tab === 'compose'
+              ? 'bg-primary text-primary-foreground shadow-sm'
+              : 'border border-border bg-background text-muted-foreground hover:text-foreground'
+          )}
+        >
           <Send className="h-3.5 w-3.5" />
           <span>Nouvel accompagnement</span>
-        </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setTab('nonvus')}
+          className={cn(
+            'inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer',
+            tab === 'nonvus'
+              ? 'bg-amber-600 text-white shadow-sm'
+              : 'border border-border bg-background text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <Clock className="h-3.5 w-3.5" />
+          <span>Salariés non vus</span>
+          <span
+            className={cn(
+              'rounded-full px-1.5 py-0.5 text-[10px] font-extrabold',
+              tab === 'nonvus' ? 'bg-white/20 text-white' : 'bg-amber-500/15 text-amber-700'
+            )}
+          >
+            {unseenEmployees.length}
+          </span>
+        </button>
       </div>
 
       {loading && salaries.length === 0 ? (
@@ -901,6 +1048,155 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
         </div>
       ) : (
         <div className="p-4 sm:p-6">
+          {/* ==================== ONGLET : SALARIÉS NON VUS DEPUIS LONGTEMPS ==================== */}
+          {tab === 'nonvus' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
+                <div className="space-y-0.5">
+                  <p className="font-extrabold">
+                    Salariés en poste sans échange enregistré ({nonVusOnlyNever ? 'Jamais vus' : `depuis plus de ${nonVusMonths} mois`})
+                  </p>
+                  <p className="text-[11.5px] text-amber-800/90">
+                    Croisement automatique entre l’annuaire RH ({activeSalaries.length} salariés en poste) et l’historique des échanges ({history.length} enregistrés).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportUnseenExcel}
+                  disabled={unseenEmployees.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  <span>Exporter Excel ({unseenEmployees.length})</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="inline-flex rounded-xl border border-border bg-muted/30 p-0.5 text-xs font-bold">
+                  {[3, 6, 12].map((m) => {
+                    const active = !nonVusOnlyNever && nonVusMonths === m;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          setNonVusOnlyNever(false);
+                          setNonVusMonths(m);
+                        }}
+                        className={cn(
+                          'rounded-lg px-3 py-1.5 transition cursor-pointer',
+                          active ? 'bg-primary text-primary-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        &gt; {m} mois
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setNonVusOnlyNever(true)}
+                    className={cn(
+                      'rounded-lg px-3 py-1.5 transition cursor-pointer',
+                      nonVusOnlyNever ? 'bg-amber-600 text-white shadow-xs' : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    Jamais vus
+                  </button>
+                </div>
+
+                <div className="w-56">
+                  <PillSelect
+                    value={nonVusSector}
+                    options={nonVusSectors}
+                    onChange={setNonVusSector}
+                    placeholder="Secteur..."
+                  />
+                </div>
+
+                <div className="relative min-w-[210px] flex-1 max-w-xs">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <input
+                    type="text"
+                    value={nonVusSearch}
+                    onChange={(e) => setNonVusSearch(e.target.value)}
+                    placeholder="Rechercher un salarié, chantier..."
+                    className="w-full rounded-xl border border-border bg-background py-2 pl-9 pr-3 text-xs font-semibold focus:border-primary focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {unseenEmployees.length === 0 ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 py-10 text-center text-xs font-bold text-emerald-700">
+                  Bravo ! Tous les salariés en poste ont eu un échange récent selon ce filtre.
+                </div>
+              ) : (
+                <div className="max-h-[420px] overflow-auto rounded-xl border border-border">
+                  <table className="w-full text-xs">
+                    <thead className="sticky top-0 bg-muted text-left text-[11px] font-bold uppercase text-muted-foreground">
+                      <tr>
+                        <th className="px-3 py-2.5">Salarié</th>
+                        <th className="px-3 py-2.5">Secteur / Chantier</th>
+                        <th className="px-3 py-2.5">Dernier échange</th>
+                        <th className="px-3 py-2.5">Ancienneté</th>
+                        <th className="px-3 py-2.5 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {unseenEmployees.map((s) => (
+                        <tr key={s.id} className="hover:bg-muted/30">
+                          <td className="px-3 py-2.5">
+                            <div className="font-bold text-foreground">{s.name}</div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {s.phone ? formatPhoneDisplay(s.phone) : 'Tél. non renseigné'} · {s.langue}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="font-semibold text-foreground">{s.secteur || '—'}</div>
+                            {s.chantier && <div className="text-[11px] text-muted-foreground">{s.chantier}</div>}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            {s.lastDate ? (
+                              <div>
+                                <div className="font-semibold text-foreground">{s.lastDate}</div>
+                                <div className="text-[11px] text-muted-foreground">{s.lastAnimatrice || s.lastTheme}</div>
+                              </div>
+                            ) : (
+                              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-bold text-amber-800">
+                                Jamais vu
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            {s.daysSince === null ? (
+                              <span className="text-[11px] font-bold text-amber-700">Aucun échange</span>
+                            ) : (
+                              <span className="rounded-full bg-red-500/10 px-2 py-0.5 text-[10.5px] font-bold text-red-700">
+                                {Math.floor(s.daysSince / 30)} mois ({s.daysSince} j)
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleSelectSalarie(s.id);
+                                setTab('compose');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600/10 px-2.5 py-1.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-600/20 cursor-pointer"
+                            >
+                              <MessageCircle className="h-3 w-3" />
+                              <span>Contacter</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* ==================== ONGLET 1 : NOUVEL ACCOMPAGNEMENT ==================== */}
           {tab === 'compose' && (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

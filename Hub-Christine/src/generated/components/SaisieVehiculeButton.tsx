@@ -17,9 +17,27 @@ const DEFAULT_PRESTATIONS = [
   'lavage', 'Parebrise', 'Réparation', 'Vidange'
 ];
 
+const CORE_INTERVENTION_MENUS = ['Entretien', 'Mécanique', 'Carrosserie'] as const;
+
 const DEFAULT_MENUS = [
-  'Contrôle visuel', 'Electricité', 'Entretien', 'fixe', 'Réparation', 'carburant'
+  'Entretien', 'Mécanique', 'Carrosserie', 'Réparation', 'fixe', 'Electricité', 'carburant', 'Contrôle visuel'
 ];
+
+function mergeMenusWithCore(list: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const c of CORE_INTERVENTION_MENUS) {
+    seen.add(c.toLowerCase());
+    out.push(c);
+  }
+  for (const item of list) {
+    const t = String(item || '').trim();
+    if (!t || seen.has(t.toLowerCase())) continue;
+    seen.add(t.toLowerCase());
+    out.push(t);
+  }
+  return out;
+}
 
 const field = 'h-11 w-full rounded-xl border border-input bg-background px-3.5 text-sm font-semibold outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors';
 const empty = {
@@ -156,7 +174,7 @@ export default function SaisieVehiculeButton() {
   const [menus, setMenus] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('hub_christine_menus');
-      return saved ? JSON.parse(saved) : DEFAULT_MENUS;
+      return saved ? mergeMenusWithCore(JSON.parse(saved)) : DEFAULT_MENUS;
     } catch {
       return DEFAULT_MENUS;
     }
@@ -195,9 +213,10 @@ export default function SaisieVehiculeButton() {
           } catch {}
         }
         if (opts.menus?.length) {
-          setMenus(opts.menus);
+          const merged = mergeMenusWithCore(opts.menus);
+          setMenus(merged);
           try {
-            localStorage.setItem('hub_christine_menus', JSON.stringify(opts.menus));
+            localStorage.setItem('hub_christine_menus', JSON.stringify(merged));
           } catch {}
         }
       })
