@@ -530,6 +530,8 @@ export interface SanitaireTourConfig {
   defaultTop6: string[];
   sectorTop6: Record<string, string[]>;
   formConfig: SanitaireFormConfig;
+  sectorFormConfig?: Record<string, SanitaireFormConfig>;
+  siteFormConfig?: Record<string, SanitaireFormConfig>;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -592,6 +594,8 @@ export async function saveSanitaireTourConfig(patch: {
   defaultTop6?: string[];
   sectorTop6?: Record<string, string[]>;
   formConfig?: SanitaireFormConfig;
+  sectorFormConfig?: Record<string, SanitaireFormConfig>;
+  siteFormConfig?: Record<string, SanitaireFormConfig>;
   updatedBy?: string;
 }): Promise<SanitaireTourConfig> {
   const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/config`, {

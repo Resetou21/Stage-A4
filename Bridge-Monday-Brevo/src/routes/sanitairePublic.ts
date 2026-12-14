@@ -196,6 +196,8 @@ export interface SanitaireTourConfig {
   defaultTop6: string[];
   sectorTop6: Record<string, string[]>;
   formConfig: SanitaireFormConfig;
+  sectorFormConfig: Record<string, SanitaireFormConfig>;
+  siteFormConfig: Record<string, SanitaireFormConfig>;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -215,6 +217,8 @@ const DEFAULT_TOUR_CONFIG: SanitaireTourConfig = {
   defaultTop6: [...TOP_6_PRIORITIES],
   sectorTop6: {},
   formConfig: { ...DEFAULT_FORM_CONFIG },
+  sectorFormConfig: {},
+  siteFormConfig: {},
   updatedAt: '',
 };
 
@@ -304,6 +308,32 @@ function normalizeFormConfig(raw: any): SanitaireFormConfig {
   };
 }
 
+function normalizeFormConfigMap(raw: any, uppercaseKeys = false): Record<string, SanitaireFormConfig> {
+  const out: Record<string, SanitaireFormConfig> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const cleanKey = uppercaseKeys ? String(k || '').trim().toUpperCase() : String(k || '').trim();
+    if (!cleanKey || !v || typeof v !== 'object') continue;
+    out[cleanKey] = normalizeFormConfig(v);
+  }
+  return out;
+}
+
+function resolveFormConfigForSite(
+  cfg: SanitaireTourConfig,
+  secteur: string,
+  code: string
+): { formConfig: SanitaireFormConfig; source: 'site' | 'sector' | 'global' } {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  if (cleanCode && cfg.siteFormConfig?.[cleanCode]) {
+    return { formConfig: cfg.siteFormConfig[cleanCode], source: 'site' };
+  }
+  if (secteur && cfg.sectorFormConfig?.[secteur]) {
+    return { formConfig: cfg.sectorFormConfig[secteur], source: 'sector' };
+  }
+  return { formConfig: cfg.formConfig || DEFAULT_FORM_CONFIG, source: 'global' };
+}
+
 async function loadTourConfig(): Promise<SanitaireTourConfig> {
   const st = getStorage();
   if (st) {
@@ -325,6 +355,8 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
           defaultTop6: defTop6,
           sectorTop6: raw.sectorTop6 && typeof raw.sectorTop6 === 'object' ? raw.sectorTop6 : {},
           formConfig: normalizeFormConfig(raw.formConfig),
+          sectorFormConfig: normalizeFormConfigMap(raw.sectorFormConfig, false),
+          siteFormConfig: normalizeFormConfigMap(raw.siteFormConfig, true),
           updatedAt: String(raw.updatedAt || ''),
           updatedBy: raw.updatedBy ? String(raw.updatedBy) : undefined,
         };
@@ -339,6 +371,8 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
       ...DEFAULT_TOUR_CONFIG,
       defaultTop6: [...TOP_6_PRIORITIES],
       formConfig: normalizeFormConfig(null),
+      sectorFormConfig: {},
+      siteFormConfig: {},
     }
   );
 }
@@ -964,6 +998,16 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
         ? normalizeFormConfig(body.formConfig)
         : prev.formConfig;
 
+    const sectorFormConfig =
+      body.sectorFormConfig && typeof body.sectorFormConfig === 'object'
+        ? normalizeFormConfigMap(body.sectorFormConfig, false)
+        : prev.sectorFormConfig || {};
+
+    const siteFormConfig =
+      body.siteFormConfig && typeof body.siteFormConfig === 'object'
+        ? normalizeFormConfigMap(body.siteFormConfig, true)
+        : prev.siteFormConfig || {};
+
     const nextCfg: SanitaireTourConfig = {
       customSectors,
       sectorDayDirections,
@@ -971,6 +1015,8 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
       defaultTop6,
       sectorTop6,
       formConfig,
+      sectorFormConfig,
+      siteFormConfig,
       updatedAt: new Date().toISOString(),
       updatedBy: body.updatedBy ? String(body.updatedBy).trim() : prev.updatedBy,
     };
@@ -1118,6 +1164,7 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
     const nextInLoop = rotatedAfterCurrent.find((s) => !doneCodes.has(s.code)) || null;
 
     const siteTop6 = getTop6ForSector(tourConfig, site.secteur);
+    const resolvedForm = resolveFormConfigForSite(tourConfig, site.secteur, site.code);
 
     return res.status(200).json({
       ok: true,
@@ -1134,7 +1181,8 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
       allowFreeTextAgent: resolvedAgents.config.allowFreeText,
       todayDirection,
       todayStartCode,
-      formConfig: tourConfig.formConfig,
+      formConfig: resolvedForm.formConfig,
+      formConfigSource: resolvedForm.source,
       expectedPassages,
       alreadyCompletedExpected,
       nextPassageNum,

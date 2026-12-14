@@ -204,10 +204,12 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [toursModalOpen, setToursModalOpen] = useState(false);
   const [savingToursConfig, setSavingToursConfig] = useState(false);
   const [newSectorInput, setNewSectorInput] = useState('');
+  const [showAddSectorBox, setShowAddSectorBox] = useState(false);
+  const [toursSelectedSector, setToursSelectedSector] = useState<string>('Pornichet');
+  const [toursSubTab, setToursSubTab] = useState<'planning' | 'ordre'>('planning');
   const [draftCustomSectors, setDraftCustomSectors] = useState<string[]>([]);
   const [draftDayDirs, setDraftDayDirs] = useState<Record<string, Partial<Record<DayKey, TourDirection>>>>({});
   const [draftDayStarts, setDraftDayStarts] = useState<Record<string, Partial<Record<DayKey, string>>>>({});
-  const [reorderSector, setReorderSector] = useState<string>('Saint-Nazaire');
   const [reorderingId, setReorderingId] = useState<string | null>(null);
 
   const [top6ModalOpen, setTop6ModalOpen] = useState(false);
@@ -216,9 +218,14 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [draftSectorTop6, setDraftSectorTop6] = useState<Record<string, string[]>>({});
   const [savingTop6, setSavingTop6] = useState(false);
 
-  // Modale Personnalisation du formulaire QR mobile (pour Émilie / Responsables de secteur)
+  // Modale Personnalisation du formulaire QR mobile (Global + Par tournée + Par sanitaire)
   const [formModalOpen, setFormModalOpen] = useState(false);
+  const [formScope, setFormScope] = useState<'global' | 'sector' | 'site'>('global');
+  const [formTargetSector, setFormTargetSector] = useState<string>('');
+  const [formTargetSiteCode, setFormTargetSiteCode] = useState<string>('');
   const [draftFormConfig, setDraftFormConfig] = useState<SanitaireFormConfig>({ ...DEFAULT_FORM_CONFIG });
+  const [draftSectorFormConfig, setDraftSectorFormConfig] = useState<Record<string, SanitaireFormConfig>>({});
+  const [draftSiteFormConfig, setDraftSiteFormConfig] = useState<Record<string, SanitaireFormConfig>>({});
   const [newAnomalyOpt, setNewAnomalyOpt] = useState('');
   const [newClosureOpt, setNewClosureOpt] = useState('');
   const [savingFormConfig, setSavingFormConfig] = useState(false);
@@ -304,45 +311,157 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     setDraftDayDirs(JSON.parse(JSON.stringify(tourConfig?.sectorDayDirections || {})));
     setDraftDayStarts(JSON.parse(JSON.stringify(tourConfig?.sectorDayStartCode || {})));
     const firstSec = allSectors[0] || 'Saint-Nazaire';
-    setReorderSector(firstSec);
+    setToursSelectedSector(firstSec);
+    setToursSubTab('planning');
+    setShowAddSectorBox(false);
     setNewSectorInput('');
     setToursModalOpen(true);
     void loadTourConfig();
   };
 
-  const openFormConfigModal = () => {
-    const cur = tourConfig?.formConfig || DEFAULT_FORM_CONFIG;
-    setDraftFormConfig({
-      anomalyOptions: [...(cur.anomalyOptions || DEFAULT_FORM_CONFIG.anomalyOptions)],
-      closureReasons: [...(cur.closureReasons || DEFAULT_FORM_CONFIG.closureReasons)],
-      showSdf: cur.showSdf !== false,
-      showTag: cur.showTag !== false,
-      showClosure: cur.showClosure !== false,
-      showPhoto: cur.showPhoto !== false,
-      showTop6: cur.showTop6 !== false,
-    });
+  const cloneFormCfg = (src?: SanitaireFormConfig): SanitaireFormConfig => {
+    const c = src || DEFAULT_FORM_CONFIG;
+    return {
+      anomalyOptions: [...(c.anomalyOptions || DEFAULT_FORM_CONFIG.anomalyOptions)],
+      closureReasons: [...(c.closureReasons || DEFAULT_FORM_CONFIG.closureReasons)],
+      showSdf: c.showSdf !== false,
+      showTag: c.showTag !== false,
+      showClosure: c.showClosure !== false,
+      showPhoto: c.showPhoto !== false,
+      showTop6: c.showTop6 !== false,
+    };
+  };
+
+  const openFormConfigModal = (opts?: { scope?: 'global' | 'sector' | 'site'; sector?: string; siteCode?: string }) => {
+    setDraftFormConfig(cloneFormCfg(tourConfig?.formConfig));
+    const secMap: Record<string, SanitaireFormConfig> = {};
+    for (const [k, v] of Object.entries(tourConfig?.sectorFormConfig || {})) {
+      secMap[k] = cloneFormCfg(v);
+    }
+    const siteMap: Record<string, SanitaireFormConfig> = {};
+    for (const [k, v] of Object.entries(tourConfig?.siteFormConfig || {})) {
+      siteMap[k.toUpperCase()] = cloneFormCfg(v);
+    }
+    setDraftSectorFormConfig(secMap);
+    setDraftSiteFormConfig(siteMap);
+    setFormScope(opts?.scope || 'global');
+    setFormTargetSector(opts?.sector || allSectors[0] || 'Saint-Nazaire');
+    setFormTargetSiteCode((opts?.siteCode || data?.sites[0]?.code || '').toUpperCase());
     setNewAnomalyOpt('');
     setNewClosureOpt('');
     setFormModalOpen(true);
     void loadTourConfig();
   };
 
+  // Config active dans l'éditeur Formulaire QR (selon la portée choisie : global / tournée / sanitaire)
+  const formEditorTarget = useMemo(() => {
+    if (formScope === 'global') {
+      return {
+        isCustomized: true,
+        inheritedFrom: null as string | null,
+        config: draftFormConfig,
+        targetLabel: 'toutes les tournées (Modèle global)',
+      };
+    }
+    if (formScope === 'sector') {
+      const sec = formTargetSector || allSectors[0] || '';
+      const own = sec ? draftSectorFormConfig[sec] : undefined;
+      return {
+        isCustomized: Boolean(own),
+        inheritedFrom: 'Modèle global',
+        config: own || draftFormConfig,
+        targetLabel: sec ? `la tournée ${sec}` : 'cette tournée',
+      };
+    }
+    const code = (formTargetSiteCode || '').toUpperCase();
+    const siteObj = (data?.sites || []).find((s) => s.code === code);
+    const own = code ? draftSiteFormConfig[code] : undefined;
+    const secCfg = siteObj?.secteur ? draftSectorFormConfig[siteObj.secteur] : undefined;
+    return {
+      isCustomized: Boolean(own),
+      inheritedFrom: secCfg ? `la tournée ${siteObj?.secteur}` : 'le Modèle global',
+      config: own || secCfg || draftFormConfig,
+      targetLabel: siteObj ? `${siteObj.code} — ${siteObj.name}` : code || 'ce sanitaire',
+    };
+  }, [formScope, formTargetSector, formTargetSiteCode, draftFormConfig, draftSectorFormConfig, draftSiteFormConfig, allSectors, data]);
+
+  const updateActiveFormConfig = (updater: (prev: SanitaireFormConfig) => SanitaireFormConfig) => {
+    if (formScope === 'global') {
+      setDraftFormConfig((prev) => updater(prev));
+      return;
+    }
+    if (formScope === 'sector') {
+      const sec = formTargetSector || allSectors[0] || '';
+      if (!sec) return;
+      setDraftSectorFormConfig((prev) => ({
+        ...prev,
+        [sec]: updater(prev[sec] ? cloneFormCfg(prev[sec]) : cloneFormCfg(draftFormConfig)),
+      }));
+      return;
+    }
+    const code = (formTargetSiteCode || '').toUpperCase();
+    if (!code) return;
+    const siteObj = (data?.sites || []).find((s) => s.code === code);
+    const base = (siteObj?.secteur && draftSectorFormConfig[siteObj.secteur]) || draftFormConfig;
+    setDraftSiteFormConfig((prev) => ({
+      ...prev,
+      [code]: updater(prev[code] ? cloneFormCfg(prev[code]) : cloneFormCfg(base)),
+    }));
+  };
+
+  const resetActiveFormOverride = () => {
+    if (formScope === 'sector' && formTargetSector) {
+      setDraftSectorFormConfig((prev) => {
+        const next = { ...prev };
+        delete next[formTargetSector];
+        return next;
+      });
+    } else if (formScope === 'site' && formTargetSiteCode) {
+      const code = formTargetSiteCode.toUpperCase();
+      setDraftSiteFormConfig((prev) => {
+        const next = { ...prev };
+        delete next[code];
+        return next;
+      });
+    }
+  };
+
   const handleSaveFormConfig = async () => {
     if (draftFormConfig.anomalyOptions.length === 0) {
-      showToast('err', 'Conservez au moins une anomalie dans la liste.');
+      showToast('err', 'Conservez au moins une anomalie dans le modèle global.');
       return;
+    }
+    for (const [sec, cfg] of Object.entries(draftSectorFormConfig)) {
+      if (cfg.anomalyOptions.length === 0) {
+        showToast('err', `Ajoutez au moins une anomalie pour la tournée ${sec}.`);
+        return;
+      }
+    }
+    for (const [code, cfg] of Object.entries(draftSiteFormConfig)) {
+      if (cfg.anomalyOptions.length === 0) {
+        showToast('err', `Ajoutez au moins une anomalie pour le sanitaire ${code}.`);
+        return;
+      }
     }
     setSavingFormConfig(true);
     try {
       const saved = await saveSanitaireTourConfig({
         formConfig: draftFormConfig,
+        sectorFormConfig: draftSectorFormConfig,
+        siteFormConfig: draftSiteFormConfig,
         updatedBy: currentUserName || 'Responsable de secteur',
       });
       setTourConfig(saved);
-      showToast('ok', 'Formulaire QR mobile personnalisé et actif immédiatement.');
+      const secCnt = Object.keys(draftSectorFormConfig).length;
+      const siteCnt = Object.keys(draftSiteFormConfig).length;
+      showToast(
+        'ok',
+        'Formulaire QR mobile enregistré',
+        `Actif en direct sur les QR Codes${secCnt + siteCnt > 0 ? ` (${secCnt} tournée(s) · ${siteCnt} site(s) perso)` : ''}.`
+      );
       setFormModalOpen(false);
     } catch (err: any) {
-      showToast('err', err?.message || 'Erreur lors de la sauvegarde du formulaire.');
+      showToast('err', 'Erreur lors de la sauvegarde du formulaire', err?.message);
     } finally {
       setSavingFormConfig(false);
     }
@@ -394,7 +513,21 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     if (!allSectorOptions.includes(clean)) {
       setDraftCustomSectors((prev) => Array.from(new Set([...prev, clean])));
     }
+    setToursSelectedSector(clean);
+    setShowAddSectorBox(false);
     setNewSectorInput('');
+  };
+
+  const setSectorAllDaysDir = (sec: string, mode: 'normal' | 'alternate') => {
+    const nextMap: Partial<Record<DayKey, TourDirection>> = {};
+    DAY_KEYS_ORDER.forEach((d, idx) => {
+      nextMap[d.key] = mode === 'alternate' && idx % 2 === 1 ? 'inverse' : 'normal';
+    });
+    setDraftDayDirs((prev) => ({ ...prev, [sec]: nextMap }));
+  };
+
+  const resetSectorDayStarts = (sec: string) => {
+    setDraftDayStarts((prev) => ({ ...prev, [sec]: {} }));
   };
 
   const handleRemoveCustomSectorDraft = (sec: string) => {
@@ -1329,11 +1462,14 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 </div>
 
                 <div
+                  onClick={() => setActiveTab('anomalies')}
+                  title="Voir les anomalies & fermetures en cours"
                   style={{
                     background: openAnomaliesCount > 0 ? '#FEF2F2' : '#FFFFFF',
                     border: `1px solid ${openAnomaliesCount > 0 ? '#FECACA' : '#E2E8F0'}`,
                     borderRadius: '15px',
                     padding: '14px 16px',
+                    cursor: 'pointer',
                   }}
                 >
                   <div style={{ fontSize: '11px', fontWeight: 800, color: '#64748B', textTransform: 'uppercase' }}>
@@ -1349,8 +1485,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                   >
                     {openAnomaliesCount}
                   </div>
-                  <div style={{ fontSize: '12px', color: '#64748B', marginTop: '4px' }}>
-                    Tableau {BOARD_SANITAIRE_ANOMALIES_ID}
+                  <div style={{ fontSize: '12px', color: openAnomaliesCount > 0 ? '#B91C1C' : '#64748B', marginTop: '4px', fontWeight: 700 }}>
+                    {openAnomaliesCount > 0 ? 'À suivre ou en cours · Voir ➔' : 'Aucune anomalie ouverte'}
                   </div>
                 </div>
               </div>
@@ -1377,10 +1513,10 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                   }}
                 >
                   <div style={{ fontSize: '14px', fontWeight: 800, color: '#0B2D48' }}>
-                    Feuille de route du jour ({tourSites.length} sanitaires affichés)
+                    Feuille de route — {todayDayInfo.dayLabel} ({tourSites.length} sanitaire{tourSites.length > 1 ? 's' : ''})
                   </div>
                   <div style={{ fontSize: '12px', color: '#64748B' }}>
-                    Cliquez sur « Tester QR » pour simuler un scan terrain (1er / 2e / 3e passage)
+                    Cliquez sur « Tester QR » pour voir le formulaire mobile exact de l’agent
                   </div>
                 </div>
 
@@ -1539,8 +1675,13 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
           {/* ================================================================
               TAB 2 : SANITAIRES & QR CODES
              ================================================================ */}
-          {activeTab === 'sanitaires' && (
+          {activeTab === 'sanitaires' && (() => {
+            const customFormCount =
+              Object.keys(tourConfig?.sectorFormConfig || {}).length +
+              Object.keys(tourConfig?.siteFormConfig || {}).length;
+            return (
             <div>
+              {/* Ligne 1 : Recherche, filtre secteur & actions principales */}
               <div
                 style={{
                   display: 'flex',
@@ -1548,7 +1689,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: '10px',
-                  marginBottom: '14px',
+                  marginBottom: '10px',
                 }}
               >
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', flex: 1 }}>
@@ -1584,86 +1725,6 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                  <button
-                    type="button"
-                    onClick={openToursModal}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '8px 13px',
-                      borderRadius: '10px',
-                      border: '1.5px solid #C7D2FE',
-                      background: '#EEF2FF',
-                      color: '#1E1B4B',
-                      fontSize: '12.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <MapPin size={15} />
-                    Tournées &amp; Sens
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openTop6Modal}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '8px 13px',
-                      borderRadius: '10px',
-                      border: '1.5px solid #FDE68A',
-                      background: '#FFFBEB',
-                      color: '#92400E',
-                      fontSize: '12.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Star size={15} />
-                    Priorités client
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openFormConfigModal}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '8px 13px',
-                      borderRadius: '10px',
-                      border: '1.5px solid #E9D5FF',
-                      background: '#FAF5FF',
-                      color: '#6B21A8',
-                      fontSize: '12.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <SlidersHorizontal size={15} />
-                    Formulaire QR
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openAgentsModal}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '8px 13px',
-                      borderRadius: '10px',
-                      border: '1.5px solid #B7D8EA',
-                      background: '#EBF6FC',
-                      color: '#0B2D48',
-                      fontSize: '12.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Users size={15} />
-                    Agents tournée{effectiveAgentsCount !== null ? ` (${effectiveAgentsCount})` : ''}
-                  </button>
                   <button
                     type="button"
                     onClick={() => void printQrCodesSheet(filteredSites)}
@@ -1707,6 +1768,113 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 </div>
               </div>
 
+              {/* Ligne 2 : Barre dédiée & ultra-lisible Réglages Responsable de Secteur */}
+              <div
+                style={{
+                  background: '#F8FAFC',
+                  border: '1px solid #E2E8F0',
+                  borderRadius: '13px',
+                  padding: '9px 12px',
+                  marginBottom: '14px',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                }}
+              >
+                <span style={{ fontSize: '11.5px', fontWeight: 900, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                  ⚙️ Réglages Responsable de Secteur
+                </span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px' }}>
+                  <button
+                    type="button"
+                    onClick={openToursModal}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '7px 12px',
+                      borderRadius: '9px',
+                      border: '1px solid #C7D2FE',
+                      background: '#FFFFFF',
+                      color: '#1E1B4B',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <MapPin size={14} color="#4F46E5" />
+                    Tournées, sens &amp; ordre
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openTop6Modal}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '7px 12px',
+                      borderRadius: '9px',
+                      border: '1px solid #FDE68A',
+                      background: '#FFFFFF',
+                      color: '#92400E',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Star size={14} color="#D97706" />
+                    Priorités client (Top 6)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openFormConfigModal()}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '7px 12px',
+                      borderRadius: '9px',
+                      border: '1px solid #E9D5FF',
+                      background: '#FFFFFF',
+                      color: '#6B21A8',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <SlidersHorizontal size={14} color="#7C3AED" />
+                    <span>Formulaire QR mobile</span>
+                    {customFormCount > 0 && (
+                      <span style={{ fontSize: '10px', fontWeight: 900, padding: '1px 6px', borderRadius: '999px', background: '#F3E8FF', color: '#6B21A8' }}>
+                        {customFormCount} perso
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openAgentsModal}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '7px 12px',
+                      borderRadius: '9px',
+                      border: '1px solid #B7D8EA',
+                      background: '#FFFFFF',
+                      color: '#0B2D48',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Users size={14} color="#0097D7" />
+                    Agents tournée{effectiveAgentsCount !== null ? ` (${effectiveAgentsCount})` : ''}
+                  </button>
+                </div>
+              </div>
+
               <div
                 style={{
                   display: 'grid',
@@ -1717,6 +1885,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 {filteredSites.map((s) => {
                   const isSaved = justSavedSiteId === s.id;
                   const isSavingStatut = updatingStatutSiteId === s.id;
+                  const hasSiteQrOverride = Boolean(tourConfig?.siteFormConfig?.[s.code.toUpperCase()]);
+                  const hasSectorQrOverride = Boolean(tourConfig?.sectorFormConfig?.[s.secteur]);
                   return (
                   <div
                     key={s.id}
@@ -1777,6 +1947,35 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                           <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '1px 7px', borderRadius: '999px', background: '#E0F2FE', color: '#0369A1' }}>
                             {s.secteur} · #{s.ordre}
                           </span>
+                          {(hasSiteQrOverride || hasSectorQrOverride) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openFormConfigModal({
+                                  scope: hasSiteQrOverride ? 'site' : 'sector',
+                                  sector: s.secteur,
+                                  siteCode: s.code,
+                                })
+                              }
+                              title={
+                                hasSiteQrOverride
+                                  ? 'Formulaire QR personnalisé pour ce sanitaire (cliquer pour modifier)'
+                                  : `Formulaire QR personnalisé pour la tournée ${s.secteur}`
+                              }
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 800,
+                                padding: '1px 7px',
+                                borderRadius: '999px',
+                                background: '#F3E8FF',
+                                color: '#6B21A8',
+                                border: '1px solid #E9D5FF',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              📝 {hasSiteQrOverride ? 'QR site' : 'QR tournée'}
+                            </button>
+                          )}
                         </div>
                         <div style={{ fontSize: '14px', fontWeight: 800, color: '#0B2D48', marginTop: '3px', lineHeight: 1.25 }}>
                           {s.name}
@@ -1917,7 +2116,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 })}
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* ================================================================
               TAB 3 : CAHIER DE LIAISON FO-COMMU003 (POINTAGE MENSUEL 1..31)
@@ -2601,32 +2801,62 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
               />
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setCreatingSite(false);
-                  setEditingSite(null);
-                }}
-                style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', background: '#fff', fontWeight: 700, cursor: 'pointer' }}
-              >
-                Annuler
-              </button>
-              <button
-                type="submit"
-                disabled={savingSite}
-                style={{
-                  padding: '9px 16px',
-                  borderRadius: '10px',
-                  border: 'none',
-                  background: 'linear-gradient(135deg, #0B2D48, #0097D7)',
-                  color: '#fff',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                }}
-              >
-                {savingSite ? 'Enregistrement...' : creatingSite ? 'Créer + générer QR' : 'Enregistrer'}
-              </button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <div>
+                {!creatingSite && editingSite && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = editingSite;
+                      setEditingSite(null);
+                      openFormConfigModal({ scope: 'site', sector: target.secteur, siteCode: target.code });
+                    }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '8px 11px',
+                      borderRadius: '10px',
+                      border: '1px solid #E9D5FF',
+                      background: '#FAF5FF',
+                      color: '#6B21A8',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <SlidersHorizontal size={13} />
+                    Formulaire QR de ce site
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingSite(false);
+                    setEditingSite(null);
+                  }}
+                  style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', background: '#fff', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSite}
+                  style={{
+                    padding: '9px 16px',
+                    borderRadius: '10px',
+                    border: 'none',
+                    background: 'linear-gradient(135deg, #0B2D48, #0097D7)',
+                    color: '#fff',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {savingSite ? 'Enregistrement...' : creatingSite ? 'Créer + générer QR' : 'Enregistrer'}
+                </button>
+              </div>
             </div>
           </form>
         </div>
@@ -3016,249 +3246,390 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
               </button>
             </div>
 
-            {/* 1. Ajouter une nouvelle tournée / secteur */}
-            <div style={{ marginBottom: '16px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
-                1. Ajouter une nouvelle tournée / secteur
-              </label>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                <input
-                  type="text"
-                  value={newSectorInput}
-                  onChange={(e) => setNewSectorInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddSectorDraft();
-                    }
-                  }}
-                  placeholder="Ex : Guérande, Saint-Nazaire Après-midi, Pornichet Été..."
-                  style={{ flex: 1, padding: '8px 11px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '13px', outline: 'none' }}
-                />
-                <button
-                  type="button"
-                  onClick={handleAddSectorDraft}
-                  disabled={!newSectorInput.trim()}
-                  style={{
-                    padding: '8px 14px',
-                    borderRadius: '10px',
-                    border: 'none',
-                    background: newSectorInput.trim() ? '#0097D7' : '#CBD5E1',
-                    color: '#FFFFFF',
-                    fontSize: '12.5px',
-                    fontWeight: 800,
-                    cursor: newSectorInput.trim() ? 'pointer' : 'not-allowed',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  + Ajouter tournée
-                </button>
-              </div>
-              {draftCustomSectors.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
-                  {draftCustomSectors.map((sec) => (
-                    <span
-                      key={sec}
+            {/* Barre de sélection de tournée (1 tournée à la fois = 10x plus lisible !) */}
+            {(() => {
+              const modalSectors = Array.from(new Set([...allSectors, ...draftCustomSectors]));
+              const activeSec = modalSectors.includes(toursSelectedSector)
+                ? toursSelectedSector
+                : modalSectors[0] || '';
+              const secSites = (data?.sites || [])
+                .filter((s) => s.secteur === activeSec)
+                .sort((a, b) => a.ordre - b.ordre || a.code.localeCompare(b.code));
+              const isCustomSec = draftCustomSectors.includes(activeSec);
+
+              return (
+                <>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginBottom: '12px' }}>
+                    {modalSectors.map((sec) => {
+                      const act = sec === activeSec;
+                      const cnt = (data?.sites || []).filter((s) => s.secteur === sec).length;
+                      return (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => setToursSelectedSector(sec)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '7px 12px',
+                            borderRadius: '999px',
+                            border: act ? '1.5px solid #0B2D48' : '1px solid #CBD5E1',
+                            background: act ? '#0B2D48' : '#F8FAFC',
+                            color: act ? '#FFFFFF' : '#334155',
+                            fontSize: '12.5px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <span>📍 {sec}</span>
+                          <span
+                            style={{
+                              fontSize: '10.5px',
+                              fontWeight: 900,
+                              padding: '1px 6px',
+                              borderRadius: '999px',
+                              background: act ? 'rgba(255,255,255,0.2)' : '#E2E8F0',
+                              color: act ? '#FFFFFF' : '#475569',
+                            }}
+                          >
+                            {cnt}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setShowAddSectorBox((v) => !v)}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
-                        gap: '5px',
-                        padding: '3px 9px',
+                        gap: '4px',
+                        padding: '7px 11px',
                         borderRadius: '999px',
-                        background: '#EEF2FF',
-                        border: '1px solid #C7D2FE',
-                        color: '#1E1B4B',
-                        fontSize: '11.5px',
+                        border: '1.5px dashed #0097D7',
+                        background: showAddSectorBox ? '#EBF6FC' : '#FFFFFF',
+                        color: '#0097D7',
+                        fontSize: '12px',
                         fontWeight: 800,
+                        cursor: 'pointer',
                       }}
                     >
-                      {sec}
+                      <Plus size={13} /> Nouvelle tournée
+                    </button>
+                  </div>
+
+                  {showAddSectorBox && (
+                    <div style={{ marginBottom: '12px', background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: '12px', padding: '11px 12px' }}>
+                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
+                        Nom de la nouvelle tournée / commune
+                      </label>
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <input
+                          type="text"
+                          value={newSectorInput}
+                          onChange={(e) => setNewSectorInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddSectorDraft();
+                            }
+                          }}
+                          placeholder="Ex : Guérande, La Baule Été, Saint-Nazaire Après-midi..."
+                          style={{ flex: 1, padding: '8px 11px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '13px', outline: 'none', background: '#FFFFFF' }}
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddSectorDraft}
+                          disabled={!newSectorInput.trim()}
+                          style={{
+                            padding: '8px 14px',
+                            borderRadius: '10px',
+                            border: 'none',
+                            background: newSectorInput.trim() ? '#0097D7' : '#CBD5E1',
+                            color: '#FFFFFF',
+                            fontSize: '12.5px',
+                            fontWeight: 800,
+                            cursor: newSectorInput.trim() ? 'pointer' : 'not-allowed',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          Créer
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Sous-onglets pour la tournée sélectionnée */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '12px', borderBottom: '1px solid #E2E8F0', paddingBottom: '10px' }}>
+                    <div style={{ display: 'flex', gap: '6px' }}>
                       <button
                         type="button"
-                        onClick={() => handleRemoveCustomSectorDraft(sec)}
-                        style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* 2. Sens de tournée par jour de la semaine (Lun..Dim) */}
-            <div style={{ marginBottom: '16px' }}>
-              <div style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
-                2. Sens automatique par jour de la semaine (aujourd’hui : {todayDayInfo.dayLabel})
-              </div>
-              <div style={{ fontSize: '11.5px', color: '#64748B', marginBottom: '8px' }}>
-                Cliquez sur un jour pour basculer entre <strong>⬇️ Normal (1 ➔ Fin)</strong> et <strong>⬆️ Inversé (Fin ➔ 1)</strong>. Le QR mobile s’adapte automatiquement chaque matin.
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {Array.from(new Set([...allSectors, ...draftCustomSectors])).map((sec) => (
-                  <div
-                    key={sec}
-                    style={{
-                      background: '#FFFFFF',
-                      border: '1px solid #E2E8F0',
-                      borderRadius: '12px',
-                      padding: '10px 12px',
-                    }}
-                  >
-                    <div style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48', marginBottom: '7px' }}>{sec}</div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '5px' }}>
-                      {DAY_KEYS_ORDER.map((d) => {
-                        const dir = draftDayDirs[sec]?.[d.key] || 'normal';
-                        const isInv = dir === 'inverse';
-                        const isToday = d.key === todayDayInfo.dayKey;
-                        return (
-                          <button
-                            key={d.key}
-                            type="button"
-                            onClick={() => toggleSectorDayDir(sec, d.key)}
-                            style={{
-                              padding: '6px 4px',
-                              borderRadius: '9px',
-                              cursor: 'pointer',
-                              border: isToday ? '2px solid #0097D7' : '1px solid #CBD5E1',
-                              background: isInv ? '#FEF3C7' : '#F0FDF4',
-                              color: isInv ? '#92400E' : '#065F46',
-                              fontSize: '11px',
-                              fontWeight: 800,
-                              textAlign: 'center',
-                            }}
-                          >
-                            <div>{d.short}</div>
-                            <div style={{ fontSize: '10px', marginTop: '2px' }}>{isInv ? '⬆️ Inv.' : '⬇️ Norm.'}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Point de départ (Début de boucle) optionnel par jour — comme chez Laurent */}
-                    {(() => {
-                      const secSites = (data?.sites || [])
-                        .filter((s) => s.secteur === sec)
-                        .sort((a, b) => a.ordre - b.ordre || a.code.localeCompare(b.code));
-                      if (secSites.length < 2) return null;
-                      return (
-                        <div style={{ marginTop: '9px', paddingTop: '8px', borderTop: '1px dashed #E2E8F0' }}>
-                          <div style={{ fontSize: '11px', fontWeight: 800, color: '#475569', marginBottom: '6px' }}>
-                            🏁 Sanitaire de départ (optionnel — fait démarrer la boucle à ce sanitaire) :
-                          </div>
-                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: '6px' }}>
-                            {DAY_KEYS_ORDER.map((d) => (
-                              <div key={d.key} style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                                <span style={{ fontSize: '11px', fontWeight: 800, color: d.key === todayDayInfo.dayKey ? '#0097D7' : '#64748B', minWidth: '28px' }}>
-                                  {d.short}
-                                </span>
-                                <div style={{ flex: 1 }}>
-                                  <FacilitySelect
-                                    value={draftDayStarts[sec]?.[d.key] || ''}
-                                    onChange={(val) => setSectorDayStart(sec, d.key, val)}
-                                    compact
-                                    minWidth="100%"
-                                    options={[
-                                      { value: '', label: 'Par défaut (#1)' },
-                                      ...secSites.map((st) => ({
-                                        value: st.code,
-                                        label: `#${st.ordre} ${st.name}`,
-                                      })),
-                                    ]}
-                                  />
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* 3. Réordonner les sanitaires d'une tournée (met à jour la colonne Ordre dans Monday) */}
-            <div style={{ marginBottom: '16px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
-                <div style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>
-                  3. Ordre de passage des sanitaires (sauvegarde directe dans Monday)
-                </div>
-                <FacilitySelect
-                  value={reorderSector}
-                  onChange={setReorderSector}
-                  options={allSectors.map((s) => ({ value: s, label: s }))}
-                  minWidth="180px"
-                  compact
-                />
-              </div>
-              {(() => {
-                const secSites = (data?.sites || [])
-                  .filter((s) => s.secteur === reorderSector)
-                  .sort((a, b) => a.ordre - b.ordre || a.code.localeCompare(b.code));
-                if (secSites.length === 0) {
-                  return <div style={{ fontSize: '12px', color: '#94A3B8', fontStyle: 'italic' }}>Aucun sanitaire dans cette tournée pour le moment.</div>;
-                }
-                return (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', maxHeight: '210px', overflowY: 'auto' }}>
-                    {secSites.map((st, idx) => (
-                      <div
-                        key={st.id}
+                        onClick={() => setToursSubTab('planning')}
                         style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '8px',
-                          background: '#FFFFFF',
-                          border: '1px solid #E2E8F0',
+                          padding: '7px 12px',
                           borderRadius: '9px',
-                          padding: '6px 10px',
+                          border: toursSubTab === 'planning' ? '1.5px solid #0097D7' : '1px solid #E2E8F0',
+                          background: toursSubTab === 'planning' ? '#EBF6FC' : '#FFFFFF',
+                          color: toursSubTab === 'planning' ? '#0B2D48' : '#64748B',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                          <span style={{ fontSize: '11.5px', fontWeight: 900, color: '#0097D7', minWidth: '24px' }}>#{st.ordre}</span>
-                          <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#0B2D48', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {st.name}
-                          </span>
+                        📅 Sens &amp; départ (Lun ➔ Dim)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setToursSubTab('ordre')}
+                        style={{
+                          padding: '7px 12px',
+                          borderRadius: '9px',
+                          border: toursSubTab === 'ordre' ? '1.5px solid #0097D7' : '1px solid #E2E8F0',
+                          background: toursSubTab === 'ordre' ? '#EBF6FC' : '#FFFFFF',
+                          color: toursSubTab === 'ordre' ? '#0B2D48' : '#64748B',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        ↕️ Ordre des sanitaires ({secSites.length})
+                      </button>
+                    </div>
+                    {isCustomSec && secSites.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveCustomSectorDraft(activeSec)}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: '8px',
+                          border: '1px solid #FECACA',
+                          background: '#FEF2F2',
+                          color: '#B91C1C',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Supprimer cette tournée vide
+                      </button>
+                    )}
+                  </div>
+
+                  {toursSubTab === 'planning' ? (
+                    <div style={{ marginBottom: '16px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+                        <div style={{ fontSize: '12px', color: '#475569' }}>
+                          Pour <strong>{activeSec}</strong> : 1 ligne = 1 jour (sens de parcours + sanitaire de départ optionnel).
                         </div>
-                        <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+                        <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                           <button
                             type="button"
-                            disabled={idx === 0 || reorderingId !== null}
-                            onClick={() => void handleMoveSiteOrder(secSites, idx, -1)}
-                            style={{
-                              padding: '4px 6px',
-                              borderRadius: '7px',
-                              border: '1px solid #CBD5E1',
-                              background: idx === 0 ? '#F1F5F9' : '#FFFFFF',
-                              color: idx === 0 ? '#94A3B8' : '#0B2D48',
-                              cursor: idx === 0 ? 'not-allowed' : 'pointer',
-                            }}
+                            onClick={() => setSectorAllDaysDir(activeSec, 'normal')}
+                            style={{ padding: '4px 9px', borderRadius: '8px', border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#334155', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
                           >
-                            <ArrowUp size={13} />
+                            Tout en Normal
                           </button>
                           <button
                             type="button"
-                            disabled={idx === secSites.length - 1 || reorderingId !== null}
-                            onClick={() => void handleMoveSiteOrder(secSites, idx, 1)}
-                            style={{
-                              padding: '4px 6px',
-                              borderRadius: '7px',
-                              border: '1px solid #CBD5E1',
-                              background: idx === secSites.length - 1 ? '#F1F5F9' : '#FFFFFF',
-                              color: idx === secSites.length - 1 ? '#94A3B8' : '#0B2D48',
-                              cursor: idx === secSites.length - 1 ? 'not-allowed' : 'pointer',
-                            }}
+                            onClick={() => setSectorAllDaysDir(activeSec, 'alternate')}
+                            style={{ padding: '4px 9px', borderRadius: '8px', border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#334155', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
                           >
-                            <ArrowDown size={13} />
+                            Alterner 1 jour / 2
                           </button>
+                          {secSites.length >= 2 && (
+                            <button
+                              type="button"
+                              onClick={() => resetSectorDayStarts(activeSec)}
+                              style={{ padding: '4px 9px', borderRadius: '8px', border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#64748B', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
+                            >
+                              Réinit. départs
+                            </button>
+                          )}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                );
-              })()}
-            </div>
+
+                      <div style={{ border: '1px solid #E2E8F0', borderRadius: '13px', overflow: 'visible', background: '#FFFFFF' }}>
+                        {DAY_KEYS_ORDER.map((d, idx) => {
+                          const dir = draftDayDirs[activeSec]?.[d.key] || 'normal';
+                          const isInv = dir === 'inverse';
+                          const isToday = d.key === todayDayInfo.dayKey;
+                          return (
+                            <div
+                              key={d.key}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                flexWrap: 'wrap',
+                                gap: '10px',
+                                padding: '9px 12px',
+                                borderTop: idx === 0 ? 'none' : '1px solid #F1F5F9',
+                                background: isToday ? '#F0F9FF' : idx % 2 === 0 ? '#FFFFFF' : '#FAFBFD',
+                                borderRadius:
+                                  idx === 0
+                                    ? '12px 12px 0 0'
+                                    : idx === DAY_KEYS_ORDER.length - 1
+                                      ? '0 0 12px 12px'
+                                      : 0,
+                              }}
+                            >
+                              {/* Colonne 1 : Jour */}
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: '125px' }}>
+                                <span style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48' }}>{d.label}</span>
+                                {isToday && (
+                                  <span style={{ fontSize: '10px', fontWeight: 900, padding: '1px 6px', borderRadius: '999px', background: '#0097D7', color: '#FFFFFF' }}>
+                                    Aujourd’hui
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Colonne 2 : Toggle Sens clair */}
+                              <button
+                                type="button"
+                                onClick={() => toggleSectorDayDir(activeSec, d.key)}
+                                style={{
+                                  minWidth: '155px',
+                                  padding: '6px 11px',
+                                  borderRadius: '9px',
+                                  cursor: 'pointer',
+                                  border: isInv ? '1px solid #FCD34D' : '1px solid #A7F3D0',
+                                  background: isInv ? '#FFFBEB' : '#ECFDF5',
+                                  color: isInv ? '#92400E' : '#065F46',
+                                  fontSize: '12px',
+                                  fontWeight: 800,
+                                  textAlign: 'center',
+                                }}
+                              >
+                                {isInv ? '⬆️ Inversé (Fin ➔ 1)' : '⬇️ Normal (1 ➔ Fin)'}
+                              </button>
+
+                              {/* Colonne 3 : Départ optionnel aligné sur la même ligne */}
+                              <div style={{ flex: '1 1 210px', minWidth: '190px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', whiteSpace: 'nowrap' }}>
+                                  🏁 Départ :
+                                </span>
+                                <div style={{ flex: 1 }}>
+                                  {secSites.length >= 2 ? (
+                                    <FacilitySelect
+                                      value={draftDayStarts[activeSec]?.[d.key] || ''}
+                                      onChange={(val) => setSectorDayStart(activeSec, d.key, val)}
+                                      compact
+                                      usePortal
+                                      minWidth="100%"
+                                      options={[
+                                        { value: '', label: 'Par défaut (#1)' },
+                                        ...secSites.map((st) => ({
+                                          value: st.code,
+                                          label: `#${st.ordre} ${st.name}`,
+                                        })),
+                                      ]}
+                                    />
+                                  ) : (
+                                    <span style={{ fontSize: '11.5px', color: '#94A3B8' }}>—</span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ marginBottom: '16px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
+                      <div style={{ fontSize: '12px', color: '#475569', marginBottom: '10px' }}>
+                        Ordre de passage pour <strong>{activeSec}</strong> (chaque clic sur ▲ / ▼ enregistre directement dans Monday).
+                      </div>
+                      {secSites.length === 0 ? (
+                        <div style={{ fontSize: '12.5px', color: '#94A3B8', fontStyle: 'italic', padding: '14px 4px', textAlign: 'center' }}>
+                          Aucun sanitaire rattaché à « {activeSec} » pour le moment.
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '300px', overflowY: 'auto' }}>
+                          {secSites.map((st, idx) => (
+                            <div
+                              key={st.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '10px',
+                                background: '#FFFFFF',
+                                border: '1px solid #E2E8F0',
+                                borderRadius: '10px',
+                                padding: '8px 11px',
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                                <span
+                                  style={{
+                                    width: '28px',
+                                    height: '26px',
+                                    borderRadius: '8px',
+                                    background: '#EBF6FC',
+                                    color: '#0B2D48',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    fontSize: '11.5px',
+                                    fontWeight: 900,
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  #{st.ordre}
+                                </span>
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {st.name}
+                                  </div>
+                                  <div style={{ fontSize: '11px', color: '#64748B' }}>
+                                    {st.code} · {st.passagesJourLabel}/j · {st.statut}
+                                  </div>
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0 || reorderingId !== null}
+                                  onClick={() => void handleMoveSiteOrder(secSites, idx, -1)}
+                                  title="Monter dans la tournée"
+                                  style={{
+                                    padding: '6px 8px',
+                                    borderRadius: '8px',
+                                    border: '1px solid #CBD5E1',
+                                    background: idx === 0 ? '#F1F5F9' : '#FFFFFF',
+                                    color: idx === 0 ? '#94A3B8' : '#0B2D48',
+                                    cursor: idx === 0 ? 'not-allowed' : 'pointer',
+                                  }}
+                                >
+                                  <ArrowUp size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === secSites.length - 1 || reorderingId !== null}
+                                  onClick={() => void handleMoveSiteOrder(secSites, idx, 1)}
+                                  title="Descendre dans la tournée"
+                                  style={{
+                                    padding: '6px 8px',
+                                    borderRadius: '8px',
+                                    border: '1px solid #CBD5E1',
+                                    background: idx === secSites.length - 1 ? '#F1F5F9' : '#FFFFFF',
+                                    color: idx === secSites.length - 1 ? '#94A3B8' : '#0B2D48',
+                                    cursor: idx === secSites.length - 1 ? 'not-allowed' : 'pointer',
+                                  }}
+                                >
+                                  <ArrowDown size={14} />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <button
@@ -3513,7 +3884,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                   📝 Personnaliser le formulaire QR mobile
                 </h3>
                 <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
-                  Émilie &amp; les Responsables de Secteur peuvent ajuster les boutons et blocs sans toucher au code.
+                  Réglez le modèle global, puis ajustez uniquement une tournée ou un sanitaire si besoin.
                 </div>
               </div>
               <button
@@ -3525,204 +3896,416 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
               </button>
             </div>
 
-            {/* 1. Puces d'anomalies */}
-            <div style={{ marginBottom: '14px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
-              <div style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
-                1. Boutons « Anomalies constatées » ({draftFormConfig.anomalyOptions.length})
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }}>
-                {draftFormConfig.anomalyOptions.map((opt) => (
-                  <span
-                    key={opt}
+            {/* Sélecteur de portée 3 niveaux (Global / Par tournée / Par sanitaire) */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' }}>
+              {(
+                [
+                  { id: 'global' as const, label: '🌍 Modèle global', count: null },
+                  { id: 'sector' as const, label: '📍 Par tournée', count: Object.keys(draftSectorFormConfig).length },
+                  { id: 'site' as const, label: '🚽 Par sanitaire', count: Object.keys(draftSiteFormConfig).length },
+                ]
+              ).map((tab) => {
+                const act = formScope === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setFormScope(tab.id);
+                      if (tab.id === 'sector' && !formTargetSector) setFormTargetSector(allSectors[0] || '');
+                      if (tab.id === 'site' && !formTargetSiteCode) setFormTargetSiteCode(data?.sites[0]?.code || '');
+                    }}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: '5px',
-                      padding: '4px 9px',
+                      gap: '6px',
+                      padding: '7px 12px',
                       borderRadius: '999px',
-                      background: '#FFFFFF',
-                      border: '1px solid #CBD5E1',
-                      color: '#0B2D48',
+                      border: act ? '1.5px solid #0B2D48' : '1px solid #CBD5E1',
+                      background: act ? '#0B2D48' : '#F8FAFC',
+                      color: act ? '#FFFFFF' : '#334155',
                       fontSize: '12px',
-                      fontWeight: 700,
+                      fontWeight: 800,
+                      cursor: 'pointer',
                     }}
                   >
-                    {opt}
+                    <span>{tab.label}</span>
+                    {tab.count !== null && tab.count > 0 && (
+                      <span
+                        style={{
+                          fontSize: '10px',
+                          fontWeight: 900,
+                          padding: '1px 6px',
+                          borderRadius: '999px',
+                          background: act ? 'rgba(255,255,255,0.22)' : '#F3E8FF',
+                          color: act ? '#FFFFFF' : '#6B21A8',
+                        }}
+                      >
+                        {tab.count} perso
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Menu cible si Par tournée ou Par sanitaire */}
+            {formScope === 'sector' && (
+              <div style={{ marginBottom: '12px' }}>
+                <FacilitySelect
+                  value={formTargetSector}
+                  onChange={setFormTargetSector}
+                  usePortal
+                  minWidth="100%"
+                  options={allSectors.map((sec) => ({
+                    value: sec,
+                    label: `📍 ${sec}`,
+                    badge: draftSectorFormConfig[sec] ? 'Perso' : 'Hérite global',
+                  }))}
+                />
+              </div>
+            )}
+            {formScope === 'site' && (
+              <div style={{ marginBottom: '12px' }}>
+                <FacilitySelect
+                  value={formTargetSiteCode}
+                  onChange={setFormTargetSiteCode}
+                  searchable
+                  usePortal
+                  minWidth="100%"
+                  options={(data?.sites || []).map((st) => ({
+                    value: st.code,
+                    label: `${st.code} · ${st.name} (${st.secteur})`,
+                    badge: draftSiteFormConfig[st.code.toUpperCase()]
+                      ? 'Perso site'
+                      : draftSectorFormConfig[st.secteur]
+                        ? 'Perso tournée'
+                        : 'Global',
+                  }))}
+                />
+              </div>
+            )}
+
+            {/* État d'héritage / activation pour une tournée ou un sanitaire */}
+            {formScope !== 'global' && !formEditorTarget.isCustomized ? (
+              <div
+                style={{
+                  marginBottom: '14px',
+                  background: '#F0F9FF',
+                  border: '1px solid #BAE6FD',
+                  borderRadius: '14px',
+                  padding: '16px',
+                  textAlign: 'center',
+                }}
+              >
+                <div style={{ fontSize: '13.5px', fontWeight: 900, color: '#0B2D48' }}>
+                  Hérite actuellement de « {formEditorTarget.inheritedFrom} »
+                </div>
+                <div style={{ fontSize: '12px', color: '#475569', marginTop: '4px', lineHeight: 1.45 }}>
+                  Aucune maintenance à faire : tant que vous ne personnalisez pas <strong>{formEditorTarget.targetLabel}</strong>, toute modification du modèle {formScope === 'site' ? 'parent' : 'global'} s’applique automatiquement ici.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => updateActiveFormConfig((prev) => ({ ...prev }))}
+                  style={{
+                    marginTop: '12px',
+                    padding: '9px 15px',
+                    borderRadius: '10px',
+                    border: 'none',
+                    background: '#7C3AED',
+                    color: '#FFFFFF',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  ✨ Créer un formulaire spécifique pour {formEditorTarget.targetLabel}
+                </button>
+              </div>
+            ) : (
+              <>
+                {formScope !== 'global' && (
+                  <div
+                    style={{
+                      marginBottom: '12px',
+                      padding: '9px 12px',
+                      borderRadius: '11px',
+                      background: '#FAF5FF',
+                      border: '1px solid #E9D5FF',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#6B21A8' }}>
+                      ✨ Personnalisation active pour <strong>{formEditorTarget.targetLabel}</strong>
+                    </span>
                     <button
                       type="button"
-                      onClick={() =>
-                        setDraftFormConfig((prev) => ({
-                          ...prev,
-                          anomalyOptions: prev.anomalyOptions.filter((x) => x !== opt),
-                        }))
-                      }
-                      style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                      onClick={resetActiveFormOverride}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid #FED7AA',
+                        background: '#FFF7ED',
+                        color: '#C2410C',
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
                     >
-                      <X size={12} />
+                      ↩️ Revenir à l’héritage
                     </button>
-                  </span>
-                ))}
-              </div>
-              <div style={{ display: 'flex', gap: '7px' }}>
-                <input
-                  type="text"
-                  value={newAnomalyOpt}
-                  onChange={(e) => setNewAnomalyOpt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const v = newAnomalyOpt.trim();
-                      if (v) {
-                        setDraftFormConfig((prev) => ({
+                  </div>
+                )}
+
+                {/* 1. Puces d'anomalies */}
+                <div style={{ marginBottom: '12px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
+                    1. Boutons « Anomalies constatées » ({formEditorTarget.config.anomalyOptions.length})
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }}>
+                    {formEditorTarget.config.anomalyOptions.map((opt) => (
+                      <span
+                        key={opt}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '4px 10px',
+                          borderRadius: '999px',
+                          background: '#FFFFFF',
+                          border: '1px solid #CBD5E1',
+                          color: '#0B2D48',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                        }}
+                      >
+                        {opt}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateActiveFormConfig((prev) => ({
+                              ...prev,
+                              anomalyOptions: prev.anomalyOptions.filter((x) => x !== opt),
+                            }))
+                          }
+                          style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', gap: '7px' }}>
+                    <input
+                      type="text"
+                      value={newAnomalyOpt}
+                      onChange={(e) => setNewAnomalyOpt(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const v = newAnomalyOpt.trim();
+                          if (v) {
+                            updateActiveFormConfig((prev) => ({
+                              ...prev,
+                              anomalyOptions: Array.from(new Set([...prev.anomalyOptions, v])),
+                            }));
+                            setNewAnomalyOpt('');
+                          }
+                        }
+                      }}
+                      placeholder="Ex : Douche plage HS, Sable au sol, Distributeur savon..."
+                      style={{ flex: 1, padding: '8px 10px', borderRadius: '9px', border: '1px solid #CBD5E1', fontSize: '12.5px', outline: 'none', background: '#FFFFFF' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const v = newAnomalyOpt.trim();
+                        if (!v) return;
+                        updateActiveFormConfig((prev) => ({
                           ...prev,
                           anomalyOptions: Array.from(new Set([...prev.anomalyOptions, v])),
                         }));
                         setNewAnomalyOpt('');
-                      }
-                    }
-                  }}
-                  placeholder="Ex : Distributeur savon, Serrure PMR, Sèche-mains..."
-                  style={{ flex: 1, padding: '7px 10px', borderRadius: '9px', border: '1px solid #CBD5E1', fontSize: '12.5px', outline: 'none' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const v = newAnomalyOpt.trim();
-                    if (!v) return;
-                    setDraftFormConfig((prev) => ({
-                      ...prev,
-                      anomalyOptions: Array.from(new Set([...prev.anomalyOptions, v])),
-                    }));
-                    setNewAnomalyOpt('');
-                  }}
-                  style={{ padding: '7px 12px', borderRadius: '9px', border: 'none', background: '#0097D7', color: '#fff', fontSize: '12px', fontWeight: 800, cursor: 'pointer' }}
-                >
-                  + Ajouter
-                </button>
-              </div>
-            </div>
+                      }}
+                      style={{ padding: '8px 12px', borderRadius: '9px', border: 'none', background: '#0097D7', color: '#fff', fontSize: '12px', fontWeight: 800, cursor: 'pointer' }}
+                    >
+                      + Ajouter
+                    </button>
+                  </div>
+                </div>
 
-            {/* 2. Motifs de fermeture */}
-            <div style={{ marginBottom: '14px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
-              <div style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
-                2. Motifs de fermeture ({draftFormConfig.closureReasons.length})
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }}>
-                {draftFormConfig.closureReasons.map((opt) => (
-                  <span
-                    key={opt}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '4px 9px',
-                      borderRadius: '999px',
-                      background: '#FEF2F2',
-                      border: '1px solid #FECACA',
-                      color: '#991B1B',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                    }}
-                  >
-                    {opt}
+                {/* 2. Motifs de fermeture */}
+                <div style={{ marginBottom: '12px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
+                    2. Motifs de fermeture ({formEditorTarget.config.closureReasons.length})
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '8px' }}>
+                    {formEditorTarget.config.closureReasons.map((opt) => (
+                      <span
+                        key={opt}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '4px 10px',
+                          borderRadius: '999px',
+                          background: '#FEF2F2',
+                          border: '1px solid #FECACA',
+                          color: '#991B1B',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                        }}
+                      >
+                        {opt}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateActiveFormConfig((prev) => ({
+                              ...prev,
+                              closureReasons: prev.closureReasons.filter((x) => x !== opt),
+                            }))
+                          }
+                          style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', gap: '7px' }}>
+                    <input
+                      type="text"
+                      value={newClosureOpt}
+                      onChange={(e) => setNewClosureOpt(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const v = newClosureOpt.trim();
+                          if (v) {
+                            updateActiveFormConfig((prev) => ({
+                              ...prev,
+                              closureReasons: Array.from(new Set([...prev.closureReasons, v])),
+                            }));
+                            setNewClosureOpt('');
+                          }
+                        }
+                      }}
+                      placeholder="Ex : Coupure d'eau, Inondation, Travaux mairie..."
+                      style={{ flex: 1, padding: '8px 10px', borderRadius: '9px', border: '1px solid #CBD5E1', fontSize: '12.5px', outline: 'none', background: '#FFFFFF' }}
+                    />
                     <button
                       type="button"
-                      onClick={() =>
-                        setDraftFormConfig((prev) => ({
-                          ...prev,
-                          closureReasons: prev.closureReasons.filter((x) => x !== opt),
-                        }))
-                      }
-                      style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <div style={{ display: 'flex', gap: '7px' }}>
-                <input
-                  type="text"
-                  value={newClosureOpt}
-                  onChange={(e) => setNewClosureOpt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const v = newClosureOpt.trim();
-                      if (v) {
-                        setDraftFormConfig((prev) => ({
+                      onClick={() => {
+                        const v = newClosureOpt.trim();
+                        if (!v) return;
+                        updateActiveFormConfig((prev) => ({
                           ...prev,
                           closureReasons: Array.from(new Set([...prev.closureReasons, v])),
                         }));
                         setNewClosureOpt('');
-                      }
-                    }
-                  }}
-                  placeholder="Ex : Coupure d'eau, Inondation, Travaux mairie..."
-                  style={{ flex: 1, padding: '7px 10px', borderRadius: '9px', border: '1px solid #CBD5E1', fontSize: '12.5px', outline: 'none' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const v = newClosureOpt.trim();
-                    if (!v) return;
-                    setDraftFormConfig((prev) => ({
-                      ...prev,
-                      closureReasons: Array.from(new Set([...prev.closureReasons, v])),
-                    }));
-                    setNewClosureOpt('');
-                  }}
-                  style={{ padding: '7px 12px', borderRadius: '9px', border: 'none', background: '#0097D7', color: '#fff', fontSize: '12px', fontWeight: 800, cursor: 'pointer' }}
-                >
-                  + Ajouter
-                </button>
-              </div>
-            </div>
+                      }}
+                      style={{ padding: '8px 12px', borderRadius: '9px', border: 'none', background: '#0097D7', color: '#fff', fontSize: '12px', fontWeight: 800, cursor: 'pointer' }}
+                    >
+                      + Ajouter
+                    </button>
+                  </div>
+                </div>
 
-            {/* 3. Blocs visibles sur le formulaire mobile */}
-            <div style={{ marginBottom: '14px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
-              <div style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '8px' }}>
-                3. Sections affichées sur le téléphone de l’agent
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '7px' }}>
-                {(
-                  [
-                    { key: 'showTop6', label: '⭐ Top 6 priorités client' },
-                    { key: 'showSdf', label: '👤 Interrupteur Présence SDF' },
-                    { key: 'showTag', label: '🎨 Bloc Tag / Graffiti (4 états)' },
-                    { key: 'showClosure', label: '🚨 Bloc Fermeture + Appel 02' },
-                    { key: 'showPhoto', label: '📷 Photo justificative' },
-                  ] as const
-                ).map((item) => (
-                  <label
-                    key={item.key}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '7px',
-                      padding: '7px 9px',
-                      borderRadius: '9px',
-                      background: '#FFFFFF',
-                      border: '1px solid #E2E8F0',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      color: '#0B2D48',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={draftFormConfig[item.key]}
-                      onChange={(e) =>
-                        setDraftFormConfig((prev) => ({ ...prev, [item.key]: e.target.checked }))
-                      }
-                      style={{ width: '15px', height: '15px', accentColor: '#0097D7' }}
-                    />
-                    {item.label}
-                  </label>
-                ))}
-              </div>
-            </div>
+                {/* 3. Blocs visibles sur le téléphone (interrupteurs modernes + aide claire) */}
+                <div style={{ marginBottom: '12px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '8px' }}>
+                    3. Sections visibles sur le téléphone de l’agent
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                    {(
+                      [
+                        { key: 'showTop6', label: '⭐ Priorités client (Top 6)', desc: 'Encart dépliable des points qualité attendus par le client' },
+                        { key: 'showSdf', label: '👤 Présence SDF constatée', desc: 'Interrupteur pour signaler une présence SDF dans le suivi terrain' },
+                        { key: 'showTag', label: '🎨 Bloc Tag / Graffiti (4 états)', desc: 'Pas de tag · Toujours présent · Nouveau tag · Tag enlevé' },
+                        { key: 'showClosure', label: '🚨 Fermeture du sanitaire + Appel 02', desc: 'Déclenche l’alerte client immédiate et affiche le bouton d’appel 02' },
+                        { key: 'showPhoto', label: '📷 Photo justificative (Caméra + Galerie)', desc: 'Permet de joindre une photo prise sur place ou depuis la galerie' },
+                      ] as const
+                    ).map((item) => {
+                      const on = formEditorTarget.config[item.key];
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() =>
+                            updateActiveFormConfig((prev) => ({ ...prev, [item.key]: !prev[item.key] }))
+                          }
+                          style={{
+                            width: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '12px',
+                            padding: '9px 11px',
+                            borderRadius: '10px',
+                            background: on ? '#FFFFFF' : '#F1F5F9',
+                            border: on ? '1px solid #B7D8EA' : '1px solid #E2E8F0',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            opacity: on ? 1 : 0.72,
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#0B2D48' }}>{item.label}</div>
+                            <div style={{ fontSize: '11px', color: '#64748B', marginTop: '1px' }}>{item.desc}</div>
+                          </div>
+                          <span
+                            style={{
+                              width: '40px',
+                              height: '22px',
+                              borderRadius: '999px',
+                              background: on ? '#10B981' : '#CBD5E1',
+                              position: 'relative',
+                              flexShrink: 0,
+                              transition: 'background 0.16s ease',
+                            }}
+                          >
+                            <span
+                              style={{
+                                position: 'absolute',
+                                top: '2px',
+                                left: on ? '20px' : '2px',
+                                width: '18px',
+                                height: '18px',
+                                borderRadius: '50%',
+                                background: '#FFFFFF',
+                                boxShadow: '0 1px 3px rgba(0,0,0,0.25)',
+                                transition: 'left 0.16s ease',
+                              }}
+                            />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Mini récapitulatif en direct */}
+                <div style={{ marginBottom: '14px', fontSize: '11.5px', color: '#475569', background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: '10px', padding: '8px 11px', fontWeight: 700 }}>
+                  📱 Rendu sur le téléphone ({formEditorTarget.targetLabel}) :{' '}
+                  <strong>{formEditorTarget.config.anomalyOptions.length} anomalies</strong> ·{' '}
+                  <strong>{formEditorTarget.config.closureReasons.length} motifs fermeture</strong> ·{' '}
+                  <strong>
+                    {[
+                      formEditorTarget.config.showTop6,
+                      formEditorTarget.config.showSdf,
+                      formEditorTarget.config.showTag,
+                      formEditorTarget.config.showClosure,
+                      formEditorTarget.config.showPhoto,
+                    ].filter(Boolean).length}
+                    /5 sections actives
+                  </strong>
+                </div>
+              </>
+            )}
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <button
