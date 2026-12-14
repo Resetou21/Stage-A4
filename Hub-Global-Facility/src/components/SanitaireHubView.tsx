@@ -301,6 +301,30 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     }
   }, [showToast]);
 
+  const allSectors = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...(data?.sites || []).map((s) => s.secteur),
+          ...(tourConfig?.customSectors || []),
+        ])
+      ),
+    [data, tourConfig]
+  );
+
+  const allSectorOptions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...SECTEUR_OPTIONS,
+          ...(data?.sites || []).map((s) => s.secteur),
+          ...(tourConfig?.customSectors || []),
+          ...draftCustomSectors,
+        ])
+      ),
+    [data, tourConfig, draftCustomSectors]
+  );
+
   const openAgentsModal = () => {
     setAgentsModalOpen(true);
     void loadAgentsConfig();
@@ -700,30 +724,6 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       setAgentsSaving(false);
     }
   };
-
-  const allSectors = useMemo(
-    () =>
-      Array.from(
-        new Set([
-          ...(data?.sites || []).map((s) => s.secteur),
-          ...(tourConfig?.customSectors || []),
-        ])
-      ),
-    [data, tourConfig]
-  );
-
-  const allSectorOptions = useMemo(
-    () =>
-      Array.from(
-        new Set([
-          ...SECTEUR_OPTIONS,
-          ...(data?.sites || []).map((s) => s.secteur),
-          ...(tourConfig?.customSectors || []),
-          ...draftCustomSectors,
-        ])
-      ),
-    [data, tourConfig, draftCustomSectors]
-  );
 
   const todayPassages = useMemo(
     () => (data?.passages || []).filter((p) => p.date === todayIso),
