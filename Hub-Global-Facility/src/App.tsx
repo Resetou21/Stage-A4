@@ -39,6 +39,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Target,
   Trash2,
   Truck,
   User,
@@ -104,6 +105,7 @@ import ProspectionBrevoHubView from './components/ProspectionBrevoHubView';
 import SalariesHubView from './components/SalariesHubView';
 import BdeseHubView from './components/BdeseHubView';
 import SanitaireHubView from './components/SanitaireHubView';
+import PlanActionHubView from './components/PlanActionHubView';
 import NewsHubView from './components/NewsHubView';
 import FinanceHubView from './components/FinanceHubView';
 import CommunicationStudioModal from './components/CommunicationStudioModal';
@@ -216,6 +218,7 @@ const VALID_VIEWS: ViewId[] = [
   'qhse_fiona',
   'bdese_rh',
   'tournee_sanitaire',
+  'plan_action',
 ];
 
 const getInitialView = (): ViewId => {
@@ -1058,6 +1061,27 @@ export default function App() {
     }
 
     if (IS_TEST_ENV) {
+      cards.push({
+        key: 'plan_action_test',
+        title: "Plan d'Action Inter-Services (TEST)",
+        description:
+          'Suivi transversal des actions décidées avec chaque service (RH, Communication, Plannings, Magasin, Véhicules & Matériel), historique de points & PDF.',
+        image: './images/hub-direction.jpg',
+        accentColor: '#0B2D48',
+        bgLight: '#EBF6FC',
+        menuLabel: "Plan d'Action",
+        defaultView: 'plan_action',
+        icon: Target,
+        items: [
+          {
+            id: 'plan_action',
+            title: "Plan d'Action Inter-Services (TEST)",
+            description: 'Qui fait quoi, pour quand, mode Point 1-to-1 par service & compte-rendu PDF',
+            icon: Target,
+          },
+        ],
+      });
+
       cards.push({
         key: 'tournee_sanitaire_test',
         title: 'Tournée Sanitaire (TEST)',
@@ -1938,6 +1962,7 @@ export default function App() {
     if (v === 'comm_interne') return 'Communication Interne';
     if (v === 'alertes_globales') return 'Tableau Alertes Global';
     if (v === 'tournee_sanitaire') return 'Tournée Sanitaire (TEST)';
+    if (v === 'plan_action') return "Plan d'Action Inter-Services (TEST)";
     for (const card of allHubCards) {
       const found = card.items.find((it) => it.id === v);
       if (found) return found.title;
@@ -4236,6 +4261,19 @@ export default function App() {
             <SanitaireHubView
               monday={monday}
               currentUserName={userName || firstName}
+            />
+          </div>
+        )}
+
+        {IS_TEST_ENV && currentView === 'plan_action' && (
+          <div className="hub-view-container" style={{ padding: '16px 24px', maxWidth: '1440px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
+            <PlanActionHubView
+              monday={monday}
+              userId={userId}
+              userName={userName || firstName}
+              userEmail={userEmail}
+              isAdmin={isAdmin}
+              isViewerAccount={isViewerAccount}
             />
           </div>
         )}

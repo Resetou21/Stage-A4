@@ -2,6 +2,12 @@ import { HubKey } from '../config/hubPermissions';
 import { UserHubPermissions } from './permissionsService';
 import { BOARD_INTERNAL_COMM_ID, fetchInternalCommPosts } from './internalCommService';
 import { fetchProspectionState } from './prospectionCampaignService';
+import {
+  BOARD_PLAN_ACTION_ID,
+  PLAN_ACTION_COLS,
+  diffDaysFromToday,
+  formatShortFrDate,
+} from './planActionService';
 
 export type InboxTab = 'todo' | 'mentions' | 'alerts';
 export type InboxSeverity = 'critical' | 'warning' | 'info' | 'success';
@@ -2177,6 +2183,182 @@ export async function fetchInboxFeed(
           }
         } catch (err) {
           console.warn('[Inbox] Scanner dynamique colonnes Personnes non disponible:', err);
+        }
+      })()
+    );
+  }
+
+  // Plan d'Action Inter-Services (TEST uniquement — silencieux si l'utilisateur n'est pas abonné au tableau privé)
+  if (import.meta.env.VITE_APP_ENV === 'test') {
+    tasks.push(
+      (async () => {
+        try {
+          const res: any = await monday.api(
+            `query ($boardId: [ID!]) {
+              boards(ids: $boardId) {
+                id
+                name
+                items_page(limit: 200) {
+                  items {
+                    id
+                    name
+                    updated_at
+                    column_values(ids: [
+                      "${PLAN_ACTION_COLS.service}",
+                      "${PLAN_ACTION_COLS.statut}",
+                      "${PLAN_ACTION_COLS.priorite}",
+                      "${PLAN_ACTION_COLS.responsable}",
+                      "${PLAN_ACTION_COLS.pilote}",
+                      "${PLAN_ACTION_COLS.demandeur}",
+                      "${PLAN_ACTION_COLS.echeance}",
+                      "${PLAN_ACTION_COLS.confidentiel}"
+                    ]) { id text value }
+                  }
+                }
+              }
+            }`,
+            { variables: { boardId: [String(BOARD_PLAN_ACTION_ID)] } }
+          );
+          const board = res?.data?.boards?.[0];
+          if (!board) return;
+
+          const rawItems: any[] = board.items_page?.items || [];
+          const emailLow = norm(userEmail);
+          const isDir =
+            isAdmin ||
+            emailLow.includes('vriviere') ||
+            emailLow.includes('lleroux') ||
+            emailLow.includes('gdaniel') ||
+            userNameNorm.includes('riviere') ||
+            userNameNorm.includes('leroux');
+
+          const overdueDetails: InboxAlertDetail[] = [];
+          const mySoonItems: Array<{
+            id: string;
+            name: string;
+            service: string;
+            echeance: string;
+            days: number;
+            updatedAt: string;
+          }> = [];
+
+          for (const it of rawItems) {
+            const cols = new Map<string, { text: string; value: string }>();
+            for (const c of it.column_values || []) {
+              cols.set(c.id, { text: String(c.text || '').trim(), value: String(c.value || '') });
+            }
+            const statut = norm(cols.get(PLAN_ACTION_COLS.statut)?.text || '');
+            if (statut === 'fait' || statut.includes('termin')) continue;
+
+            const service = cols.get(PLAN_ACTION_COLS.service)?.text || 'Inter-Services';
+            const respCol = cols.get(PLAN_ACTION_COLS.responsable);
+            const pilote = cols.get(PLAN_ACTION_COLS.pilote)?.text || '';
+            const demandeur = cols.get(PLAN_ACTION_COLS.demandeur)?.text || '';
+            const echeance = (cols.get(PLAN_ACTION_COLS.echeance)?.text || '').slice(0, 10);
+            const ownerDisplay = respCol?.text || pilote || 'Non attribué';
+
+            let respIds: string[] = [];
+            if (respCol?.value) {
+              try {
+                const parsed = JSON.parse(respCol.value);
+                if (Array.isArray(parsed?.personsAndTeams)) {
+                  respIds = parsed.personsAndTeams.filter((p: any) => p?.id).map((p: any) => String(p.id));
+                }
+              } catch {
+                // ignore
+              }
+            }
+
+            let isConf = false;
+            const confVal = cols.get(PLAN_ACTION_COLS.confidentiel)?.value || '';
+            if (confVal) {
+              try {
+                const parsed = JSON.parse(confVal);
+                isConf = Boolean(parsed?.checked === 'true' || parsed?.checked === true);
+              } catch {
+                // ignore
+              }
+            }
+
+            const ownerNorm = norm(`${ownerDisplay} ${pilote} ${demandeur}`);
+            const isMine =
+              Boolean(myUserId && respIds.includes(String(myUserId))) ||
+              (userNameNorm.length >= 3 && ownerNorm.includes(userNameNorm)) ||
+              (userFirstName.length >= 4 && ownerNorm.includes(userFirstName));
+
+            if (isConf && !isDir && !isMine) continue;
+
+            const days = diffDaysFromToday(echeance);
+            if (days !== null && days < 0) {
+              overdueDetails.push({
+                id: `pa_ov_${it.id}`,
+                title: String(it.name || '').trim(),
+                person: ownerDisplay,
+                meta: `${service} · Échéance ${formatShortFrDate(echeance)}`,
+                badge: `Retard ${Math.abs(days)} j`,
+                mondayItemId: String(it.id),
+                mondayBoardId: String(BOARD_PLAN_ACTION_ID),
+              });
+            }
+
+            if (isMine && days !== null && days <= 3) {
+              mySoonItems.push({
+                id: String(it.id),
+                name: String(it.name || '').trim(),
+                service,
+                echeance,
+                days,
+                updatedAt: String(it.updated_at || ''),
+              });
+            }
+          }
+
+          if (overdueDetails.length > 0) {
+            items.push({
+              id: `plan_action_overdue_${overdueDetails.length}`,
+              tab: 'alerts',
+              category: 'other',
+              severity: 'critical',
+              hubLabel: "Plan d'Action Inter-Services (TEST)",
+              sourceBoardName: String(board.name || "Plan d'Action Inter-Services"),
+              sourceBoardId: String(BOARD_PLAN_ACTION_ID),
+              title:
+                overdueDetails.length === 1
+                  ? `1 action inter-services en retard : ${overdueDetails[0].title}`
+                  : `${overdueDetails.length} actions inter-services en retard`,
+              subtitle: 'Échéance dépassée — à débloquer ou replanifier',
+              mondayBoardId: String(BOARD_PLAN_ACTION_ID),
+              targetView: 'plan_action',
+              count: overdueDetails.length,
+              details: overdueDetails,
+            });
+          }
+
+          mySoonItems.slice(0, 8).forEach((m) => {
+            items.push({
+              id: `plan_action_todo_${m.id}`,
+              tab: 'todo',
+              category: 'other',
+              severity: m.days < 0 ? 'critical' : 'warning',
+              hubLabel: `Plan d'Action · ${m.service}`,
+              sourceBoardName: String(board.name || "Plan d'Action Inter-Services"),
+              sourceBoardId: String(BOARD_PLAN_ACTION_ID),
+              title: m.name,
+              subtitle:
+                m.days < 0
+                  ? `En retard de ${Math.abs(m.days)} j (échéance ${formatShortFrDate(m.echeance)})`
+                  : m.days === 0
+                    ? `Échéance aujourd'hui (${formatShortFrDate(m.echeance)})`
+                    : `Échéance dans ${m.days} j (${formatShortFrDate(m.echeance)})`,
+              createdAt: m.updatedAt || undefined,
+              mondayItemId: m.id,
+              mondayBoardId: String(BOARD_PLAN_ACTION_ID),
+              targetView: 'plan_action',
+              isDirectAssignment: true,
+            });
+          });
+        } catch {
+          // Tableau privé non accessible à cet utilisateur
         }
       })()
     );
