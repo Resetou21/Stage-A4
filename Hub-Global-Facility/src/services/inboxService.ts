@@ -5,6 +5,7 @@ import { fetchProspectionState } from './prospectionCampaignService';
 import {
   BOARD_PLAN_ACTION_ID,
   PLAN_ACTION_COLS,
+  PLAN_ACTION_GROUPS,
   diffDaysFromToday,
   formatShortFrDate,
 } from './planActionService';
@@ -2203,6 +2204,7 @@ export async function fetchInboxFeed(
                     id
                     name
                     updated_at
+                    group { id }
                     column_values(ids: [
                       "${PLAN_ACTION_COLS.service}",
                       "${PLAN_ACTION_COLS.statut}",
@@ -2247,6 +2249,30 @@ export async function fetchInboxFeed(
             for (const c of it.column_values || []) {
               cols.set(c.id, { text: String(c.text || '').trim(), value: String(c.value || '') });
             }
+
+            // Groupe Points 1-to-1 : ne jamais mélanger avec les actions en retard, mais rappeler si point prévu aujourd'hui !
+            if (String(it.group?.id || '') === PLAN_ACTION_GROUPS.oneOnOne) {
+              const nextDate = (cols.get(PLAN_ACTION_COLS.echeance)?.text || '').slice(0, 10);
+              const dNext = diffDaysFromToday(nextDate);
+              if (dNext === 0) {
+                items.push({
+                  id: `plan_action_1on1_${it.id}`,
+                  tab: 'todo',
+                  category: 'other',
+                  severity: 'info',
+                  hubLabel: 'Points 1-to-1 (TEST)',
+                  sourceBoardName: String(board.name || "Plan d'Action Inter-Services"),
+                  sourceBoardId: String(BOARD_PLAN_ACTION_ID),
+                  title: `Point 1-to-1 prévu aujourd’hui avec ${String(it.name || '').trim()}`,
+                  subtitle: `${cols.get(PLAN_ACTION_COLS.service)?.text || 'Inter-Services'} · Cliquez pour ouvrir ses notes et actions`,
+                  mondayItemId: String(it.id),
+                  mondayBoardId: String(BOARD_PLAN_ACTION_ID),
+                  targetView: 'plan_action',
+                });
+              }
+              continue;
+            }
+
             const statut = norm(cols.get(PLAN_ACTION_COLS.statut)?.text || '');
             if (statut === 'fait' || statut.includes('termin')) continue;
 

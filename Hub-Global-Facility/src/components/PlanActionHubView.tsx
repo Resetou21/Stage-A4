@@ -1,29 +1,32 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Archive,
+  Building2,
   Calendar,
+  CalendarCheck2,
   Check,
-  CheckCircle2,
-  Clock,
+  ChevronDown,
+  ChevronRight,
   Download,
   ExternalLink,
+  FileText,
   Filter,
   History,
   List,
   Lock,
-  MessageSquarePlus,
-  PauseCircle,
-  PlayCircle,
+  MessageSquare,
+  Paperclip,
   Plus,
   Printer,
   RefreshCw,
+  Save,
   Search,
   Send,
   ShieldAlert,
   Sparkles,
   Target,
-  User,
+  Upload,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -31,27 +34,40 @@ import { toast } from 'sonner';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import { MondayDirectoryUser } from '../services/inboxService';
 import {
+  addDaysLocalIso,
   addPlanActionUpdate,
   archivePlanActionItem,
   BOARD_PLAN_ACTION_URL,
   canViewPlanActionItem,
+  CORE_PLAN_ACTION_SERVICES,
+  createOneOnOnePerson,
   createPlanActionItem,
+  doesActionMatchPerson,
   exportPlanActionCsv,
   fetchPlanActionData,
   formatDateTimeFr,
   formatShortFrDate,
+  formatWeekdayShortFr,
+  getAvatarColor,
   getPriorityMeta,
   getServiceMeta,
+  getStatusMeta,
+  getTodayLocalIso,
+  normStr,
+  ONE_ON_ONE_FREQUENCIES,
+  OneOnOnePerson,
   PLAN_ACTION_PRIORITIES,
-  PLAN_ACTION_SERVICES,
   PLAN_ACTION_STATUSES,
   PlanActionInput,
   PlanActionItem,
   PlanActionPriority,
-  PlanActionServiceName,
   PlanActionStatus,
   printPlanActionReport,
+  ServiceMeta,
+  suggestNextMeetingIso,
+  updateOneOnOnePerson,
   updatePlanActionItem,
+  uploadPlanActionFile,
 } from '../services/planActionService';
 
 interface PlanActionHubViewProps {
@@ -63,34 +79,31 @@ interface PlanActionHubViewProps {
   isViewerAccount?: boolean;
 }
 
+type MainTab = 'one_on_one' | 'actions' | 'services';
 type KpiQuickFilter = 'none' | 'overdue' | 'due_soon' | 'in_progress' | 'blocked' | 'done';
 type StatusFilterMode = 'active' | 'all' | PlanActionStatus;
-type ViewMode = 'list' | 'meeting';
 
-function normLow(s: string): string {
-  return (s || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
+interface SelectedPersonChip {
+  id?: string; // Monday user ID si compte Monday lié
+  name: string;
 }
 
 function getInitials(name: string): string {
-  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  const parts = (name || '').trim().split(/[\s/]+/).filter(Boolean);
   if (parts.length === 0) return '?';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
-function emptyDraft(defaultOwner: string, defaultService?: PlanActionServiceName): PlanActionInput {
+function emptyDraft(defaultDemandeur: string, defaultService = 'Parc véhicules'): PlanActionInput {
   return {
     name: '',
-    service: defaultService || 'Parc véhicules',
+    service: defaultService,
     statut: 'À faire',
     priorite: 'Normale',
     responsableIds: [],
     pilote: '',
-    demandeur: defaultOwner,
+    demandeur: defaultDemandeur,
     echeance: '',
     avancement: '',
     confidentiel: false,
@@ -111,32 +124,65 @@ export default function PlanActionHubView({
   const [errorMsg, setErrorMsg] = useState('');
 
   const [allItems, setAllItems] = useState<PlanActionItem[]>([]);
+  const [peopleMeetings, setPeopleMeetings] = useState<OneOnOnePerson[]>([]);
+  const [availableServices, setAvailableServices] = useState<ServiceMeta[]>(CORE_PLAN_ACTION_SERVICES);
   const [boardSubscribers, setBoardSubscribers] = useState<MondayDirectoryUser[]>([]);
   const [directoryUsers, setDirectoryUsers] = useState<MondayDirectoryUser[]>([]);
 
-  // Filtres & vue
+  // Navigation & Filtres
+  const [activeTab, setActiveTab] = useState<MainTab>('one_on_one');
   const [selectedService, setSelectedService] = useState<string>('ALL');
   const [kpiFilter, setKpiFilter] = useState<KpiQuickFilter>('none');
   const [statusFilter, setStatusFilter] = useState<StatusFilterMode>('active');
   const [priorityFilter, setPriorityFilter] = useState<string>('ALL');
   const [ownerFilter, setOwnerFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  const [viewMode, setViewMode] = useState<ViewMode>('list');
 
-  // Animations / états optimistes
+  // Onglet Points 1-to-1
+  const [selectedPersonId, setSelectedPersonId] = useState<string>('');
+  const [personNotesDraft, setPersonNotesDraft] = useState<string>('');
+  const [savingPersonMeta, setSavingPersonMeta] = useState(false);
+  const [showPersonHistory, setShowPersonHistory] = useState(false);
+  const [personShowDone, setPersonShowDone] = useState(false);
+  const [uploadingPersonFile, setUploadingPersonFile] = useState(false);
+
+  // Ajout express (1 ligne, sans modale)
+  const [quickTitle, setQuickTitle] = useState('');
+  const [quickDue, setQuickDue] = useState('');
+  const [quickService, setQuickService] = useState('Parc véhicules');
+  const [quickSubmitting, setQuickSubmitting] = useState(false);
+
+  // Ajout d'une nouvelle personne 1-to-1
+  const [addPersonOpen, setAddPersonOpen] = useState(false);
+  const [newPersonName, setNewPersonName] = useState('');
+  const [newPersonMondayId, setNewPersonMondayId] = useState('');
+  const [newPersonService, setNewPersonService] = useState('Plannings');
+  const [newPersonFreq, setNewPersonFreq] = useState('Hebdomadaire');
+  const [newPersonNextDate, setNewPersonNextDate] = useState(() => addDaysLocalIso(7));
+  const [creatingPerson, setCreatingPerson] = useState(false);
+
+  // États optimistes sur les cartes
   const [savingItemId, setSavingItemId] = useState<string | null>(null);
   const [justSavedId, setJustSavedId] = useState<string | null>(null);
 
-  // Modale Création / Détail & Historique
+  // Modale Création / Édition d'action (épurée!)
   const [modalOpen, setModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<PlanActionItem | null>(null);
   const [draft, setDraft] = useState<PlanActionInput>(() => emptyDraft(userName));
+  const [selectedPeople, setSelectedPeople] = useState<SelectedPersonChip[]>([]);
+  const [peopleSearch, setPeopleSearch] = useState('');
+  const [peoplePickerOpen, setPeoplePickerOpen] = useState(false);
+  const [addingCustomService, setAddingCustomService] = useState(false);
+  const [customServiceInput, setCustomServiceInput] = useState('');
+  const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
+  const [uploadingModalFile, setUploadingModalFile] = useState(false);
   const [submittingModal, setSubmittingModal] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
-
-  // Ajout de note de séance (Update Monday) dans la modale
   const [newUpdateText, setNewUpdateText] = useState('');
   const [sendingUpdate, setSendingUpdate] = useState(false);
+
+  const modalFileInputRef = useRef<HTMLInputElement>(null);
+  const personFileInputRef = useRef<HTMLInputElement>(null);
 
   const loadData = useCallback(
     async (silent = false) => {
@@ -147,6 +193,8 @@ export default function PlanActionHubView({
         const res = await fetchPlanActionData(monday);
         setAccessDenied(res.accessDenied);
         setAllItems(res.items);
+        setPeopleMeetings(res.peopleMeetings);
+        setAvailableServices(res.availableServices);
         setBoardSubscribers(res.boardSubscribers);
         setDirectoryUsers(res.directoryUsers);
       } catch (err: any) {
@@ -163,13 +211,31 @@ export default function PlanActionHubView({
     void loadData(false);
   }, [loadData]);
 
-  // 1. Filtrage confidentialité (les actions 🔒 ne sont visibles que par Direction/Admin/Pilote/Demandeur)
+  // Sélection automatique du premier interlocuteur 1-to-1
+  useEffect(() => {
+    if (peopleMeetings.length === 0) return;
+    if (!selectedPersonId || !peopleMeetings.some((p) => p.id === selectedPersonId)) {
+      setSelectedPersonId(peopleMeetings[0].id);
+    }
+  }, [peopleMeetings, selectedPersonId]);
+
+  const selectedPerson = useMemo(
+    () => peopleMeetings.find((p) => p.id === selectedPersonId) || null,
+    [peopleMeetings, selectedPersonId]
+  );
+
+  useEffect(() => {
+    setPersonNotesDraft(selectedPerson?.notes || '');
+    setShowPersonHistory(false);
+  }, [selectedPerson?.id, selectedPerson?.notes]);
+
+  // 1. Filtrage confidentialité
   const visibleItems = useMemo(() => {
     const viewer = { userId, userName, userEmail, isAdmin };
     return allItems.filter((item) => canViewPlanActionItem(item, viewer));
   }, [allItems, userId, userName, userEmail, isAdmin]);
 
-  // 2. KPI globaux (sur les actions visibles)
+  // 2. KPI globaux
   const kpis = useMemo(() => {
     let overdue = 0;
     let dueSoon = 0;
@@ -191,79 +257,67 @@ export default function PlanActionHubView({
     return { overdue, dueSoon, inProgress, blocked, done, active };
   }, [visibleItems]);
 
-  // 3. Compteurs par service (ouverts & retards)
+  // 3. Compteurs par service (dynamiques!)
   const serviceStats = useMemo(() => {
     const map = new Map<string, { open: number; overdue: number; total: number }>();
-    for (const s of PLAN_ACTION_SERVICES) {
-      map.set(s.value, { open: 0, overdue: 0, total: 0 });
+    for (const s of availableServices) {
+      map.set(normStr(s.value), { open: 0, overdue: 0, total: 0 });
     }
     for (const it of visibleItems) {
-      const cur = map.get(it.service) || { open: 0, overdue: 0, total: 0 };
+      const k = normStr(it.service);
+      const cur = map.get(k) || { open: 0, overdue: 0, total: 0 };
       cur.total++;
       if (!it.isDone) cur.open++;
       if (it.isOverdue) cur.overdue++;
-      map.set(it.service, cur);
+      map.set(k, cur);
     }
     return map;
-  }, [visibleItems]);
+  }, [visibleItems, availableServices]);
 
-  // 4. Liste des pilotes disponibles pour le filtre
-  const ownerOptions: FacilitySelectOption[] = useMemo(() => {
-    const set = new Set<string>();
-    for (const it of visibleItems) {
-      if (it.displayOwner && it.displayOwner !== 'Non attribué') {
-        set.add(it.displayOwner);
-      }
-    }
-    const sorted = Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
-    return [
-      { value: 'ALL', label: 'Tous les pilotes' },
-      { value: 'MINE', label: '⭐ Mes actions uniquement' },
-      ...sorted.map((name) => ({ value: name, label: name })),
-    ];
-  }, [visibleItems]);
-
-  // 5. Liste des utilisateurs Monday assignables dans le formulaire
-  const assignableUsers = useMemo(() => {
-    const map = new Map<string, MondayDirectoryUser>();
-    // Les abonnés du tableau en premier (100% éligibles Monday)
-    for (const u of boardSubscribers) map.set(u.id, u);
-    for (const u of directoryUsers) {
-      if (!map.has(u.id)) map.set(u.id, u);
-    }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
-  }, [boardSubscribers, directoryUsers]);
-
+  // 4. Utilisateurs Monday assignables (abonnés en premier)
   const subscriberIdsSet = useMemo(
     () => new Set(boardSubscribers.map((u) => u.id)),
     [boardSubscribers]
   );
 
-  const assignableUserOptions: FacilitySelectOption[] = useMemo(
-    () => [
-      { value: '', label: 'Aucun compte Monday (pilote texte libre)' },
-      ...assignableUsers.map((u) => ({
-        value: u.id,
-        label: u.name,
-        badge: subscriberIdsSet.has(u.id) ? 'Abonné' : undefined,
-      })),
-    ],
-    [assignableUsers, subscriberIdsSet]
-  );
+  const assignableUsers = useMemo(() => {
+    const map = new Map<string, MondayDirectoryUser>();
+    for (const u of boardSubscribers) map.set(u.id, u);
+    for (const u of directoryUsers) {
+      if (!map.has(u.id)) map.set(u.id, u);
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      const aSub = subscriberIdsSet.has(a.id) ? 0 : 1;
+      const bSub = subscriberIdsSet.has(b.id) ? 0 : 1;
+      if (aSub !== bSub) return aSub - bSub;
+      return a.name.localeCompare(b.name, 'fr');
+    });
+  }, [boardSubscribers, directoryUsers, subscriberIdsSet]);
 
-  const serviceOptions: FacilitySelectOption[] = useMemo(
-    () =>
-      PLAN_ACTION_SERVICES.map((s) => ({
-        value: s.value,
-        label: `${s.emoji} ${s.value}`,
-      })),
-    []
-  );
+  const filteredDirectoryForPicker = useMemo(() => {
+    const q = normStr(peopleSearch);
+    const chosenIds = new Set(selectedPeople.map((p) => p.id).filter(Boolean));
+    const chosenNames = new Set(selectedPeople.map((p) => normStr(p.name)));
+    return assignableUsers.filter((u) => {
+      if (chosenIds.has(u.id) || chosenNames.has(normStr(u.name))) return false;
+      if (!q) return true;
+      return normStr(`${u.name} ${u.email}`).includes(q);
+    });
+  }, [assignableUsers, peopleSearch, selectedPeople]);
 
-  const statusFormOptions: FacilitySelectOption[] = useMemo(
-    () => PLAN_ACTION_STATUSES.map((s) => ({ value: s.value, label: s.value })),
-    []
-  );
+  // 5. Options FacilitySelect
+  const ownerOptions: FacilitySelectOption[] = useMemo(() => {
+    const set = new Set<string>();
+    for (const it of visibleItems) {
+      for (const tok of it.ownerTokens) set.add(tok);
+    }
+    const sorted = Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
+    return [
+      { value: 'ALL', label: 'Toutes les personnes' },
+      { value: 'MINE', label: '⭐ Mes actions uniquement' },
+      ...sorted.map((name) => ({ value: name, label: name })),
+    ];
+  }, [visibleItems]);
 
   const statusFilterOptions: FacilitySelectOption[] = useMemo(
     () => [
@@ -277,8 +331,8 @@ export default function PlanActionHubView({
     [kpis.active, kpis.done, visibleItems.length]
   );
 
-  const priorityFormOptions: FacilitySelectOption[] = useMemo(
-    () => PLAN_ACTION_PRIORITIES.map((p) => ({ value: p.value, label: p.value })),
+  const statusSelectOptions: FacilitySelectOption[] = useMemo(
+    () => PLAN_ACTION_STATUSES.map((s) => ({ value: s.value, label: s.value })),
     []
   );
 
@@ -290,14 +344,38 @@ export default function PlanActionHubView({
     []
   );
 
-  // 6. Filtrage final des actions affichées
+  const serviceSelectOptions: FacilitySelectOption[] = useMemo(
+    () => availableServices.map((s) => ({ value: s.value, label: `${s.emoji} ${s.value}` })),
+    [availableServices]
+  );
+
+  const frequencySelectOptions: FacilitySelectOption[] = useMemo(
+    () => ONE_ON_ONE_FREQUENCIES.map((f) => ({ value: f, label: f })),
+    []
+  );
+
+  const mondayUserSelectOptions: FacilitySelectOption[] = useMemo(
+    () => [
+      { value: '', label: 'Nom libre (hors Monday ou non relié)' },
+      ...assignableUsers.map((u) => ({
+        value: u.id,
+        label: u.name,
+        badge: subscriberIdsSet.has(u.id) ? 'Abonné' : undefined,
+      })),
+    ],
+    [assignableUsers, subscriberIdsSet]
+  );
+
+  // 6. Actions filtrées pour les onglets "Toutes les actions" & "Par service"
   const filteredItems = useMemo(() => {
-    const q = normLow(searchQuery);
-    const myNorm = normLow(userName);
+    const q = normStr(searchQuery);
+    const myNorm = normStr(userName);
     const myFirst = myNorm.split(/\s+/)[0] || '';
 
     return visibleItems.filter((item) => {
-      if (selectedService !== 'ALL' && item.service !== selectedService) return false;
+      if (selectedService !== 'ALL' && normStr(item.service) !== normStr(selectedService)) {
+        return false;
+      }
 
       if (kpiFilter === 'overdue') {
         if (!item.isOverdue) return false;
@@ -324,19 +402,22 @@ export default function PlanActionHubView({
 
       if (ownerFilter === 'MINE') {
         const matchId = Boolean(userId && item.responsableIds.includes(String(userId)));
-        const ownerNorm = normLow(`${item.displayOwner} ${item.pilote} ${item.responsableNames}`);
+        const ownerNorm = normStr(`${item.displayOwner} ${item.pilote} ${item.responsableNames}`);
         const matchName = Boolean(
           (myNorm.length >= 3 && ownerNorm.includes(myNorm)) ||
             (myFirst.length >= 4 && ownerNorm.includes(myFirst))
         );
         if (!matchId && !matchName) return false;
       } else if (ownerFilter !== 'ALL') {
-        if (item.displayOwner !== ownerFilter) return false;
+        const target = normStr(ownerFilter);
+        if (!item.ownerTokens.some((t) => normStr(t) === target)) return false;
       }
 
       if (q) {
-        const hay = normLow(
-          `${item.name} ${item.service} ${item.displayOwner} ${item.pilote} ${item.demandeur} ${item.avancement} ${item.updates
+        const hay = normStr(
+          `${item.name} ${item.service} ${item.displayOwner} ${item.demandeur} ${item.avancement} ${item.attachments
+            .map((a) => a.name)
+            .join(' ')} ${item.updates
             .slice(0, 3)
             .map((u) => u.textBody)
             .join(' ')}`
@@ -358,43 +439,119 @@ export default function PlanActionHubView({
     userName,
   ]);
 
-  // 7. Regroupement par service pour le Mode Point 1-to-1
+  // 7. Regroupement dynamique par service
   const groupedByService = useMemo(() => {
-    const groups: Array<{
-      meta: ReturnType<typeof getServiceMeta>;
-      items: PlanActionItem[];
-      overdueCount: number;
-    }> = [];
-    for (const s of PLAN_ACTION_SERVICES) {
-      const list = filteredItems.filter((it) => it.service === s.value);
-      if (list.length > 0) {
-        groups.push({
-          meta: s,
-          items: list,
-          overdueCount: list.filter((it) => it.isOverdue).length,
-        });
-      }
+    const map = new Map<string, { meta: ServiceMeta; items: PlanActionItem[]; overdueCount: number }>();
+    for (const s of availableServices) {
+      map.set(normStr(s.value), { meta: s, items: [], overdueCount: 0 });
     }
-    return groups;
-  }, [filteredItems]);
+    for (const it of filteredItems) {
+      const k = normStr(it.service);
+      if (!map.has(k)) {
+        map.set(k, { meta: getServiceMeta(it.service), items: [], overdueCount: 0 });
+      }
+      const entry = map.get(k)!;
+      entry.items.push(it);
+      if (it.isOverdue) entry.overdueCount++;
+    }
+    return Array.from(map.values()).filter((g) => g.items.length > 0);
+  }, [filteredItems, availableServices]);
 
-  // Handlers modale
-  const openCreateModal = (presetService?: PlanActionServiceName) => {
+  // 8. Actions de la personne sélectionnée en 1-to-1
+  const selectedPersonActions = useMemo(() => {
+    if (!selectedPerson) return [];
+    const matched = visibleItems.filter((it) => doesActionMatchPerson(it, selectedPerson));
+    return personShowDone ? matched : matched.filter((it) => !it.isDone);
+  }, [selectedPerson, visibleItems, personShowDone]);
+
+  const personActionCounts = useMemo(() => {
+    const map = new Map<string, { open: number; overdue: number }>();
+    for (const p of peopleMeetings) {
+      let open = 0;
+      let overdue = 0;
+      for (const it of visibleItems) {
+        if (!doesActionMatchPerson(it, p)) continue;
+        if (!it.isDone) open++;
+        if (it.isOverdue) overdue++;
+      }
+      map.set(p.id, { open, overdue });
+    }
+    return map;
+  }, [peopleMeetings, visibleItems]);
+
+  // Helper pour enregistrer un nouveau service dynamiquement en local
+  const ensureServiceInState = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    setAvailableServices((prev) => {
+      if (prev.some((s) => normStr(s.value) === normStr(clean))) return prev;
+      return [...prev, getServiceMeta(clean)];
+    });
+  };
+
+  // --- Handlers Modale Action ---
+  const openCreateModal = (preset?: {
+    service?: string;
+    person?: OneOnOnePerson;
+    title?: string;
+    echeance?: string;
+  }) => {
     if (isViewerAccount) {
       toast.error('Compte observateur Monday : lecture seule.');
       return;
     }
-    const defaultSrv =
-      presetService ||
-      (selectedService !== 'ALL' ? (selectedService as PlanActionServiceName) : 'Parc véhicules');
+    const srv =
+      preset?.service ||
+      preset?.person?.service ||
+      (selectedService !== 'ALL' ? selectedService : availableServices[0]?.value || 'Parc véhicules');
+
+    const initialChips: SelectedPersonChip[] = [];
+    if (preset?.person) {
+      if (preset.person.personIds.length > 0) {
+        preset.person.personIds.forEach((pid) => {
+          const u = assignableUsers.find((x) => x.id === pid);
+          initialChips.push({ id: pid, name: u?.name || preset.person!.name });
+        });
+      } else {
+        initialChips.push({ name: preset.person.name });
+      }
+    }
+
     setEditingItem(null);
-    setDraft(emptyDraft(userName || 'Direction', defaultSrv));
+    setDraft({
+      ...emptyDraft(userName || 'Direction', srv),
+      name: preset?.title || '',
+      echeance: preset?.echeance || '',
+    });
+    setSelectedPeople(initialChips);
+    setPeopleSearch('');
+    setPeoplePickerOpen(false);
+    setAddingCustomService(false);
+    setCustomServiceInput('');
+    setQueuedFiles([]);
     setNewUpdateText('');
     setConfirmArchive(false);
     setModalOpen(true);
   };
 
   const openEditModal = (item: PlanActionItem) => {
+    const chips: SelectedPersonChip[] = [];
+    const usedNames = new Set<string>();
+
+    item.responsableIds.forEach((rid) => {
+      const u = assignableUsers.find((x) => x.id === rid);
+      const label = u?.name || item.responsableNames || 'Utilisateur Monday';
+      chips.push({ id: rid, name: label });
+      usedNames.add(normStr(label));
+    });
+
+    item.ownerTokens.forEach((tok) => {
+      if (!usedNames.has(normStr(tok))) {
+        chips.push({ name: tok });
+        usedNames.add(normStr(tok));
+      }
+    });
+
     setEditingItem(item);
     setDraft({
       name: item.name,
@@ -402,12 +559,18 @@ export default function PlanActionHubView({
       statut: item.statut,
       priorite: item.priorite,
       responsableIds: item.responsableIds,
-      pilote: item.pilote || item.responsableNames,
+      pilote: item.pilote,
       demandeur: item.demandeur,
       echeance: item.echeance,
       avancement: item.avancement,
       confidentiel: item.confidentiel,
     });
+    setSelectedPeople(chips);
+    setPeopleSearch('');
+    setPeoplePickerOpen(false);
+    setAddingCustomService(false);
+    setCustomServiceInput('');
+    setQueuedFiles([]);
     setNewUpdateText('');
     setConfirmArchive(false);
     setModalOpen(true);
@@ -416,10 +579,180 @@ export default function PlanActionHubView({
   const closeModal = () => {
     setModalOpen(false);
     setEditingItem(null);
+    setQueuedFiles([]);
+    setPeoplePickerOpen(false);
+    setAddingCustomService(false);
     setConfirmArchive(false);
     setNewUpdateText('');
   };
 
+  const addPersonChip = (chip: SelectedPersonChip) => {
+    const cleanName = chip.name.trim();
+    if (!cleanName) return;
+    setSelectedPeople((prev) => {
+      if (chip.id && prev.some((p) => p.id === chip.id)) return prev;
+      if (prev.some((p) => normStr(p.name) === normStr(cleanName))) return prev;
+      return [...prev, { ...chip, name: cleanName }];
+    });
+    setPeopleSearch('');
+  };
+
+  const removePersonChip = (idx: number) => {
+    setSelectedPeople((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleCreateCustomService = () => {
+    const clean = customServiceInput.trim();
+    if (!clean) return;
+    ensureServiceInState(clean);
+    setDraft((d) => ({ ...d, service: clean }));
+    setCustomServiceInput('');
+    setAddingCustomService(false);
+    toast.success(`Service « ${clean} » prêt — sera ajouté automatiquement sur Monday`);
+  };
+
+  const handleModalFilePick = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const picked = Array.from(files);
+
+    // En édition d'une action existante : upload direct vers Monday !
+    if (editingItem) {
+      if (isViewerAccount) {
+        toast.error('Compte observateur Monday : lecture seule.');
+        return;
+      }
+      setUploadingModalFile(true);
+      let okCount = 0;
+      const added: PlanActionItem['attachments'] = [];
+      for (const f of picked) {
+        const uploaded = await uploadPlanActionFile(monday, editingItem.id, f);
+        if (uploaded) {
+          okCount++;
+          added.push(uploaded);
+        } else {
+          toast.error(`Impossible d'envoyer « ${f.name} » sur Monday.`);
+        }
+      }
+      if (okCount > 0) {
+        const nextItem: PlanActionItem = {
+          ...editingItem,
+          attachments: [...editingItem.attachments, ...added],
+        };
+        setEditingItem(nextItem);
+        setAllItems((prev) => prev.map((it) => (it.id === editingItem.id ? nextItem : it)));
+        toast.success(`${okCount} fichier${okCount > 1 ? 's' : ''} joint${okCount > 1 ? 's' : ''} sur Monday`);
+      }
+      setUploadingModalFile(false);
+      return;
+    }
+
+    // En création : file d'attente envoyée juste après la création de l'item
+    setQueuedFiles((prev) => [...prev, ...picked]);
+  };
+
+  const handleSubmitModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isViewerAccount) {
+      toast.error('Compte observateur Monday : lecture seule.');
+      return;
+    }
+    if (!draft.name.trim()) {
+      toast.error("Indiquez l'intitulé de l'action.");
+      return;
+    }
+
+    // Si l'utilisateur a tapé un nom dans le champ personnes sans appuyer sur Entrée, on l'inclut !
+    const finalPeople = [...selectedPeople];
+    const leftover = peopleSearch.trim();
+    if (leftover && !finalPeople.some((p) => normStr(p.name) === normStr(leftover))) {
+      const exactUser = assignableUsers.find((u) => normStr(u.name) === normStr(leftover));
+      finalPeople.push(exactUser ? { id: exactUser.id, name: exactUser.name } : { name: leftover });
+    }
+
+    const responsableIds = finalPeople.map((p) => p.id).filter(Boolean) as string[];
+    const piloteText = finalPeople.map((p) => p.name).join(', ');
+    const payload: PlanActionInput = {
+      ...draft,
+      responsableIds,
+      pilote: piloteText,
+      demandeur: draft.demandeur || userName || 'Direction',
+    };
+
+    ensureServiceInState(payload.service);
+    setSubmittingModal(true);
+    try {
+      if (editingItem) {
+        await updatePlanActionItem(monday, editingItem.id, payload, editingItem.groupId);
+        toast.success('Action enregistrée sur Monday');
+      } else {
+        const res = await createPlanActionItem(monday, payload, assignableUsers, queuedFiles);
+        if (res.failedFiles.length > 0) {
+          toast.warning(
+            `Action créée, mais échec d'envoi pour : ${res.failedFiles.join(', ')}`
+          );
+        } else if (res.uploadedCount > 0) {
+          toast.success(
+            `Action créée avec ${res.uploadedCount} pièce${res.uploadedCount > 1 ? 's' : ''} jointe${res.uploadedCount > 1 ? 's' : ''} !`
+          );
+        } else {
+          toast.success(`Action ajoutée (${payload.service})`);
+        }
+      }
+      closeModal();
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Impossible d'enregistrer l'action.");
+    } finally {
+      setSubmittingModal(false);
+    }
+  };
+
+  // --- Ajout express (1 ligne, zéro modale!) ---
+  const handleQuickAdd = async (forPerson?: OneOnOnePerson) => {
+    if (isViewerAccount) {
+      toast.error('Compte observateur Monday : lecture seule.');
+      return;
+    }
+    const cleanTitle = quickTitle.trim();
+    if (!cleanTitle || quickSubmitting) return;
+
+    const srv = forPerson
+      ? forPerson.service
+      : selectedService !== 'ALL'
+        ? selectedService
+        : quickService;
+    const payload: PlanActionInput = {
+      name: cleanTitle,
+      service: srv,
+      statut: 'À faire',
+      priorite: 'Normale',
+      responsableIds: forPerson?.personIds || [],
+      pilote: forPerson ? forPerson.name : '',
+      demandeur: userName || 'Direction',
+      echeance: quickDue,
+      avancement: '',
+      confidentiel: false,
+    };
+
+    setQuickSubmitting(true);
+    try {
+      await createPlanActionItem(monday, payload, assignableUsers);
+      setQuickTitle('');
+      setQuickDue('');
+      toast.success(
+        forPerson
+          ? `Action ajoutée pour ${forPerson.name}`
+          : `Action ajoutée dans ${srv}`
+      );
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Impossible d'ajouter l'action.");
+    } finally {
+      setQuickSubmitting(false);
+    }
+  };
+
+  // --- Handlers Statut rapide sur les cartes ---
   const handleQuickStatusChange = async (item: PlanActionItem, nextStatus: PlanActionStatus) => {
     if (isViewerAccount) {
       toast.error('Compte observateur Monday : lecture seule.');
@@ -441,6 +774,7 @@ export default function PlanActionHubView({
               isOverdue: !isNowDone && it.daysUntilDue !== null && it.daysUntilDue < 0,
               isDueSoon:
                 !isNowDone && it.daysUntilDue !== null && it.daysUntilDue >= 0 && it.daysUntilDue <= 7,
+              dateCloture: isNowDone ? getTodayLocalIso() : '',
             }
           : it
       )
@@ -449,42 +783,13 @@ export default function PlanActionHubView({
     try {
       await updatePlanActionItem(monday, item.id, { statut: nextStatus }, item.groupId);
       setJustSavedId(item.id);
-      window.setTimeout(() => setJustSavedId((cur) => (cur === item.id ? null : cur)), 1400);
-      toast.success(`« ${item.name.slice(0, 48)} » passé en « ${nextStatus} »`);
+      window.setTimeout(() => setJustSavedId((cur) => (cur === item.id ? null : cur)), 1300);
+      toast.success(`« ${item.name.slice(0, 44)} » → ${nextStatus}`);
     } catch (err: any) {
       setAllItems(prevItems);
       toast.error(err?.message || 'Erreur lors de la mise à jour du statut.');
     } finally {
       setSavingItemId(null);
-    }
-  };
-
-  const handleSubmitModal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isViewerAccount) {
-      toast.error('Compte observateur Monday : lecture seule.');
-      return;
-    }
-    if (!draft.name.trim()) {
-      toast.error("Indiquez l'intitulé de l'action.");
-      return;
-    }
-
-    setSubmittingModal(true);
-    try {
-      if (editingItem) {
-        await updatePlanActionItem(monday, editingItem.id, draft, editingItem.groupId);
-        toast.success('Action mise à jour sur Monday');
-      } else {
-        await createPlanActionItem(monday, draft, assignableUsers);
-        toast.success(`Action ajoutée au service ${draft.service}`);
-      }
-      closeModal();
-      await loadData(true);
-    } catch (err: any) {
-      toast.error(err?.message || "Impossible d'enregistrer l'action.");
-    } finally {
-      setSubmittingModal(false);
     }
   };
 
@@ -504,7 +809,7 @@ export default function PlanActionHubView({
       setEditingItem(updatedItem);
       setAllItems((prev) => prev.map((it) => (it.id === editingItem.id ? updatedItem : it)));
       setNewUpdateText('');
-      toast.success('Point d’avancement ajouté à l’historique Monday');
+      toast.success('Note ajoutée à l’historique Monday');
     } catch (err: any) {
       toast.error(err?.message || "Impossible d'enregistrer le commentaire.");
     } finally {
@@ -527,8 +832,130 @@ export default function PlanActionHubView({
     }
   };
 
+  // --- Handlers Points 1-to-1 ---
+  const handleSavePersonPatch = async (
+    person: OneOnOnePerson,
+    patch: { prochainPoint?: string; frequence?: string; notes?: string; service?: string },
+    successMsg?: string
+  ) => {
+    if (isViewerAccount) {
+      toast.error('Compte observateur Monday : lecture seule.');
+      return;
+    }
+    setSavingPersonMeta(true);
+    try {
+      await updateOneOnOnePerson(monday, person.id, patch);
+      setPeopleMeetings((prev) =>
+        prev.map((p) => {
+          if (p.id !== person.id) return p;
+          const nextDate = patch.prochainPoint !== undefined ? patch.prochainPoint : p.prochainPoint;
+          return {
+            ...p,
+            ...patch,
+            prochainPoint: nextDate,
+          };
+        })
+      );
+      if (successMsg) toast.success(successMsg);
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || 'Erreur lors de la sauvegarde du point 1-to-1.');
+    } finally {
+      setSavingPersonMeta(false);
+    }
+  };
+
+  const handleCompleteOneOnOne = async (person: OneOnOnePerson) => {
+    if (isViewerAccount) {
+      toast.error('Compte observateur Monday : lecture seule.');
+      return;
+    }
+    setSavingPersonMeta(true);
+    try {
+      const todayIso = getTodayLocalIso();
+      const suggestedNext = suggestNextMeetingIso(person.frequence);
+      const memoClean = personNotesDraft.trim();
+
+      // 1. Archive le mémo du jour dans l'historique Monday (Updates) pour ne jamais rien perdre !
+      const summaryLine = `✅ Point 1-to-1 effectué le ${formatShortFrDate(todayIso)}${
+        memoClean ? `\n\n${memoClean}` : ' (aucune note saisie)'
+      }`;
+      await addPlanActionUpdate(monday, person.id, summaryLine);
+
+      // 2. Met à jour la date du dernier point, le mémo et décale automatiquement le prochain point
+      await updateOneOnOnePerson(monday, person.id, {
+        dernierPoint: todayIso,
+        prochainPoint: suggestedNext || person.prochainPoint,
+        notes: memoClean,
+      });
+
+      toast.success(
+        suggestedNext
+          ? `Point validé ! Prochain point planifié le ${formatShortFrDate(suggestedNext)}`
+          : 'Point validé et archivé dans l’historique !'
+      );
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || 'Impossible de valider le point.');
+    } finally {
+      setSavingPersonMeta(false);
+    }
+  };
+
+  const handlePersonFilePick = async (files: FileList | null) => {
+    if (!files || files.length === 0 || !selectedPerson || isViewerAccount) return;
+    setUploadingPersonFile(true);
+    let okCount = 0;
+    for (const f of Array.from(files)) {
+      const up = await uploadPlanActionFile(monday, selectedPerson.id, f);
+      if (up) okCount++;
+      else toast.error(`Impossible d'envoyer « ${f.name} »`);
+    }
+    if (okCount > 0) {
+      toast.success(`${okCount} document${okCount > 1 ? 's' : ''} joint${okCount > 1 ? 's' : ''} au point de ${selectedPerson.name}`);
+      await loadData(true);
+    }
+    setUploadingPersonFile(false);
+  };
+
+  const handleCreatePerson = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isViewerAccount) return;
+    const cleanName = newPersonName.trim();
+    if (!cleanName) {
+      toast.error('Indiquez le nom de la personne.');
+      return;
+    }
+    setCreatingPerson(true);
+    try {
+      ensureServiceInState(newPersonService);
+      const newId = await createOneOnOnePerson(monday, {
+        name: cleanName,
+        service: newPersonService,
+        personIds: newPersonMondayId ? [newPersonMondayId] : [],
+        frequence: newPersonFreq,
+        prochainPoint: newPersonNextDate,
+        notes: '',
+      });
+      toast.success(`${cleanName} ajouté à vos points 1-to-1`);
+      setAddPersonOpen(false);
+      setNewPersonName('');
+      setNewPersonMondayId('');
+      await loadData(true);
+      if (newId) setSelectedPersonId(newId);
+    } catch (err: any) {
+      toast.error(err?.message || "Impossible d'ajouter cette personne.");
+    } finally {
+      setCreatingPerson(false);
+    }
+  };
+
   const handleToggleKpi = (target: KpiQuickFilter) => {
-    setKpiFilter((prev) => (prev === target ? 'none' : target));
+    const next = kpiFilter === target ? 'none' : target;
+    setKpiFilter(next);
+    if (next !== 'none' && activeTab === 'one_on_one') {
+      setActiveTab('actions');
+    }
   };
 
   const resetFilters = () => {
@@ -548,138 +975,11 @@ export default function PlanActionHubView({
     ownerFilter !== 'ALL' ||
     searchQuery.trim().length > 0;
 
-  const handlePrintReport = () => {
-    const scopeLabel =
-      selectedService === 'ALL'
-        ? 'Tous les services'
-        : `Service ${selectedService}`;
-    const ownerLabel =
-      ownerFilter === 'MINE'
-        ? ` · Mes actions (${userName})`
-        : ownerFilter !== 'ALL'
-          ? ` · Pilote : ${ownerFilter}`
-          : '';
-    printPlanActionReport(
-      `Plan d'Action Inter-Services — ${scopeLabel}`,
-      `${filteredItems.length} action${filteredItems.length > 1 ? 's' : ''} affichée${filteredItems.length > 1 ? 's' : ''}${ownerLabel}`,
-      filteredItems
-    );
-  };
-
-  const renderDueBadge = (item: PlanActionItem) => {
-    if (item.isDone) {
-      return (
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            padding: '3px 9px',
-            borderRadius: '999px',
-            fontSize: '11.5px',
-            fontWeight: 700,
-            backgroundColor: '#ECFDF5',
-            color: '#047857',
-            border: '1px solid #A7F3D0',
-          }}
-        >
-          <CheckCircle2 size={12} />
-          Clôturée {item.dateCloture ? `le ${formatShortFrDate(item.dateCloture)}` : ''}
-        </span>
-      );
-    }
-    if (!item.echeance) {
-      return (
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            padding: '3px 9px',
-            borderRadius: '999px',
-            fontSize: '11.5px',
-            fontWeight: 600,
-            backgroundColor: '#F8FAFC',
-            color: '#64748B',
-            border: '1px solid #E2E8F0',
-          }}
-        >
-          <Calendar size={12} /> Sans échéance
-        </span>
-      );
-    }
-    if (item.isOverdue && item.daysUntilDue !== null) {
-      const late = Math.abs(item.daysUntilDue);
-      return (
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            padding: '3px 9px',
-            borderRadius: '999px',
-            fontSize: '11.5px',
-            fontWeight: 800,
-            backgroundColor: '#FEF2F2',
-            color: '#B91C1C',
-            border: '1px solid #FECACA',
-          }}
-        >
-          <AlertTriangle size={12} />
-          Retard {late} j ({formatShortFrDate(item.echeance)})
-        </span>
-      );
-    }
-    if (item.daysUntilDue !== null && item.daysUntilDue <= 3) {
-      const txt =
-        item.daysUntilDue === 0
-          ? "Aujourd'hui"
-          : item.daysUntilDue === 1
-            ? 'Demain'
-            : `Dans ${item.daysUntilDue} j`;
-      return (
-        <span
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            padding: '3px 9px',
-            borderRadius: '999px',
-            fontSize: '11.5px',
-            fontWeight: 700,
-            backgroundColor: '#FFF7ED',
-            color: '#C2410C',
-            border: '1px solid #FED7AA',
-          }}
-        >
-          <Clock size={12} /> {txt} ({formatShortFrDate(item.echeance)})
-        </span>
-      );
-    }
-    return (
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '4px',
-          padding: '3px 9px',
-          borderRadius: '999px',
-          fontSize: '11.5px',
-          fontWeight: 600,
-          backgroundColor: '#F0F9FF',
-          color: '#0369A1',
-          border: '1px solid #BAE6FD',
-        }}
-      >
-        <Calendar size={12} /> {formatShortFrDate(item.echeance)}
-      </span>
-    );
-  };
-
-  const renderActionCard = (item: PlanActionItem, compactServiceBadge = false) => {
+  // --- Rendu d'une carte action épurée ---
+  const renderActionRow = (item: PlanActionItem, hideServiceBadge = false) => {
     const srvMeta = getServiceMeta(item.service);
     const prMeta = getPriorityMeta(item.priorite);
-    const lastUpdate = item.updates[0];
+    const stMeta = getStatusMeta(item.statut);
     const isJustSaved = justSavedId === item.id;
     const isBusy = savingItemId === item.id;
 
@@ -688,62 +988,168 @@ export default function PlanActionHubView({
         key={item.id}
         style={{
           backgroundColor: '#FFFFFF',
-          borderRadius: '14px',
+          borderRadius: '13px',
           border: isJustSaved
             ? '1.5px solid #10B981'
             : item.isOverdue
               ? '1.5px solid #FCA5A5'
               : '1px solid #E2E8F0',
-          borderLeft: `4px solid ${item.isOverdue ? '#DC2626' : item.isDone ? '#10B981' : srvMeta.color}`,
-          padding: '14px 16px',
+          padding: '12px 14px',
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: '12px',
           boxShadow: isJustSaved
-            ? '0 0 0 3px rgba(16, 185, 129, 0.16)'
-            : '0 2px 8px rgba(11, 45, 72, 0.04)',
-          transition: 'all 0.2s ease',
-          opacity: item.isDone ? 0.86 : 1,
+            ? '0 0 0 3px rgba(16, 185, 129, 0.15)'
+            : '0 1px 4px rgba(11, 45, 72, 0.03)',
+          opacity: item.isDone ? 0.78 : 1,
+          transition: 'all 0.18s ease',
         }}
       >
-        <div
+        {/* Case ronde 1 clic pour marquer Fait / Réouvrir */}
+        <button
+          type="button"
+          disabled={isBusy || isViewerAccount}
+          onClick={() =>
+            void handleQuickStatusChange(item, item.isDone ? 'À faire' : 'Fait')
+          }
+          title={item.isDone ? 'Réouvrir cette action' : 'Marquer comme terminée'}
           style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'flex-start',
-            justifyContent: 'space-between',
-            gap: '12px',
+            width: '22px',
+            height: '22px',
+            marginTop: '2px',
+            borderRadius: '50%',
+            border: item.isDone ? '2px solid #10B981' : '2px solid #CBD5E1',
+            backgroundColor: item.isDone ? '#10B981' : '#FFFFFF',
+            color: '#FFFFFF',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: isViewerAccount ? 'not-allowed' : 'pointer',
+            flexShrink: 0,
+            transition: 'all 0.15s ease',
           }}
         >
-          {/* Contenu principal cliquable */}
-          <div
-            onClick={() => openEditModal(item)}
-            style={{ flex: '1 1 360px', minWidth: 0, cursor: 'pointer' }}
-          >
-            {/* Badges ligne du haut */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginBottom: '7px' }}>
-              {!compactServiceBadge && (
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    padding: '2.5px 9px',
-                    borderRadius: '999px',
-                    fontSize: '11.5px',
-                    fontWeight: 700,
-                    backgroundColor: srvMeta.bg,
-                    color: srvMeta.color,
-                    border: `1px solid ${srvMeta.border}`,
-                  }}
-                >
-                  {srvMeta.emoji} {item.service}
-                </span>
-              )}
+          {item.isDone && <Check size={13} strokeWidth={3} />}
+        </button>
+
+        {/* Corps cliquable */}
+        <div
+          onClick={() => openEditModal(item)}
+          style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}
+        >
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+            <span
+              style={{
+                fontSize: '14.5px',
+                fontWeight: 800,
+                color: item.isDone ? '#64748B' : '#0B2D48',
+                textDecoration: item.isDone ? 'line-through' : 'none',
+                lineHeight: 1.3,
+              }}
+            >
+              {item.name}
+            </span>
+            {item.confidentiel && (
               <span
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  padding: '2.5px 8px',
+                  gap: '3px',
+                  padding: '1.5px 7px',
                   borderRadius: '999px',
-                  fontSize: '11px',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  backgroundColor: '#FAF5FF',
+                  color: '#7E22CE',
+                  border: '1px solid #E9D5FF',
+                }}
+              >
+                <Lock size={10} /> Privé
+              </span>
+            )}
+          </div>
+
+          {item.avancement && (
+            <div
+              style={{
+                fontSize: '12.5px',
+                color: '#475569',
+                lineHeight: 1.4,
+                marginBottom: '7px',
+                display: '-webkit-box',
+                WebkitLineClamp: 2,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+              }}
+            >
+              {item.avancement}
+            </div>
+          )}
+
+          {/* Ligne méta épurée : Avatars personnes + Service + Échéance + Priorité + PDF + Notes */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '7px', fontSize: '11.5px' }}>
+            {/* Avatars multi-personnes (style Monday) */}
+            {item.ownerTokens.length > 0 && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '2px 8px 2px 3px',
+                  borderRadius: '999px',
+                  backgroundColor: '#F1F5F9',
+                  color: '#0B2D48',
+                  fontWeight: 700,
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  {item.ownerTokens.slice(0, 3).map((tok, i) => (
+                    <span
+                      key={tok}
+                      title={tok}
+                      style={{
+                        width: '19px',
+                        height: '19px',
+                        borderRadius: '50%',
+                        backgroundColor: getAvatarColor(tok),
+                        color: '#FFFFFF',
+                        fontSize: '9px',
+                        fontWeight: 800,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        border: '1.5px solid #FFFFFF',
+                        marginLeft: i > 0 ? '-6px' : 0,
+                      }}
+                    >
+                      {getInitials(tok)}
+                    </span>
+                  ))}
+                </span>
+                <span>{item.ownerTokens.slice(0, 2).join(', ')}{item.ownerTokens.length > 2 ? ` +${item.ownerTokens.length - 2}` : ''}</span>
+              </span>
+            )}
+
+            {!hideServiceBadge && (
+              <span
+                style={{
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  fontWeight: 700,
+                  backgroundColor: srvMeta.bg,
+                  color: srvMeta.color,
+                  border: `1px solid ${srvMeta.border}`,
+                }}
+              >
+                {srvMeta.emoji} {item.service}
+              </span>
+            )}
+
+            {item.priorite !== 'Normale' && (
+              <span
+                style={{
+                  padding: '2px 7px',
+                  borderRadius: '999px',
                   fontWeight: 700,
                   backgroundColor: prMeta.bg,
                   color: prMeta.color,
@@ -752,189 +1158,110 @@ export default function PlanActionHubView({
               >
                 {item.priorite}
               </span>
-              {renderDueBadge(item)}
-              {item.confidentiel && (
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '3px',
-                    padding: '2.5px 8px',
-                    borderRadius: '999px',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    backgroundColor: '#FAF5FF',
-                    color: '#7E22CE',
-                    border: '1px solid #E9D5FF',
-                  }}
-                >
-                  <Lock size={11} /> Confidentiel
-                </span>
-              )}
-            </div>
-
-            {/* Titre de l'action */}
-            <div
-              style={{
-                fontSize: '15px',
-                fontWeight: 800,
-                color: item.isDone ? '#475569' : '#0B2D48',
-                textDecoration: item.isDone ? 'line-through' : 'none',
-                lineHeight: 1.35,
-                marginBottom: '6px',
-              }}
-            >
-              {item.name}
-            </div>
-
-            {/* Avancement / Contexte */}
-            {item.avancement && (
-              <div
-                style={{
-                  fontSize: '13px',
-                  color: '#475569',
-                  lineHeight: 1.45,
-                  marginBottom: '8px',
-                  display: '-webkit-box',
-                  WebkitLineClamp: 2,
-                  WebkitBoxOrient: 'vertical',
-                  overflow: 'hidden',
-                }}
-              >
-                {item.avancement}
-              </div>
             )}
 
-            {/* Métadonnées pilote + dernier échange */}
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                gap: '12px',
-                fontSize: '12px',
-                color: '#64748B',
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, color: '#0B2D48' }}>
-                <User size={13} color="#0097D7" />
-                {item.displayOwner}
-              </span>
-              {item.demandeur && (
-                <span>
-                  Demandé par <strong style={{ color: '#334155' }}>{item.demandeur}</strong>
-                </span>
-              )}
-              {item.updates.length > 0 && (
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    padding: '2px 8px',
-                    borderRadius: '999px',
-                    backgroundColor: '#EBF6FC',
-                    color: '#0369A1',
-                    fontWeight: 700,
-                  }}
-                >
-                  <History size={11} />
-                  {item.updates.length} note{item.updates.length > 1 ? 's' : ''}
-                </span>
-              )}
-            </div>
-
-            {lastUpdate && (
-              <div
-                style={{
-                  marginTop: '8px',
-                  padding: '7px 10px',
-                  borderRadius: '9px',
-                  backgroundColor: '#F8FAFC',
-                  border: '1px solid #E2E8F0',
-                  fontSize: '12px',
-                  color: '#334155',
-                  display: 'flex',
-                  alignItems: 'baseline',
-                  gap: '6px',
-                }}
-              >
-                <span style={{ fontWeight: 700, color: '#0369A1', flexShrink: 0 }}>
-                  💬 {lastUpdate.creatorName} ({formatShortFrDate(lastUpdate.createdAt)}) :
-                </span>
-                <span
-                  style={{
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {lastUpdate.textBody}
-                </span>
-              </div>
-            )}
-          </div>
-
-          {/* Contrôles rapides à droite : changement de statut en 1 clic + ouvrir historique */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'flex-end',
-              gap: '8px',
-              flexShrink: 0,
-            }}
-          >
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', justifyContent: 'flex-end' }}>
-              {PLAN_ACTION_STATUSES.map((st) => {
-                const active = item.statut === st.value;
-                return (
-                  <button
-                    key={st.value}
-                    type="button"
-                    disabled={isBusy || isViewerAccount}
-                    onClick={() => void handleQuickStatusChange(item, st.value)}
-                    title={`Passer en « ${st.value} »`}
-                    style={{
-                      padding: '5px 9px',
-                      borderRadius: '8px',
-                      fontSize: '11.5px',
-                      fontWeight: active ? 800 : 600,
-                      cursor: isViewerAccount ? 'not-allowed' : 'pointer',
-                      border: active ? `1.5px solid ${st.dot}` : '1px solid #E2E8F0',
-                      backgroundColor: active ? st.bg : '#FFFFFF',
-                      color: active ? st.color : '#64748B',
-                      transition: 'all 0.15s ease',
-                      opacity: isBusy && !active ? 0.6 : 1,
-                    }}
-                  >
-                    {st.shortLabel}
-                  </button>
-                );
-              })}
-            </div>
-            <div style={{ display: 'flex', gap: '6px' }}>
-              <button
-                type="button"
-                onClick={() => openEditModal(item)}
+            {item.echeance && (
+              <span
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '5px',
-                  padding: '5px 10px',
-                  borderRadius: '8px',
-                  border: '1px solid #CBD5E1',
-                  backgroundColor: '#F8FAFC',
-                  color: '#0B2D48',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
+                  gap: '4px',
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  fontWeight: item.isOverdue ? 800 : 600,
+                  backgroundColor: item.isOverdue
+                    ? '#FEF2F2'
+                    : item.isDueSoon
+                      ? '#FFF7ED'
+                      : '#F8FAFC',
+                  color: item.isOverdue
+                    ? '#B91C1C'
+                    : item.isDueSoon
+                      ? '#C2410C'
+                      : '#475569',
+                  border: `1px solid ${
+                    item.isOverdue ? '#FECACA' : item.isDueSoon ? '#FED7AA' : '#E2E8F0'
+                  }`,
                 }}
               >
-                <MessageSquarePlus size={13} color="#0097D7" />
-                Détails &amp; Historique
-              </button>
-            </div>
+                <Calendar size={11} />
+                {item.isOverdue && item.daysUntilDue !== null
+                  ? `Retard ${Math.abs(item.daysUntilDue)} j`
+                  : formatShortFrDate(item.echeance)}
+              </span>
+            )}
+
+            {/* Pièces jointes PDF cliquables directement ! */}
+            {item.attachments.map((att) => (
+              <a
+                key={att.id}
+                href={att.url || '#'}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                title={`Ouvrir ${att.name}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  backgroundColor: '#ECFDF5',
+                  color: '#047857',
+                  border: '1px solid #A7F3D0',
+                  fontWeight: 700,
+                  textDecoration: 'none',
+                  maxWidth: '180px',
+                }}
+              >
+                <Paperclip size={11} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {att.name}
+                </span>
+              </a>
+            ))}
+
+            {item.updates.length > 0 && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  color: '#0369A1',
+                  fontWeight: 700,
+                }}
+              >
+                <MessageSquare size={11} /> {item.updates.length}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Sélecteur de statut compact unique à droite (fini les 4 gros boutons!) */}
+        <div
+          style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ minWidth: '126px' }}>
+            <FacilitySelect
+              value={item.statut}
+              options={statusSelectOptions}
+              disabled={isBusy || isViewerAccount}
+              compact
+              minWidth="126px"
+              onChange={(val) => void handleQuickStatusChange(item, val as PlanActionStatus)}
+              icon={
+                <span
+                  style={{
+                    width: '8px',
+                    height: '8px',
+                    borderRadius: '50%',
+                    backgroundColor: stMeta.dot,
+                    display: 'inline-block',
+                  }}
+                />
+              }
+            />
           </div>
         </div>
       </div>
@@ -953,7 +1280,7 @@ export default function PlanActionHubView({
           color: '#475569',
         }}
       >
-        <RefreshCw size={28} color="#0097D7" className="spin" style={{ marginBottom: '12px' }} />
+        <RefreshCw size={26} color="#0097D7" className="spin" style={{ marginBottom: '10px' }} />
         <div style={{ fontWeight: 700, fontSize: '15px', color: '#0B2D48' }}>
           Chargement du Plan d’Action Inter-Services…
         </div>
@@ -969,7 +1296,7 @@ export default function PlanActionHubView({
           borderRadius: '18px',
           border: '1px solid #CBD5E1',
           padding: '40px 28px',
-          maxWidth: '640px',
+          maxWidth: '600px',
           margin: '24px auto',
           textAlign: 'center',
           boxShadow: '0 8px 24px rgba(11, 45, 72, 0.06)',
@@ -977,25 +1304,25 @@ export default function PlanActionHubView({
       >
         <div
           style={{
-            width: '54px',
-            height: '54px',
+            width: '52px',
+            height: '52px',
             borderRadius: '14px',
             backgroundColor: '#EBF6FC',
             color: '#0B2D48',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            marginBottom: '14px',
+            marginBottom: '12px',
           }}
         >
-          <Lock size={26} />
+          <Lock size={24} />
         </div>
-        <h2 style={{ margin: '0 0 8px', fontSize: '19px', fontWeight: 800, color: '#0B2D48' }}>
+        <h2 style={{ margin: '0 0 8px', fontSize: '18px', fontWeight: 800, color: '#0B2D48' }}>
           Accès géré par abonnement Monday
         </h2>
         <p style={{ margin: '0 0 18px', fontSize: '13.5px', color: '#475569', lineHeight: 1.55 }}>
-          Ce tableau <strong>🎯 Plan d’Action Inter-Services</strong> est actuellement en espace privé de test.
-          Demandez à Guillaume de vous abonner au tableau Monday pour consulter et suivre les actions inter-services.
+          Ce tableau <strong>🎯 Plan d’Action Inter-Services</strong> est en accès privé. Demandez à Guillaume
+          de vous abonner au tableau Monday pour consulter et suivre les actions.
         </p>
         <button
           type="button"
@@ -1020,128 +1347,138 @@ export default function PlanActionHubView({
     );
   }
 
+  const personNotesDirty = selectedPerson && personNotesDraft.trim() !== (selectedPerson.notes || '').trim();
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {/* En-tête Groupe Facility */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      {/* En-tête compact & épuré */}
       <div
         style={{
-          background: 'linear-gradient(135deg, #0B2D48 0%, #154C79 65%, #0077B6 100%)',
-          borderRadius: '18px',
-          padding: '20px 24px',
+          background: 'linear-gradient(135deg, #0B2D48 0%, #154C79 70%, #0077B6 100%)',
+          borderRadius: '16px',
+          padding: '14px 20px',
           color: '#FFFFFF',
-          boxShadow: '0 10px 28px rgba(11, 45, 72, 0.16)',
+          boxShadow: '0 8px 22px rgba(11, 45, 72, 0.14)',
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: '16px',
+          gap: '12px',
         }}
       >
-        <div style={{ minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <div
-              style={{
-                width: '40px',
-                height: '40px',
-                borderRadius: '12px',
-                backgroundColor: 'rgba(255,255,255,0.14)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Target size={22} color="#7DD3FC" />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '11px', minWidth: 0 }}>
+          <div
+            style={{
+              width: '36px',
+              height: '36px',
+              borderRadius: '11px',
+              backgroundColor: 'rgba(255,255,255,0.14)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <Target size={20} color="#7DD3FC" />
+          </div>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <h1 style={{ margin: 0, fontSize: '18.5px', fontWeight: 800, color: '#FFFFFF' }}>
+                Plan d’Action &amp; Points 1-to-1
+              </h1>
+              <span
+                style={{
+                  padding: '2px 7px',
+                  borderRadius: '999px',
+                  fontSize: '10.5px',
+                  fontWeight: 800,
+                  backgroundColor: '#F59E0B',
+                  color: '#0B2D48',
+                }}
+              >
+                TEST
+              </span>
             </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <h1
-                  style={{
-                    margin: 0,
-                    fontSize: '21px',
-                    fontWeight: 800,
-                    letterSpacing: '-0.01em',
-                    color: '#FFFFFF',
-                  }}
-                >
-                  Plan d’Action Inter-Services
-                </h1>
-                <span
-                  style={{
-                    padding: '2px 8px',
-                    borderRadius: '999px',
-                    fontSize: '11px',
-                    fontWeight: 800,
-                    backgroundColor: '#F59E0B',
-                    color: '#0B2D48',
-                  }}
-                >
-                  TEST
-                </span>
-              </div>
-              <div style={{ fontSize: '13px', color: 'rgba(255,255,255,0.82)', marginTop: '3px' }}>
-                Qui fait quoi, pour quand et où en est chaque action · RH, Communication, Plannings, Magasin, Véhicules &amp; Matériel
-              </div>
+            <div style={{ fontSize: '12.5px', color: 'rgba(255,255,255,0.8)' }}>
+              Suivi par interlocuteur, notes de séance, PDF et actions inter-services synchronisées sur Monday
             </div>
           </div>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '7px' }}>
           <button
             type="button"
-            onClick={handlePrintReport}
-            title="Ouvrir une feuille A4 prête pour vos points physiques (PDF)"
+            onClick={() =>
+              activeTab === 'one_on_one' && selectedPerson
+                ? printPlanActionReport(
+                    `Point 1-to-1 — ${selectedPerson.name}`,
+                    `${selectedPerson.service} · ${selectedPerson.frequence}${
+                      selectedPerson.prochainPoint
+                        ? ` · Prochain point : ${formatShortFrDate(selectedPerson.prochainPoint)}`
+                        : ''
+                    }`,
+                    selectedPersonActions,
+                    personNotesDraft
+                  )
+                : printPlanActionReport(
+                    `Plan d'Action Inter-Services${selectedService !== 'ALL' ? ` — ${selectedService}` : ''}`,
+                    `${filteredItems.length} action(s)`,
+                    filteredItems
+                  )
+            }
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '6px',
-              padding: '8px 13px',
-              borderRadius: '10px',
-              border: '1px solid rgba(255,255,255,0.28)',
+              gap: '5px',
+              padding: '7px 11px',
+              borderRadius: '9px',
+              border: '1px solid rgba(255,255,255,0.26)',
               backgroundColor: 'rgba(255,255,255,0.12)',
               color: '#FFFFFF',
-              fontSize: '12.5px',
+              fontSize: '12px',
               fontWeight: 700,
               cursor: 'pointer',
             }}
           >
-            <Printer size={14} /> Compte-rendu PDF
+            <Printer size={14} /> PDF
           </button>
 
           <button
             type="button"
             onClick={() => exportPlanActionCsv(filteredItems)}
-            title="Exporter la sélection en CSV (Excel)"
+            title="Exporter en CSV"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '6px',
-              padding: '8px 11px',
-              borderRadius: '10px',
-              border: '1px solid rgba(255,255,255,0.28)',
+              gap: '5px',
+              padding: '7px 10px',
+              borderRadius: '9px',
+              border: '1px solid rgba(255,255,255,0.26)',
               backgroundColor: 'rgba(255,255,255,0.12)',
               color: '#FFFFFF',
-              fontSize: '12.5px',
+              fontSize: '12px',
               fontWeight: 700,
               cursor: 'pointer',
             }}
           >
-            <Download size={14} /> CSV
+            <Download size={14} />
           </button>
 
           <a
             href={BOARD_PLAN_ACTION_URL}
             target="_blank"
             rel="noopener noreferrer"
+            title="Ouvrir le tableau Monday"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '6px',
-              padding: '8px 11px',
-              borderRadius: '10px',
-              border: '1px solid rgba(255,255,255,0.28)',
+              gap: '5px',
+              padding: '7px 10px',
+              borderRadius: '9px',
+              border: '1px solid rgba(255,255,255,0.26)',
               backgroundColor: 'rgba(255,255,255,0.12)',
               color: '#FFFFFF',
-              fontSize: '12.5px',
+              fontSize: '12px',
               fontWeight: 700,
               textDecoration: 'none',
             }}
@@ -1153,17 +1490,15 @@ export default function PlanActionHubView({
             type="button"
             onClick={() => void loadData(true)}
             disabled={refreshing}
+            title="Rafraîchir"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '6px',
-              padding: '8px 11px',
-              borderRadius: '10px',
-              border: '1px solid rgba(255,255,255,0.28)',
+              padding: '7px 9px',
+              borderRadius: '9px',
+              border: '1px solid rgba(255,255,255,0.26)',
               backgroundColor: 'rgba(255,255,255,0.12)',
               color: '#FFFFFF',
-              fontSize: '12.5px',
-              fontWeight: 700,
               cursor: 'pointer',
             }}
           >
@@ -1173,23 +1508,29 @@ export default function PlanActionHubView({
           <button
             type="button"
             disabled={isViewerAccount}
-            onClick={() => openCreateModal()}
+            onClick={() =>
+              openCreateModal(
+                activeTab === 'one_on_one' && selectedPerson
+                  ? { person: selectedPerson }
+                  : undefined
+              )
+            }
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '7px',
-              padding: '9px 16px',
+              gap: '6px',
+              padding: '8px 14px',
               borderRadius: '10px',
               border: 'none',
               backgroundColor: isViewerAccount ? '#64748B' : '#00A8E8',
               color: '#FFFFFF',
-              fontSize: '13px',
+              fontSize: '12.5px',
               fontWeight: 800,
               cursor: isViewerAccount ? 'not-allowed' : 'pointer',
               boxShadow: '0 4px 12px rgba(0, 168, 232, 0.35)',
             }}
           >
-            <Plus size={16} /> Nouvelle action
+            <Plus size={15} /> Nouvelle action
           </button>
         </div>
       </div>
@@ -1197,12 +1538,12 @@ export default function PlanActionHubView({
       {errorMsg && (
         <div
           style={{
-            padding: '12px 16px',
-            borderRadius: '12px',
+            padding: '10px 14px',
+            borderRadius: '10px',
             backgroundColor: '#FEF2F2',
             border: '1px solid #FECACA',
             color: '#991B1B',
-            fontSize: '13px',
+            fontSize: '12.5px',
             fontWeight: 600,
           }}
         >
@@ -1210,579 +1551,1149 @@ export default function PlanActionHubView({
         </div>
       )}
 
-      {/* 5 Cartes KPI cliquables */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))',
-          gap: '10px',
-        }}
-      >
-        {[
-          {
-            key: 'overdue' as KpiQuickFilter,
-            label: 'En retard',
-            value: kpis.overdue,
-            color: '#DC2626',
-            bg: '#FEF2F2',
-            border: '#FECACA',
-            icon: AlertTriangle,
-          },
-          {
-            key: 'due_soon' as KpiQuickFilter,
-            label: 'Échéance ≤ 7 j',
-            value: kpis.dueSoon,
-            color: '#D97706',
-            bg: '#FFFBEB',
-            border: '#FDE68A',
-            icon: Clock,
-          },
-          {
-            key: 'in_progress' as KpiQuickFilter,
-            label: 'En cours',
-            value: kpis.inProgress,
-            color: '#0284C7',
-            bg: '#F0F9FF',
-            border: '#BAE6FD',
-            icon: PlayCircle,
-          },
-          {
-            key: 'blocked' as KpiQuickFilter,
-            label: 'En attente / Bloqué',
-            value: kpis.blocked,
-            color: '#B45309',
-            bg: '#FEF3C7',
-            border: '#FCD34D',
-            icon: PauseCircle,
-          },
-          {
-            key: 'done' as KpiQuickFilter,
-            label: 'Terminées',
-            value: kpis.done,
-            color: '#059669',
-            bg: '#ECFDF5',
-            border: '#A7F3D0',
-            icon: CheckCircle2,
-          },
-        ].map((card) => {
-          const active = kpiFilter === card.key;
-          const Icon = card.icon;
-          return (
-            <button
-              key={card.key}
-              type="button"
-              onClick={() => handleToggleKpi(card.key)}
-              style={{
-                textAlign: 'left',
-                padding: '13px 15px',
-                borderRadius: '14px',
-                border: active ? `2px solid ${card.color}` : '1px solid #E2E8F0',
-                backgroundColor: active ? card.bg : '#FFFFFF',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '10px',
-                boxShadow: active
-                  ? `0 6px 16px ${card.color}22`
-                  : '0 2px 6px rgba(11, 45, 72, 0.04)',
-                transition: 'all 0.16s ease',
-              }}
-            >
-              <div>
-                <div style={{ fontSize: '12px', fontWeight: 700, color: '#475569' }}>
-                  {card.label}
-                </div>
-                <div
-                  style={{
-                    fontSize: '24px',
-                    fontWeight: 900,
-                    color: card.value > 0 || active ? card.color : '#0B2D48',
-                    lineHeight: 1.15,
-                    marginTop: '3px',
-                  }}
-                >
-                  {card.value}
-                </div>
-              </div>
-              <div
-                style={{
-                  width: '38px',
-                  height: '38px',
-                  borderRadius: '11px',
-                  backgroundColor: card.bg,
-                  border: `1px solid ${card.border}`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                <Icon size={19} color={card.color} />
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Pilules Services (idéal pour les points 1-to-1) */}
+      {/* Barre unifiée : 3 Onglets clairs à gauche + KPI compacts cliquables à droite */}
       <div
         style={{
           backgroundColor: '#FFFFFF',
-          borderRadius: '16px',
+          borderRadius: '14px',
           border: '1px solid #E2E8F0',
-          padding: '12px 14px',
+          padding: '8px 12px',
           display: 'flex',
-          flexDirection: 'column',
-          gap: '12px',
-          boxShadow: '0 2px 8px rgba(11, 45, 72, 0.03)',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '10px',
+          boxShadow: '0 2px 6px rgba(11, 45, 72, 0.03)',
         }}
       >
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '7px' }}>
-          <button
-            type="button"
-            onClick={() => setSelectedService('ALL')}
-            style={{
-              padding: '7px 13px',
-              borderRadius: '999px',
-              fontSize: '12.5px',
-              fontWeight: 800,
-              cursor: 'pointer',
-              border: selectedService === 'ALL' ? '1.5px solid #0B2D48' : '1px solid #CBD5E1',
-              backgroundColor: selectedService === 'ALL' ? '#0B2D48' : '#F8FAFC',
-              color: selectedService === 'ALL' ? '#FFFFFF' : '#334155',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
-          >
-            Tous les services
-            <span
-              style={{
-                padding: '1px 7px',
-                borderRadius: '999px',
-                fontSize: '11px',
-                backgroundColor: selectedService === 'ALL' ? 'rgba(255,255,255,0.2)' : '#E2E8F0',
-                color: selectedService === 'ALL' ? '#FFFFFF' : '#0B2D48',
-              }}
-            >
-              {kpis.active}
-            </span>
-          </button>
-
-          {PLAN_ACTION_SERVICES.map((srv) => {
-            const st = serviceStats.get(srv.value) || { open: 0, overdue: 0, total: 0 };
-            const active = selectedService === srv.value;
+        <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '4px', padding: '3px', borderRadius: '11px', backgroundColor: '#F1F5F9' }}>
+          {[
+            { id: 'one_on_one' as MainTab, label: 'Points 1-to-1', count: peopleMeetings.length, icon: Users },
+            { id: 'actions' as MainTab, label: 'Toutes les actions', count: kpis.active, icon: List },
+            { id: 'services' as MainTab, label: 'Par service', count: availableServices.length, icon: Building2 },
+          ].map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
             return (
               <button
-                key={srv.value}
+                key={t.id}
                 type="button"
-                onClick={() => setSelectedService(active ? 'ALL' : srv.value)}
+                onClick={() => setActiveTab(t.id)}
                 style={{
-                  padding: '7px 12px',
-                  borderRadius: '999px',
-                  fontSize: '12.5px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  border: active ? `1.5px solid ${srv.color}` : '1px solid #E2E8F0',
-                  backgroundColor: active ? srv.bg : '#FFFFFF',
-                  color: active ? srv.color : '#334155',
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
+                  padding: '7px 13px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  backgroundColor: active ? '#0B2D48' : 'transparent',
+                  color: active ? '#FFFFFF' : '#475569',
                   transition: 'all 0.15s ease',
                 }}
               >
-                <span>{srv.emoji}</span>
-                <span>{srv.shortLabel}</span>
+                <Icon size={14} />
+                <span>{t.label}</span>
                 <span
                   style={{
                     padding: '1px 6px',
                     borderRadius: '999px',
                     fontSize: '11px',
-                    fontWeight: 800,
-                    backgroundColor: active ? srv.color : '#F1F5F9',
-                    color: active ? '#FFFFFF' : '#475569',
+                    backgroundColor: active ? 'rgba(255,255,255,0.2)' : '#E2E8F0',
+                    color: active ? '#FFFFFF' : '#334155',
                   }}
                 >
-                  {st.open}
+                  {t.count}
                 </span>
-                {st.overdue > 0 && (
-                  <span
-                    title={`${st.overdue} action(s) en retard`}
-                    style={{
-                      width: '8px',
-                      height: '8px',
-                      borderRadius: '50%',
-                      backgroundColor: '#DC2626',
-                      display: 'inline-block',
-                    }}
-                  />
-                )}
               </button>
             );
           })}
         </div>
 
-        {/* Barre de recherche, filtres FacilitySelect & bascule Liste / Point 1-to-1 */}
+        {/* KPI compacts cliquables (1 ligne fine au lieu de 5 grosses cartes!) */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+          {[
+            { key: 'overdue' as KpiQuickFilter, label: 'En retard', val: kpis.overdue, color: '#DC2626', bg: '#FEF2F2', border: '#FECACA' },
+            { key: 'due_soon' as KpiQuickFilter, label: '≤ 7 j', val: kpis.dueSoon, color: '#D97706', bg: '#FFFBEB', border: '#FDE68A' },
+            { key: 'in_progress' as KpiQuickFilter, label: 'En cours', val: kpis.inProgress, color: '#0284C7', bg: '#F0F9FF', border: '#BAE6FD' },
+            { key: 'blocked' as KpiQuickFilter, label: 'Bloquées', val: kpis.blocked, color: '#B45309', bg: '#FEF3C7', border: '#FCD34D' },
+            { key: 'done' as KpiQuickFilter, label: 'Faites', val: kpis.done, color: '#059669', bg: '#ECFDF5', border: '#A7F3D0' },
+          ].map((k) => {
+            const active = kpiFilter === k.key;
+            return (
+              <button
+                key={k.key}
+                type="button"
+                onClick={() => handleToggleKpi(k.key)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '5px 10px',
+                  borderRadius: '999px',
+                  border: active ? `1.5px solid ${k.color}` : `1px solid ${k.border}`,
+                  backgroundColor: active ? k.color : k.bg,
+                  color: active ? '#FFFFFF' : k.color,
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                <span>{k.val}</span>
+                <span style={{ fontWeight: 600, opacity: 0.92 }}>{k.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* =================================================================== */}
+      {/* ONGLET 1 : MES POINTS 1-TO-1 (PAR PERSONNE — CŒUR DE LA DEMANDE!)   */}
+      {/* =================================================================== */}
+      {activeTab === 'one_on_one' && (
         <div
           style={{
             display: 'flex',
             flexWrap: 'wrap',
-            alignItems: 'center',
-            gap: '8px',
-            paddingTop: '10px',
-            borderTop: '1px solid #F1F5F9',
+            alignItems: 'flex-start',
+            gap: '14px',
           }}
         >
-          <div style={{ position: 'relative', flex: '1 1 220px', minWidth: '190px' }}>
-            <Search
-              size={15}
-              color="#64748B"
-              style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)' }}
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Rechercher une action, pilote, mot-clé..."
-              style={{
-                width: '100%',
-                boxSizing: 'border-box',
-                padding: '8px 30px 8px 34px',
-                borderRadius: '10px',
-                border: '1px solid #CBD5E1',
-                fontSize: '13px',
-                color: '#0B2D48',
-                outline: 'none',
-                backgroundColor: '#F8FAFC',
-              }}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                style={{
-                  position: 'absolute',
-                  right: '8px',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  border: 'none',
-                  background: 'transparent',
-                  cursor: 'pointer',
-                  color: '#64748B',
-                  padding: '2px',
-                }}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-
-          <FacilitySelect
-            value={ownerFilter}
-            options={ownerOptions}
-            onChange={setOwnerFilter}
-            searchable
-            compact
-            minWidth="175px"
-            icon={<Users size={14} color="#0097D7" />}
-          />
-
-          <FacilitySelect
-            value={kpiFilter !== 'none' ? 'all' : statusFilter}
-            options={statusFilterOptions}
-            onChange={(val) => {
-              setKpiFilter('none');
-              setStatusFilter(val as StatusFilterMode);
-            }}
-            compact
-            minWidth="160px"
-            icon={<Filter size={14} color="#0097D7" />}
-          />
-
-          <FacilitySelect
-            value={priorityFilter}
-            options={priorityFilterOptions}
-            onChange={setPriorityFilter}
-            compact
-            minWidth="145px"
-          />
-
-          {/* Bascule Vue Liste vs Mode Point Physique 1-to-1 */}
+          {/* Colonne gauche : Carnet des interlocuteurs */}
           <div
             style={{
-              display: 'inline-flex',
-              padding: '3px',
-              borderRadius: '10px',
-              backgroundColor: '#F1F5F9',
+              flex: '1 1 265px',
+              maxWidth: '330px',
+              minWidth: '250px',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '16px',
               border: '1px solid #E2E8F0',
-              marginLeft: 'auto',
+              padding: '12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+              boxShadow: '0 2px 8px rgba(11, 45, 72, 0.03)',
             }}
           >
-            <button
-              type="button"
-              onClick={() => setViewMode('list')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '6px 11px',
-                borderRadius: '7px',
-                border: 'none',
-                fontSize: '12px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                backgroundColor: viewMode === 'list' ? '#0B2D48' : 'transparent',
-                color: viewMode === 'list' ? '#FFFFFF' : '#475569',
-              }}
-            >
-              <List size={14} /> Liste
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('meeting')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '6px 11px',
-                borderRadius: '7px',
-                border: 'none',
-                fontSize: '12px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                backgroundColor: viewMode === 'meeting' ? '#0B2D48' : 'transparent',
-                color: viewMode === 'meeting' ? '#FFFFFF' : '#475569',
-              }}
-            >
-              <Sparkles size={14} /> Point 1-to-1
-            </button>
-          </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 4px 6px', borderBottom: '1px solid #F1F5F9' }}>
+              <span style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48' }}>
+                Mes interlocuteurs
+              </span>
+              {!isViewerAccount && (
+                <button
+                  type="button"
+                  onClick={() => setAddPersonOpen(true)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '5px 9px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    backgroundColor: '#EBF6FC',
+                    color: '#0B2D48',
+                    fontSize: '11.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <UserPlus size={13} color="#0097D7" /> Ajouter
+                </button>
+              )}
+            </div>
 
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              style={{
-                padding: '7px 10px',
-                borderRadius: '9px',
-                border: '1px solid #CBD5E1',
-                backgroundColor: '#FFFFFF',
-                color: '#475569',
-                fontSize: '12px',
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              Réinitialiser
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Résultats */}
-      {filteredItems.length === 0 ? (
-        <div
-          style={{
-            backgroundColor: '#FFFFFF',
-            borderRadius: '16px',
-            border: '1px dashed #CBD5E1',
-            padding: '44px 20px',
-            textAlign: 'center',
-            color: '#64748B',
-          }}
-        >
-          <Target size={32} color="#94A3B8" style={{ marginBottom: '10px' }} />
-          <div style={{ fontSize: '15px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
-            Aucune action ne correspond à ces filtres
-          </div>
-          <div style={{ fontSize: '13px', marginBottom: '14px' }}>
-            Essayez de réinitialiser les filtres ou créez une nouvelle action pour ce service.
-          </div>
-          <div style={{ display: 'inline-flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={resetFilters}
-                style={{
-                  padding: '8px 14px',
-                  borderRadius: '10px',
-                  border: '1px solid #CBD5E1',
-                  backgroundColor: '#F8FAFC',
-                  color: '#0B2D48',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                Afficher les actions actives
-              </button>
-            )}
-            {!isViewerAccount && (
-              <button
-                type="button"
-                onClick={() => openCreateModal()}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '8px 14px',
-                  borderRadius: '10px',
-                  border: 'none',
-                  backgroundColor: '#0097D7',
-                  color: '#FFFFFF',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                <Plus size={15} /> Nouvelle action
-              </button>
-            )}
-          </div>
-        </div>
-      ) : viewMode === 'list' ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          {filteredItems.map((item) => renderActionCard(item, false))}
-        </div>
-      ) : (
-        /* Mode Point Physique 1-to-1 : regroupé par service */
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          {groupedByService.map(({ meta, items, overdueCount }) => (
-            <div
-              key={meta.value}
-              style={{
-                backgroundColor: '#F8FAFC',
-                borderRadius: '16px',
-                border: `1px solid ${meta.border}`,
-                padding: '14px',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '10px',
-                  marginBottom: '12px',
-                  paddingBottom: '10px',
-                  borderBottom: `1px solid ${meta.border}`,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: '18px' }}>{meta.emoji}</span>
-                  <span style={{ fontSize: '16px', fontWeight: 900, color: meta.color }}>
-                    {meta.value}
-                  </span>
-                  <span
+            {peopleMeetings.length === 0 ? (
+              <div style={{ padding: '22px 10px', textAlign: 'center', fontSize: '12.5px', color: '#64748B' }}>
+                Ajoutez les personnes avec qui vous faites des points réguliers.
+              </div>
+            ) : (
+              peopleMeetings.map((p) => {
+                const active = selectedPerson?.id === p.id;
+                const counts = personActionCounts.get(p.id) || { open: 0, overdue: 0 };
+                const srv = getServiceMeta(p.service);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setSelectedPersonId(p.id)}
                     style={{
-                      padding: '2px 9px',
-                      borderRadius: '999px',
-                      fontSize: '11.5px',
-                      fontWeight: 800,
-                      backgroundColor: '#FFFFFF',
-                      color: meta.color,
-                      border: `1px solid ${meta.border}`,
+                      textAlign: 'left',
+                      padding: '10px 11px',
+                      borderRadius: '12px',
+                      border: active ? '1.5px solid #0097D7' : '1px solid #F1F5F9',
+                      backgroundColor: active ? '#F0F9FF' : '#FFFFFF',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      transition: 'all 0.14s ease',
                     }}
                   >
-                    {items.length} action{items.length > 1 ? 's' : ''}
-                  </span>
-                  {overdueCount > 0 && (
-                    <span
+                    <div
                       style={{
-                        padding: '2px 9px',
-                        borderRadius: '999px',
-                        fontSize: '11.5px',
+                        width: '36px',
+                        height: '36px',
+                        borderRadius: '11px',
+                        backgroundColor: getAvatarColor(p.name),
+                        color: '#FFFFFF',
+                        fontSize: '12.5px',
                         fontWeight: 800,
-                        backgroundColor: '#FEF2F2',
-                        color: '#B91C1C',
-                        border: '1px solid #FECACA',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
                       }}
                     >
-                      🔴 {overdueCount} en retard
-                    </span>
-                  )}
-                </div>
+                      {getInitials(p.name)}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontSize: '13.5px',
+                          fontWeight: 800,
+                          color: '#0B2D48',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {p.name}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '3px', flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 700,
+                            color: srv.color,
+                            backgroundColor: srv.bg,
+                            padding: '1px 6px',
+                            borderRadius: '999px',
+                          }}
+                        >
+                          {srv.shortLabel}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 700,
+                            color: p.isMeetingDue ? '#B91C1C' : '#64748B',
+                          }}
+                        >
+                          📅 {formatWeekdayShortFr(p.prochainPoint)}
+                        </span>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px', flexShrink: 0 }}>
+                      <span
+                        style={{
+                          padding: '2px 7px',
+                          borderRadius: '999px',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          backgroundColor: counts.overdue > 0 ? '#FEF2F2' : '#F1F5F9',
+                          color: counts.overdue > 0 ? '#B91C1C' : '#334155',
+                        }}
+                      >
+                        {counts.open}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
 
-                <div style={{ display: 'flex', gap: '6px' }}>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      printPlanActionReport(
-                        `Point ${meta.value} — Plan d'Action`,
-                        `${items.length} action(s) à passer en revue`,
-                        items
-                      )
-                    }
+          {/* Colonne droite : Espace de point physique de l'interlocuteur sélectionné */}
+          <div style={{ flex: '999 1 480px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {!selectedPerson ? (
+              <div
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '16px',
+                  border: '1px dashed #CBD5E1',
+                  padding: '44px 20px',
+                  textAlign: 'center',
+                  color: '#64748B',
+                }}
+              >
+                Sélectionnez ou ajoutez une personne à gauche pour préparer votre point.
+              </div>
+            ) : (
+              <>
+                {/* Carte Cockpit du Point (date, fréquence, validation, notes + PDF) */}
+                <div
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: '16px',
+                    border: '1px solid #E2E8F0',
+                    padding: '16px 18px',
+                    boxShadow: '0 2px 10px rgba(11, 45, 72, 0.04)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '14px',
+                  }}
+                >
+                  {/* En-tête de la personne */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                      <div
+                        style={{
+                          width: '44px',
+                          height: '44px',
+                          borderRadius: '13px',
+                          backgroundColor: getAvatarColor(selectedPerson.name),
+                          color: '#FFFFFF',
+                          fontSize: '15px',
+                          fontWeight: 900,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {getInitials(selectedPerson.name)}
+                      </div>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 900, color: '#0B2D48' }}>
+                            {selectedPerson.name}
+                          </h2>
+                          <span
+                            style={{
+                              padding: '2px 9px',
+                              borderRadius: '999px',
+                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              backgroundColor: getServiceMeta(selectedPerson.service).bg,
+                              color: getServiceMeta(selectedPerson.service).color,
+                              border: `1px solid ${getServiceMeta(selectedPerson.service).border}`,
+                            }}
+                          >
+                            {getServiceMeta(selectedPerson.service).emoji} {selectedPerson.service}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
+                          {selectedPerson.dernierPoint
+                            ? `Dernier point effectué le ${formatShortFrDate(selectedPerson.dernierPoint)}`
+                            : 'Aucun point encore clôturé'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {!isViewerAccount && (
+                      <button
+                        type="button"
+                        disabled={savingPersonMeta}
+                        onClick={() => void handleCompleteOneOnOne(selectedPerson)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '8px 14px',
+                          borderRadius: '10px',
+                          border: 'none',
+                          backgroundColor: '#059669',
+                          color: '#FFFFFF',
+                          fontSize: '12.5px',
+                          fontWeight: 800,
+                          cursor: savingPersonMeta ? 'wait' : 'pointer',
+                          boxShadow: '0 4px 10px rgba(5, 150, 105, 0.25)',
+                        }}
+                      >
+                        <CalendarCheck2 size={15} /> Clôturer le point d’aujourd’hui
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Planification du prochain point (éditable en 1 clic) */}
+                  <div
                     style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '6px 10px',
-                      borderRadius: '8px',
-                      border: '1px solid #CBD5E1',
-                      backgroundColor: '#FFFFFF',
-                      color: '#0B2D48',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))',
+                      gap: '10px',
+                      padding: '10px 12px',
+                      borderRadius: '12px',
+                      backgroundColor: '#F8FAFC',
+                      border: '1px solid #E2E8F0',
                     }}
                   >
-                    <Printer size={13} /> Fiche {meta.shortLabel}
-                  </button>
-                  {!isViewerAccount && (
+                    <div>
+                      <div style={{ fontSize: '11px', fontWeight: 800, color: '#475569', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                        📅 Prochain point prévu
+                      </div>
+                      <input
+                        type="date"
+                        disabled={isViewerAccount || savingPersonMeta}
+                        value={selectedPerson.prochainPoint}
+                        onChange={(e) =>
+                          void handleSavePersonPatch(
+                            selectedPerson,
+                            { prochainPoint: e.target.value },
+                            `Prochain point fixé au ${formatShortFrDate(e.target.value)}`
+                          )
+                        }
+                        style={{
+                          width: '100%',
+                          boxSizing: 'border-box',
+                          padding: '7px 10px',
+                          borderRadius: '9px',
+                          border: selectedPerson.isMeetingDue ? '1.5px solid #F59E0B' : '1px solid #CBD5E1',
+                          backgroundColor: '#FFFFFF',
+                          fontSize: '12.5px',
+                          fontWeight: 700,
+                          color: '#0B2D48',
+                        }}
+                      />
+                    </div>
+
+                    <div>
+                      <div style={{ fontSize: '11px', fontWeight: 800, color: '#475569', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                        🔁 Rythme des points
+                      </div>
+                      <FacilitySelect
+                        value={
+                          ONE_ON_ONE_FREQUENCIES.find((f) =>
+                            normStr(selectedPerson.frequence).includes(normStr(f).slice(0, 5))
+                          ) || 'Hebdomadaire'
+                        }
+                        options={frequencySelectOptions}
+                        disabled={isViewerAccount || savingPersonMeta}
+                        compact
+                        minWidth="100%"
+                        onChange={(val) =>
+                          void handleSavePersonPatch(
+                            selectedPerson,
+                            { frequence: val },
+                            `Rythme mis à jour : ${val}`
+                          )
+                        }
+                      />
+                    </div>
+
+                    <div>
+                      <div style={{ fontSize: '11px', fontWeight: 800, color: '#475569', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                        📎 Docs du point ({selectedPerson.attachments.length})
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <input
+                          ref={personFileInputRef}
+                          type="file"
+                          multiple
+                          accept=".pdf,.png,.jpg,.jpeg,.xlsx,.xls,.doc,.docx"
+                          style={{ display: 'none' }}
+                          onChange={(e) => {
+                            void handlePersonFilePick(e.target.files);
+                            e.target.value = '';
+                          }}
+                        />
+                        {!isViewerAccount && (
+                          <button
+                            type="button"
+                            disabled={uploadingPersonFile}
+                            onClick={() => personFileInputRef.current?.click()}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              padding: '7px 10px',
+                              borderRadius: '9px',
+                              border: '1px dashed #0097D7',
+                              backgroundColor: '#F0F9FF',
+                              color: '#0369A1',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Upload size={13} />
+                            {uploadingPersonFile ? 'Envoi…' : 'Joindre PDF'}
+                          </button>
+                        )}
+                        {selectedPerson.attachments.map((att) => (
+                          <a
+                            key={att.id}
+                            href={att.url || '#'}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '5px 8px',
+                              borderRadius: '8px',
+                              backgroundColor: '#ECFDF5',
+                              color: '#047857',
+                              border: '1px solid #A7F3D0',
+                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              textDecoration: 'none',
+                              maxWidth: '150px',
+                            }}
+                          >
+                            <FileText size={12} />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {att.name}
+                            </span>
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Bloc-notes persistant : ce qu'il avait noté la dernière fois ! */}
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                      <span style={{ fontSize: '12.5px', fontWeight: 800, color: '#0B2D48' }}>
+                        📝 Ce que j’ai noté pour ce point
+                      </span>
+                      {personNotesDirty && !isViewerAccount && (
+                        <button
+                          type="button"
+                          disabled={savingPersonMeta}
+                          onClick={() =>
+                            void handleSavePersonPatch(
+                              selectedPerson,
+                              { notes: personNotesDraft },
+                              'Notes du point enregistrées'
+                            )
+                          }
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '5px 10px',
+                            borderRadius: '8px',
+                            border: 'none',
+                            backgroundColor: '#0B2D48',
+                            color: '#FFFFFF',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Save size={12} /> Enregistrer les notes
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      rows={3}
+                      disabled={isViewerAccount}
+                      value={personNotesDraft}
+                      onChange={(e) => setPersonNotesDraft(e.target.value)}
+                      placeholder={`Notez vos sujets à aborder avec ${selectedPerson.name} (sauvegardé dans Monday)…`}
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        padding: '10px 12px',
+                        borderRadius: '11px',
+                        border: personNotesDirty ? '1.5px solid #0097D7' : '1px solid #E2E8F0',
+                        backgroundColor: '#FCFDFE',
+                        fontSize: '13px',
+                        color: '#1E293B',
+                        lineHeight: 1.5,
+                        resize: 'vertical',
+                        fontFamily: 'inherit',
+                      }}
+                    />
+
+                    {/* Historique pliable des points précédents */}
+                    {selectedPerson.updates.length > 0 && (
+                      <div style={{ marginTop: '8px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setShowPersonHistory((v) => !v)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#0369A1',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            padding: 0,
+                          }}
+                        >
+                          {showPersonHistory ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          Historique des anciens points ({selectedPerson.updates.length})
+                        </button>
+                        {showPersonHistory && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px', maxHeight: '200px', overflowY: 'auto' }}>
+                            {selectedPerson.updates.map((u) => (
+                              <div
+                                key={u.id}
+                                style={{
+                                  padding: '8px 11px',
+                                  borderRadius: '9px',
+                                  backgroundColor: '#F8FAFC',
+                                  border: '1px solid #E2E8F0',
+                                  fontSize: '12px',
+                                  color: '#334155',
+                                  whiteSpace: 'pre-wrap',
+                                }}
+                              >
+                                <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', marginBottom: '3px' }}>
+                                  {u.creatorName} · {formatDateTimeFr(u.createdAt)}
+                                </div>
+                                {u.textBody}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* ⚡ Barre d'ajout express d'action pour cette personne (1 ligne, zéro modale!) */}
+                {!isViewerAccount && (
+                  <div
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: '14px',
+                      border: '1.5px solid #BAE6FD',
+                      padding: '10px 12px',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      gap: '8px',
+                      boxShadow: '0 3px 10px rgba(0, 151, 215, 0.08)',
+                    }}
+                  >
+                    <Sparkles size={16} color="#0097D7" style={{ flexShrink: 0 }} />
+                    <input
+                      type="text"
+                      value={quickTitle}
+                      onChange={(e) => setQuickTitle(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleQuickAdd(selectedPerson);
+                        }
+                      }}
+                      placeholder={`Ajout rapide pour ${selectedPerson.name} (Entrée pour créer)…`}
+                      style={{
+                        flex: '1 1 220px',
+                        minWidth: '170px',
+                        border: 'none',
+                        outline: 'none',
+                        fontSize: '13.5px',
+                        fontWeight: 600,
+                        color: '#0B2D48',
+                        backgroundColor: 'transparent',
+                      }}
+                    />
+                    <input
+                      type="date"
+                      value={quickDue}
+                      onChange={(e) => setQuickDue(e.target.value)}
+                      title="Échéance (optionnelle)"
+                      style={{
+                        padding: '6px 9px',
+                        borderRadius: '8px',
+                        border: '1px solid #CBD5E1',
+                        fontSize: '12px',
+                        color: '#334155',
+                      }}
+                    />
                     <button
                       type="button"
-                      onClick={() => openCreateModal(meta.value)}
+                      disabled={quickSubmitting || !quickTitle.trim()}
+                      onClick={() => void handleQuickAdd(selectedPerson)}
+                      style={{
+                        padding: '7px 13px',
+                        borderRadius: '9px',
+                        border: 'none',
+                        backgroundColor: quickSubmitting || !quickTitle.trim() ? '#94A3B8' : '#0B2D48',
+                        color: '#FFFFFF',
+                        fontSize: '12.5px',
+                        fontWeight: 800,
+                        cursor: quickSubmitting || !quickTitle.trim() ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      {quickSubmitting ? '…' : '+ Ajouter'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openCreateModal({
+                          person: selectedPerson,
+                          title: quickTitle,
+                          echeance: quickDue,
+                        })
+                      }
+                      title="Ouvrir avec PDF, description & multi-personnes"
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
-                        gap: '5px',
-                        padding: '6px 10px',
-                        borderRadius: '8px',
-                        border: 'none',
-                        backgroundColor: meta.color,
-                        color: '#FFFFFF',
+                        gap: '4px',
+                        padding: '7px 10px',
+                        borderRadius: '9px',
+                        border: '1px solid #CBD5E1',
+                        backgroundColor: '#F8FAFC',
+                        color: '#0B2D48',
                         fontSize: '12px',
                         fontWeight: 700,
                         cursor: 'pointer',
                       }}
                     >
-                      <Plus size={13} /> Ajouter
+                      <Paperclip size={13} color="#0097D7" /> + PDF / Détails
                     </button>
+                  </div>
+                )}
+
+                {/* Liste des actions de cette personne */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
+                    <span style={{ fontSize: '13.5px', fontWeight: 800, color: '#0B2D48' }}>
+                      Actions de {selectedPerson.name} ({selectedPersonActions.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPersonShowDone((v) => !v)}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        color: '#0097D7',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {personShowDone ? 'Masquer les terminées' : 'Afficher aussi les terminées'}
+                    </button>
+                  </div>
+
+                  {selectedPersonActions.length === 0 ? (
+                    <div
+                      style={{
+                        backgroundColor: '#FFFFFF',
+                        borderRadius: '14px',
+                        border: '1px dashed #CBD5E1',
+                        padding: '28px 16px',
+                        textAlign: 'center',
+                        fontSize: '13px',
+                        color: '#64748B',
+                      }}
+                    >
+                      Aucune action {personShowDone ? '' : 'ouverte '}pour {selectedPerson.name}. Utilisez la barre ci-dessus pour en ajouter une en 2 secondes !
+                    </div>
+                  ) : (
+                    selectedPersonActions.map((it) => renderActionRow(it, false))
                   )}
                 </div>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
-                {items.map((item) => renderActionCard(item, true))}
-              </div>
-            </div>
-          ))}
+              </>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Pied de page informatif sur les accès */}
+      {/* =================================================================== */}
+      {/* ONGLETS 2 & 3 : TOUTES LES ACTIONS / PAR SERVICE                    */}
+      {/* =================================================================== */}
+      {activeTab !== 'one_on_one' && (
+        <>
+          {/* Pilules Services (100% dynamiques depuis Monday!) + Recherche & Filtres */}
+          <div
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '14px',
+              border: '1px solid #E2E8F0',
+              padding: '11px 13px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+              <button
+                type="button"
+                onClick={() => setSelectedService('ALL')}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '999px',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  border: selectedService === 'ALL' ? '1.5px solid #0B2D48' : '1px solid #CBD5E1',
+                  backgroundColor: selectedService === 'ALL' ? '#0B2D48' : '#F8FAFC',
+                  color: selectedService === 'ALL' ? '#FFFFFF' : '#334155',
+                }}
+              >
+                Tous ({kpis.active})
+              </button>
+
+              {availableServices.map((srv) => {
+                const st = serviceStats.get(normStr(srv.value)) || { open: 0, overdue: 0, total: 0 };
+                const active = normStr(selectedService) === normStr(srv.value);
+                return (
+                  <button
+                    key={srv.value}
+                    type="button"
+                    onClick={() => setSelectedService(active ? 'ALL' : srv.value)}
+                    style={{
+                      padding: '6px 11px',
+                      borderRadius: '999px',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      border: active ? `1.5px solid ${srv.color}` : '1px solid #E2E8F0',
+                      backgroundColor: active ? srv.bg : '#FFFFFF',
+                      color: active ? srv.color : '#334155',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                    }}
+                  >
+                    <span>{srv.emoji}</span>
+                    <span>{srv.shortLabel}</span>
+                    <span
+                      style={{
+                        padding: '0.5px 6px',
+                        borderRadius: '999px',
+                        fontSize: '10.5px',
+                        fontWeight: 800,
+                        backgroundColor: active ? srv.color : '#F1F5F9',
+                        color: active ? '#FFFFFF' : '#475569',
+                      }}
+                    >
+                      {st.open}
+                    </span>
+                    {st.overdue > 0 && (
+                      <span
+                        style={{
+                          width: '7px',
+                          height: '7px',
+                          borderRadius: '50%',
+                          backgroundColor: '#DC2626',
+                        }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', paddingTop: '8px', borderTop: '1px solid #F1F5F9' }}>
+              <div style={{ position: 'relative', flex: '1 1 210px', minWidth: '180px' }}>
+                <Search
+                  size={14}
+                  color="#64748B"
+                  style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }}
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Rechercher une action, personne, PDF…"
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '7px 28px 7px 31px',
+                    borderRadius: '9px',
+                    border: '1px solid #CBD5E1',
+                    fontSize: '12.5px',
+                    color: '#0B2D48',
+                    backgroundColor: '#F8FAFC',
+                  }}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    style={{
+                      position: 'absolute',
+                      right: '7px',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      border: 'none',
+                      background: 'transparent',
+                      cursor: 'pointer',
+                      color: '#64748B',
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+
+              <FacilitySelect
+                value={ownerFilter}
+                options={ownerOptions}
+                onChange={setOwnerFilter}
+                searchable
+                compact
+                minWidth="170px"
+                icon={<Users size={13} color="#0097D7" />}
+              />
+
+              <FacilitySelect
+                value={kpiFilter !== 'none' ? 'all' : statusFilter}
+                options={statusFilterOptions}
+                onChange={(val) => {
+                  setKpiFilter('none');
+                  setStatusFilter(val as StatusFilterMode);
+                }}
+                compact
+                minWidth="148px"
+                icon={<Filter size={13} color="#0097D7" />}
+              />
+
+              <FacilitySelect
+                value={priorityFilter}
+                options={priorityFilterOptions}
+                onChange={setPriorityFilter}
+                compact
+                minWidth="138px"
+              />
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    color: '#475569',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Réinitialiser
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* ⚡ Barre d'ajout express globale (1 ligne) */}
+          {!isViewerAccount && (
+            <div
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: '13px',
+                border: '1.5px solid #BAE6FD',
+                padding: '9px 12px',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: '8px',
+              }}
+            >
+              <Plus size={16} color="#0097D7" />
+              <input
+                type="text"
+                value={quickTitle}
+                onChange={(e) => setQuickTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleQuickAdd();
+                  }
+                }}
+                placeholder="Ajout rapide d'une action (Entrée pour créer)…"
+                style={{
+                  flex: '1 1 220px',
+                  minWidth: '170px',
+                  border: 'none',
+                  outline: 'none',
+                  fontSize: '13.5px',
+                  fontWeight: 600,
+                  color: '#0B2D48',
+                  backgroundColor: 'transparent',
+                }}
+              />
+              {selectedService === 'ALL' && (
+                <FacilitySelect
+                  value={quickService}
+                  options={serviceSelectOptions}
+                  onChange={setQuickService}
+                  compact
+                  minWidth="155px"
+                />
+              )}
+              <input
+                type="date"
+                value={quickDue}
+                onChange={(e) => setQuickDue(e.target.value)}
+                style={{
+                  padding: '6px 9px',
+                  borderRadius: '8px',
+                  border: '1px solid #CBD5E1',
+                  fontSize: '12px',
+                  color: '#334155',
+                }}
+              />
+              <button
+                type="button"
+                disabled={quickSubmitting || !quickTitle.trim()}
+                onClick={() => void handleQuickAdd()}
+                style={{
+                  padding: '7px 13px',
+                  borderRadius: '9px',
+                  border: 'none',
+                  backgroundColor: quickSubmitting || !quickTitle.trim() ? '#94A3B8' : '#0B2D48',
+                  color: '#FFFFFF',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: quickSubmitting || !quickTitle.trim() ? 'not-allowed' : 'pointer',
+                }}
+              >
+                Ajouter
+              </button>
+            </div>
+          )}
+
+          {/* Contenu Actions ou Par Service */}
+          {filteredItems.length === 0 ? (
+            <div
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: '14px',
+                border: '1px dashed #CBD5E1',
+                padding: '38px 20px',
+                textAlign: 'center',
+                color: '#64748B',
+              }}
+            >
+              <div style={{ fontSize: '14.5px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
+                Aucune action dans cette vue
+              </div>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  style={{
+                    padding: '7px 13px',
+                    borderRadius: '9px',
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#F8FAFC',
+                    color: '#0B2D48',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Réinitialiser les filtres
+                </button>
+              )}
+            </div>
+          ) : activeTab === 'actions' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {filteredItems.map((it) => renderActionRow(it, false))}
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {groupedByService.map(({ meta, items, overdueCount }) => (
+                <div
+                  key={meta.value}
+                  style={{
+                    backgroundColor: '#F8FAFC',
+                    borderRadius: '15px',
+                    border: `1px solid ${meta.border}`,
+                    padding: '12px',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '10px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '16px' }}>{meta.emoji}</span>
+                      <span style={{ fontSize: '15px', fontWeight: 900, color: meta.color }}>
+                        {meta.value}
+                      </span>
+                      <span
+                        style={{
+                          padding: '1.5px 8px',
+                          borderRadius: '999px',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          backgroundColor: '#FFFFFF',
+                          color: meta.color,
+                          border: `1px solid ${meta.border}`,
+                        }}
+                      >
+                        {items.length}
+                      </span>
+                      {overdueCount > 0 && (
+                        <span
+                          style={{
+                            padding: '1.5px 8px',
+                            borderRadius: '999px',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            backgroundColor: '#FEF2F2',
+                            color: '#B91C1C',
+                            border: '1px solid #FECACA',
+                          }}
+                        >
+                          🔴 {overdueCount} en retard
+                        </span>
+                      )}
+                    </div>
+                    {!isViewerAccount && (
+                      <button
+                        type="button"
+                        onClick={() => openCreateModal({ service: meta.value })}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '5px 10px',
+                          borderRadius: '8px',
+                          border: 'none',
+                          backgroundColor: meta.color,
+                          color: '#FFFFFF',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Plus size={13} /> Ajouter
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {items.map((it) => renderActionRow(it, true))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Pied de page discret */}
       <div
         style={{
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: '10px',
-          padding: '10px 14px',
-          borderRadius: '12px',
+          gap: '8px',
+          padding: '8px 12px',
+          borderRadius: '10px',
           backgroundColor: '#F8FAFC',
           border: '1px solid #E2E8F0',
-          fontSize: '12px',
+          fontSize: '11.5px',
           color: '#64748B',
         }}
       >
         <span>
           👥 <strong>{boardSubscribers.length}</strong> abonné{boardSubscribers.length > 1 ? 's' : ''} au tableau Monday ·{' '}
-          Les actions marquées <strong>🔒 Confidentiel</strong> ne s’affichent que pour la Direction, l’Admin et le Pilote concerné.
+          Les nouveaux services ajoutés sur Monday ou ici se synchronisent automatiquement.
         </span>
         {isViewerAccount && (
           <span style={{ color: '#B45309', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -1791,7 +2702,179 @@ export default function PlanActionHubView({
         )}
       </div>
 
-      {/* Modale Création / Détail & Historique des points */}
+      {/* =================================================================== */}
+      {/* MODALE 1 : AJOUTER UN INTERLOCUTEUR 1-TO-1                          */}
+      {/* =================================================================== */}
+      {addPersonOpen && (
+        <div
+          onClick={() => setAddPersonOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(11, 45, 72, 0.5)',
+            backdropFilter: 'blur(3px)',
+            zIndex: 9910,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              width: '100%',
+              maxWidth: '460px',
+              overflow: 'hidden',
+              boxShadow: '0 22px 54px rgba(11, 45, 72, 0.25)',
+            }}
+          >
+            <div
+              style={{
+                background: 'linear-gradient(135deg, #0B2D48 0%, #154C79 100%)',
+                color: '#FFFFFF',
+                padding: '14px 18px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div style={{ fontSize: '15.5px', fontWeight: 800 }}>
+                Ajouter une personne à mes points 1-to-1
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddPersonOpen(false)}
+                style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleCreatePerson} style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
+                  Choisir un compte Monday (optionnel)
+                </label>
+                <FacilitySelect
+                  value={newPersonMondayId}
+                  options={mondayUserSelectOptions}
+                  searchable
+                  minWidth="100%"
+                  onChange={(uid) => {
+                    setNewPersonMondayId(uid);
+                    const found = assignableUsers.find((u) => u.id === uid);
+                    if (found) setNewPersonName(found.name);
+                  }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
+                  Nom affiché *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newPersonName}
+                  onChange={(e) => setNewPersonName(e.target.value)}
+                  placeholder="Ex : Natacha THOMAS, Christophe…"
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '9px 11px',
+                    borderRadius: '10px',
+                    border: '1.5px solid #CBD5E1',
+                    fontSize: '13px',
+                    color: '#0B2D48',
+                  }}
+                />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
+                    Service
+                  </label>
+                  <FacilitySelect
+                    value={newPersonService}
+                    options={serviceSelectOptions}
+                    minWidth="100%"
+                    onChange={setNewPersonService}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
+                    Rythme
+                  </label>
+                  <FacilitySelect
+                    value={newPersonFreq}
+                    options={frequencySelectOptions}
+                    minWidth="100%"
+                    onChange={setNewPersonFreq}
+                  />
+                </div>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
+                  Date du prochain point
+                </label>
+                <input
+                  type="date"
+                  value={newPersonNextDate}
+                  onChange={(e) => setNewPersonNextDate(e.target.value)}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '8px 10px',
+                    borderRadius: '10px',
+                    border: '1.5px solid #CBD5E1',
+                    fontSize: '13px',
+                    color: '#0B2D48',
+                  }}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  onClick={() => setAddPersonOpen(false)}
+                  style={{
+                    padding: '8px 13px',
+                    borderRadius: '9px',
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    color: '#475569',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingPerson}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '9px',
+                    border: 'none',
+                    backgroundColor: '#0B2D48',
+                    color: '#FFFFFF',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: creatingPerson ? 'wait' : 'pointer',
+                  }}
+                >
+                  {creatingPerson ? 'Ajout…' : 'Ajouter'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODALE 2 : CRÉER / ÉDITER UNE ACTION (ÉPURÉE, MULTI-PERSONNES, PDF) */}
+      {/* =================================================================== */}
       {modalOpen && (
         <div
           onClick={closeModal}
@@ -1804,7 +2887,7 @@ export default function PlanActionHubView({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: '16px',
+            padding: '14px',
           }}
         >
           <div
@@ -1813,50 +2896,41 @@ export default function PlanActionHubView({
               backgroundColor: '#FFFFFF',
               borderRadius: '20px',
               width: '100%',
-              maxWidth: editingItem ? '960px' : '640px',
-              maxHeight: '90vh',
+              maxWidth: editingItem ? '940px' : '600px',
+              maxHeight: '92vh',
               overflow: 'hidden',
               display: 'flex',
               flexDirection: 'column',
               boxShadow: '0 24px 60px rgba(11, 45, 72, 0.28)',
             }}
           >
-            {/* Header modale */}
+            {/* Header épuré */}
             <div
               style={{
                 background: 'linear-gradient(135deg, #0B2D48 0%, #154C79 100%)',
                 color: '#FFFFFF',
-                padding: '16px 22px',
+                padding: '14px 20px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: '12px',
+                gap: '10px',
               }}
             >
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: '11px', fontWeight: 700, color: '#7DD3FC', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  {editingItem ? `Fiche Action · ${editingItem.service}` : 'Nouvelle action inter-services'}
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#7DD3FC', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  {editingItem ? `Fiche Action · ${editingItem.service}` : 'Nouvelle action'}
                 </div>
-                <div
-                  style={{
-                    fontSize: '17px',
-                    fontWeight: 800,
-                    marginTop: '2px',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {editingItem ? editingItem.name : 'Créer une action suivie'}
+                <div style={{ fontSize: '16.5px', fontWeight: 800, marginTop: '1px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {editingItem ? editingItem.name : 'Ajouter une action en quelques secondes'}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={closeModal}
                 style={{
-                  width: '34px',
-                  height: '34px',
-                  borderRadius: '10px',
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '9px',
                   border: '1px solid rgba(255,255,255,0.22)',
                   backgroundColor: 'rgba(255,255,255,0.1)',
                   color: '#FFFFFF',
@@ -1867,100 +2941,379 @@ export default function PlanActionHubView({
                   flexShrink: 0,
                 }}
               >
-                <X size={18} />
+                <X size={17} />
               </button>
             </div>
 
-            {/* Corps scrollable : 2 colonnes si édition (Formulaire + Historique Monday) */}
+            {/* Corps */}
             <div
               style={{
                 overflowY: 'auto',
-                padding: '20px 22px',
+                padding: '18px 20px',
                 display: 'grid',
-                gridTemplateColumns: editingItem ? 'repeat(auto-fit, minmax(320px, 1fr))' : '1fr',
-                gap: '20px',
+                gridTemplateColumns: editingItem ? 'repeat(auto-fit, minmax(310px, 1fr))' : '1fr',
+                gap: '18px',
               }}
             >
-              {/* Colonne Formulaire */}
               <form
                 id="plan-action-form"
                 onSubmit={handleSubmitModal}
-                style={{ display: 'flex', flexDirection: 'column', gap: '13px' }}
+                style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
               >
+                {/* 1. Titre */}
                 <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                    Intitulé de l’action *
-                  </label>
                   <input
                     type="text"
                     required
+                    autoFocus={!editingItem}
                     disabled={isViewerAccount}
                     value={draft.name}
                     onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
-                    placeholder="Ex : Caler les remplacements de Noël sur Saint-Nazaire"
+                    placeholder="Quelle est l’action à mener ? *"
                     style={{
                       width: '100%',
                       boxSizing: 'border-box',
-                      padding: '10px 12px',
-                      borderRadius: '10px',
+                      padding: '10px 13px',
+                      borderRadius: '11px',
                       border: '1.5px solid #CBD5E1',
-                      fontSize: '13.5px',
-                      fontWeight: 600,
+                      fontSize: '14.5px',
+                      fontWeight: 700,
                       color: '#0B2D48',
                     }}
                   />
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                      Service concerné
-                    </label>
-                    <FacilitySelect
-                      value={draft.service}
-                      options={serviceOptions}
-                      disabled={isViewerAccount}
-                      onChange={(val) =>
-                        setDraft((d) => ({ ...d, service: val as PlanActionServiceName }))
-                      }
-                      minWidth="100%"
-                    />
+                {/* 2. Personne(s) concernée(s) — UN SEUL sélecteur multi-avatars style Monday ! */}
+                <div style={{ position: 'relative' }}>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '5px' }}>
+                    Personne(s) concernée(s) — multi-sélection synchronisée Monday
+                  </label>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '6px 9px',
+                      borderRadius: '11px',
+                      border: peoplePickerOpen ? '1.5px solid #0097D7' : '1.5px solid #CBD5E1',
+                      backgroundColor: '#FFFFFF',
+                      minHeight: '40px',
+                    }}
+                    onClick={() => !isViewerAccount && setPeoplePickerOpen(true)}
+                  >
+                    {selectedPeople.map((p, idx) => (
+                      <span
+                        key={`${p.id || p.name}_${idx}`}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '3px 8px 3px 4px',
+                          borderRadius: '999px',
+                          backgroundColor: '#EBF6FC',
+                          border: '1px solid #BAE6FD',
+                          color: '#0B2D48',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: '19px',
+                            height: '19px',
+                            borderRadius: '50%',
+                            backgroundColor: getAvatarColor(p.name),
+                            color: '#FFFFFF',
+                            fontSize: '9px',
+                            fontWeight: 800,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          {getInitials(p.name)}
+                        </span>
+                        <span>{p.name}</span>
+                        {!isViewerAccount && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removePersonChip(idx);
+                            }}
+                            style={{ border: 'none', background: 'transparent', color: '#64748B', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                    {!isViewerAccount && (
+                      <input
+                        type="text"
+                        value={peopleSearch}
+                        onFocus={() => setPeoplePickerOpen(true)}
+                        onChange={(e) => {
+                          setPeopleSearch(e.target.value);
+                          setPeoplePickerOpen(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && peopleSearch.trim()) {
+                            e.preventDefault();
+                            const firstMatch = filteredDirectoryForPicker[0];
+                            if (firstMatch && normStr(firstMatch.name).includes(normStr(peopleSearch))) {
+                              addPersonChip({ id: firstMatch.id, name: firstMatch.name });
+                            } else {
+                              addPersonChip({ name: peopleSearch.trim() });
+                            }
+                          }
+                        }}
+                        placeholder={selectedPeople.length ? '+ Ajouter quelqu’un…' : 'Choisir ou taper un nom…'}
+                        style={{
+                          flex: '1 1 130px',
+                          border: 'none',
+                          outline: 'none',
+                          fontSize: '12.5px',
+                          color: '#0B2D48',
+                          minWidth: '110px',
+                        }}
+                      />
+                    )}
                   </div>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                      Statut
-                    </label>
-                    <FacilitySelect
-                      value={draft.statut}
-                      options={statusFormOptions}
-                      disabled={isViewerAccount}
-                      onChange={(val) =>
-                        setDraft((d) => ({ ...d, statut: val as PlanActionStatus }))
-                      }
-                      minWidth="100%"
-                    />
-                  </div>
+
+                  {/* Liste déroulante cliquable des collaborateurs Monday */}
+                  {peoplePickerOpen && !isViewerAccount && (
+                    <div
+                      style={{
+                        marginTop: '4px',
+                        borderRadius: '11px',
+                        border: '1px solid #BAE6FD',
+                        backgroundColor: '#FFFFFF',
+                        boxShadow: '0 10px 26px rgba(11, 45, 72, 0.14)',
+                        maxHeight: '165px',
+                        overflowY: 'auto',
+                        padding: '5px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '3px 7px 5px', fontSize: '10.5px', color: '#64748B', fontWeight: 700 }}>
+                        <span>Comptes Monday (cliquez pour ajouter)</span>
+                        <button
+                          type="button"
+                          onClick={() => setPeoplePickerOpen(false)}
+                          style={{ border: 'none', background: 'transparent', color: '#0097D7', fontWeight: 700, fontSize: '11px', cursor: 'pointer' }}
+                        >
+                          Fermer
+                        </button>
+                      </div>
+                      {filteredDirectoryForPicker.slice(0, 12).map((u) => (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => addPersonChip({ id: u.id, name: u.name })}
+                          style={{
+                            width: '100%',
+                            textAlign: 'left',
+                            padding: '6px 8px',
+                            borderRadius: '8px',
+                            border: 'none',
+                            backgroundColor: 'transparent',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '8px',
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', fontWeight: 700, color: '#0B2D48' }}>
+                            <span
+                              style={{
+                                width: '22px',
+                                height: '22px',
+                                borderRadius: '50%',
+                                backgroundColor: getAvatarColor(u.name),
+                                color: '#FFFFFF',
+                                fontSize: '10px',
+                                fontWeight: 800,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              {getInitials(u.name)}
+                            </span>
+                            {u.name}
+                          </span>
+                          {subscriberIdsSet.has(u.id) && (
+                            <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#ECFDF5', color: '#047857' }}>
+                              Abonné
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                      {peopleSearch.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => addPersonChip({ name: peopleSearch.trim() })}
+                          style={{
+                            width: '100%',
+                            textAlign: 'left',
+                            padding: '7px 8px',
+                            borderRadius: '8px',
+                            border: 'none',
+                            backgroundColor: '#F0F9FF',
+                            color: '#0369A1',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            marginTop: '3px',
+                          }}
+                        >
+                          + Ajouter « {peopleSearch.trim()} » (nom libre)
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                      Priorité
+                {/* 3. Service (pilules cliquables 1 clic + création à la volée!) */}
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px' }}>
+                    <label style={{ fontSize: '11.5px', fontWeight: 800, color: '#475569' }}>
+                      Service concerné
                     </label>
-                    <FacilitySelect
-                      value={draft.priorite}
-                      options={priorityFormOptions}
-                      disabled={isViewerAccount}
-                      onChange={(val) =>
-                        setDraft((d) => ({ ...d, priorite: val as PlanActionPriority }))
-                      }
-                      minWidth="100%"
-                    />
+                    {!isViewerAccount && !addingCustomService && (
+                      <button
+                        type="button"
+                        onClick={() => setAddingCustomService(true)}
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: '#0097D7',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          padding: 0,
+                        }}
+                      >
+                        + Nouveau service
+                      </button>
+                    )}
                   </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                    {availableServices.map((srv) => {
+                      const active = normStr(draft.service) === normStr(srv.value);
+                      return (
+                        <button
+                          key={srv.value}
+                          type="button"
+                          disabled={isViewerAccount}
+                          onClick={() => setDraft((d) => ({ ...d, service: srv.value }))}
+                          style={{
+                            padding: '5px 10px',
+                            borderRadius: '999px',
+                            fontSize: '12px',
+                            fontWeight: active ? 800 : 600,
+                            cursor: isViewerAccount ? 'not-allowed' : 'pointer',
+                            border: active ? `1.5px solid ${srv.color}` : '1px solid #E2E8F0',
+                            backgroundColor: active ? srv.bg : '#FFFFFF',
+                            color: active ? srv.color : '#475569',
+                          }}
+                        >
+                          {srv.emoji} {srv.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {addingCustomService && (
+                    <div style={{ display: 'flex', gap: '6px', marginTop: '7px' }}>
+                      <input
+                        type="text"
+                        value={customServiceInput}
+                        onChange={(e) => setCustomServiceInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleCreateCustomService();
+                          }
+                        }}
+                        placeholder="Ex : QHSE, Commercial, Comptabilité…"
+                        style={{
+                          flex: 1,
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          border: '1.5px solid #0097D7',
+                          fontSize: '12.5px',
+                          color: '#0B2D48',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCreateCustomService}
+                        style={{
+                          padding: '6px 11px',
+                          borderRadius: '8px',
+                          border: 'none',
+                          backgroundColor: '#0097D7',
+                          color: '#FFFFFF',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Ajouter
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAddingCustomService(false)}
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: '8px',
+                          border: '1px solid #CBD5E1',
+                          backgroundColor: '#FFFFFF',
+                          color: '#64748B',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. Échéance (+ raccourcis 1 clic) & Priorité (pilules) */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px' }}>
                   <div>
-                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                      Échéance
-                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                      <label style={{ fontSize: '11.5px', fontWeight: 800, color: '#475569' }}>Échéance</label>
+                      {!isViewerAccount && (
+                        <div style={{ display: 'inline-flex', gap: '4px' }}>
+                          {[
+                            { lbl: 'Demain', d: 1 },
+                            { lbl: '+7 j', d: 7 },
+                            { lbl: '+15 j', d: 15 },
+                          ].map((q) => (
+                            <button
+                              key={q.lbl}
+                              type="button"
+                              onClick={() => setDraft((d) => ({ ...d, echeance: addDaysLocalIso(q.d) }))}
+                              style={{
+                                padding: '1px 6px',
+                                borderRadius: '6px',
+                                border: '1px solid #CBD5E1',
+                                backgroundColor: '#F8FAFC',
+                                color: '#0B2D48',
+                                fontSize: '10.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {q.lbl}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                     <input
                       type="date"
                       disabled={isViewerAccount}
@@ -1969,97 +3322,62 @@ export default function PlanActionHubView({
                       style={{
                         width: '100%',
                         boxSizing: 'border-box',
-                        padding: '9px 11px',
+                        padding: '8px 10px',
                         borderRadius: '10px',
                         border: '1.5px solid #CBD5E1',
-                        fontSize: '13px',
+                        fontSize: '12.5px',
                         color: '#0B2D48',
-                        backgroundColor: '#FFFFFF',
                       }}
                     />
                   </div>
-                </div>
 
-                <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                    Responsable Monday (optionnel — déclenche une notif)
-                  </label>
-                  <FacilitySelect
-                    value={draft.responsableIds?.[0] || ''}
-                    options={assignableUserOptions}
-                    searchable
-                    disabled={isViewerAccount}
-                    onChange={(val) => {
-                      const found = assignableUsers.find((u) => u.id === val);
-                      setDraft((d) => ({
-                        ...d,
-                        responsableIds: val ? [val] : [],
-                        pilote: found ? found.name : d.pilote,
-                      }));
-                    }}
-                    minWidth="100%"
-                  />
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
                   <div>
-                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                      Pilote affiché (nom)
+                    <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '5px' }}>
+                      Priorité
                     </label>
-                    <input
-                      type="text"
-                      disabled={isViewerAccount}
-                      value={draft.pilote}
-                      onChange={(e) => setDraft((d) => ({ ...d, pilote: e.target.value }))}
-                      placeholder="Ex : Émilie TOBIE, Christophe..."
-                      style={{
-                        width: '100%',
-                        boxSizing: 'border-box',
-                        padding: '9px 11px',
-                        borderRadius: '10px',
-                        border: '1.5px solid #CBD5E1',
-                        fontSize: '13px',
-                        color: '#0B2D48',
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                      Demandeur
-                    </label>
-                    <input
-                      type="text"
-                      disabled={isViewerAccount}
-                      value={draft.demandeur}
-                      onChange={(e) => setDraft((d) => ({ ...d, demandeur: e.target.value }))}
-                      placeholder="Ex : Vincent RIVIÈRE"
-                      style={{
-                        width: '100%',
-                        boxSizing: 'border-box',
-                        padding: '9px 11px',
-                        borderRadius: '10px',
-                        border: '1.5px solid #CBD5E1',
-                        fontSize: '13px',
-                        color: '#0B2D48',
-                      }}
-                    />
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px' }}>
+                      {PLAN_ACTION_PRIORITIES.map((pr) => {
+                        const active = draft.priorite === pr.value;
+                        return (
+                          <button
+                            key={pr.value}
+                            type="button"
+                            disabled={isViewerAccount}
+                            onClick={() => setDraft((d) => ({ ...d, priorite: pr.value as PlanActionPriority }))}
+                            style={{
+                              padding: '8px 4px',
+                              borderRadius: '9px',
+                              fontSize: '11.5px',
+                              fontWeight: active ? 800 : 600,
+                              cursor: isViewerAccount ? 'not-allowed' : 'pointer',
+                              border: active ? `1.5px solid ${pr.color}` : '1px solid #E2E8F0',
+                              backgroundColor: active ? pr.bg : '#FFFFFF',
+                              color: active ? pr.color : '#64748B',
+                            }}
+                          >
+                            {pr.value}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
 
+                {/* 5. Description / Notes */}
                 <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                    Avancement / Contexte / Décision
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '4px' }}>
+                    Description / Contexte
                   </label>
                   <textarea
                     rows={3}
                     disabled={isViewerAccount}
                     value={draft.avancement}
                     onChange={(e) => setDraft((d) => ({ ...d, avancement: e.target.value }))}
-                    placeholder="Résumé de ce qui a été décidé, point de blocage ou prochaine étape..."
+                    placeholder="Détails, décisions prises, point de blocage…"
                     style={{
                       width: '100%',
                       boxSizing: 'border-box',
-                      padding: '10px 12px',
+                      padding: '9px 11px',
                       borderRadius: '10px',
                       border: '1.5px solid #CBD5E1',
                       fontSize: '13px',
@@ -2070,42 +3388,155 @@ export default function PlanActionHubView({
                   />
                 </div>
 
-                {/* Interrupteur Confidentiel */}
-                <label
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '10px',
-                    padding: '10px 12px',
-                    borderRadius: '12px',
-                    backgroundColor: draft.confidentiel ? '#FAF5FF' : '#F8FAFC',
-                    border: draft.confidentiel ? '1.5px solid #C084FC' : '1px solid #E2E8F0',
-                    cursor: isViewerAccount ? 'not-allowed' : 'pointer',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Lock size={16} color={draft.confidentiel ? '#7E22CE' : '#64748B'} />
-                    <div>
-                      <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#0B2D48' }}>
-                        Action confidentielle (ex : sujet RH / Direction)
-                      </div>
-                      <div style={{ fontSize: '11.5px', color: '#64748B' }}>
-                        Masquée aux autres services dans le Hub (visible Direction, Admin &amp; Pilote)
-                      </div>
-                    </div>
+                {/* 6. Pièces jointes PDF / Fichiers (synchronisé colonne file_mma2qth9 Monday!) */}
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px' }}>
+                    <label style={{ fontSize: '11.5px', fontWeight: 800, color: '#475569' }}>
+                      📎 Pièces jointes (PDF, devis, photos, Excel)
+                    </label>
+                    {!isViewerAccount && (
+                      <button
+                        type="button"
+                        disabled={uploadingModalFile}
+                        onClick={() => modalFileInputRef.current?.click()}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '4px 10px',
+                          borderRadius: '8px',
+                          border: '1px dashed #0097D7',
+                          backgroundColor: '#F0F9FF',
+                          color: '#0369A1',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Upload size={12} />
+                        {uploadingModalFile ? 'Envoi sur Monday…' : 'Joindre un fichier'}
+                      </button>
+                    )}
+                    <input
+                      ref={modalFileInputRef}
+                      type="file"
+                      multiple
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv,.doc,.docx"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        void handleModalFilePick(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
                   </div>
-                  <input
-                    type="checkbox"
-                    disabled={isViewerAccount}
-                    checked={draft.confidentiel}
-                    onChange={(e) => setDraft((d) => ({ ...d, confidentiel: e.target.checked }))}
-                    style={{ width: '18px', height: '18px', accentColor: '#7E22CE', cursor: 'pointer' }}
-                  />
-                </label>
+
+                  {/* Fichiers déjà enregistrés sur Monday (mode édition) + en file d'attente (création) */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {editingItem?.attachments.map((att) => (
+                      <a
+                        key={att.id}
+                        href={att.url || '#'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '5px 10px',
+                          borderRadius: '9px',
+                          backgroundColor: '#ECFDF5',
+                          border: '1px solid #A7F3D0',
+                          color: '#047857',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          textDecoration: 'none',
+                        }}
+                      >
+                        <FileText size={13} />
+                        <span>{att.name}</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    ))}
+
+                    {queuedFiles.map((f, idx) => (
+                      <span
+                        key={`${f.name}_${idx}`}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '5px 9px',
+                          borderRadius: '9px',
+                          backgroundColor: '#F0F9FF',
+                          border: '1px solid #BAE6FD',
+                          color: '#0369A1',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                        }}
+                      >
+                        <Paperclip size={12} />
+                        <span>{f.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => setQueuedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                          style={{ border: 'none', background: 'transparent', color: '#64748B', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ))}
+
+                    {(!editingItem || editingItem.attachments.length === 0) && queuedFiles.length === 0 && (
+                      <span style={{ fontSize: '11.5px', color: '#94A3B8' }}>
+                        Aucun fichier joint — cliquez sur « Joindre un fichier » pour ajouter un PDF.
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* 7. Ligne discrète : Statut (en édition) + Confidentiel */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px', paddingTop: '4px' }}>
+                  {editingItem && (
+                    <div style={{ minWidth: '170px' }}>
+                      <FacilitySelect
+                        value={draft.statut}
+                        options={statusSelectOptions}
+                        disabled={isViewerAccount}
+                        compact
+                        minWidth="170px"
+                        onChange={(val) => setDraft((d) => ({ ...d, statut: val as PlanActionStatus }))}
+                      />
+                    </div>
+                  )}
+
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                      padding: '6px 11px',
+                      borderRadius: '999px',
+                      backgroundColor: draft.confidentiel ? '#FAF5FF' : '#F8FAFC',
+                      border: draft.confidentiel ? '1px solid #C084FC' : '1px solid #E2E8F0',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      color: draft.confidentiel ? '#7E22CE' : '#475569',
+                      cursor: isViewerAccount ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={isViewerAccount}
+                      checked={draft.confidentiel}
+                      onChange={(e) => setDraft((d) => ({ ...d, confidentiel: e.target.checked }))}
+                      style={{ accentColor: '#7E22CE' }}
+                    />
+                    <Lock size={13} /> Confidentiel (Direction / Pilote)
+                  </label>
+                </div>
               </form>
 
-              {/* Colonne Historique des points (uniquement en mode édition) */}
+              {/* Colonne Historique (mode édition uniquement) */}
               {editingItem && (
                 <div
                   style={{
@@ -2114,51 +3545,41 @@ export default function PlanActionHubView({
                     backgroundColor: '#F8FAFC',
                     borderRadius: '14px',
                     border: '1px solid #E2E8F0',
-                    padding: '14px',
-                    gap: '12px',
+                    padding: '13px',
+                    gap: '10px',
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontWeight: 800, fontSize: '14px', color: '#0B2D48' }}>
-                      <History size={16} color="#0097D7" />
-                      Historique des points ({editingItem.updates.length})
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '13.5px', color: '#0B2D48' }}>
+                      <History size={15} color="#0097D7" />
+                      Historique &amp; commentaires ({editingItem.updates.length})
                     </div>
                     <a
                       href={`${BOARD_PLAN_ACTION_URL}/pulses/${editingItem.id}`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        fontSize: '11.5px',
-                        fontWeight: 700,
-                        color: '#0097D7',
-                        textDecoration: 'none',
-                      }}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', fontWeight: 700, color: '#0097D7', textDecoration: 'none' }}
                     >
-                      Fiche Monday <ExternalLink size={12} />
+                      Monday <ExternalLink size={11} />
                     </a>
                   </div>
 
-                  {/* Saisie rapide d'une note de point */}
                   {!isViewerAccount && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                       <textarea
                         rows={2}
                         value={newUpdateText}
                         onChange={(e) => setNewUpdateText(e.target.value)}
-                        placeholder="Noter un point d'avancement pendant la réunion (enregistré dans Monday)..."
+                        placeholder="Noter une avancée pendant le point (enregistré sur Monday)…"
                         style={{
                           width: '100%',
                           boxSizing: 'border-box',
-                          padding: '9px 11px',
-                          borderRadius: '10px',
+                          padding: '8px 10px',
+                          borderRadius: '9px',
                           border: '1.5px solid #CBD5E1',
                           fontSize: '12.5px',
                           color: '#0B2D48',
                           backgroundColor: '#FFFFFF',
-                          resize: 'vertical',
                           fontFamily: 'inherit',
                         }}
                       />
@@ -2170,105 +3591,35 @@ export default function PlanActionHubView({
                           alignSelf: 'flex-end',
                           display: 'inline-flex',
                           alignItems: 'center',
-                          gap: '6px',
-                          padding: '7px 12px',
-                          borderRadius: '9px',
+                          gap: '5px',
+                          padding: '6px 11px',
+                          borderRadius: '8px',
                           border: 'none',
-                          backgroundColor:
-                            sendingUpdate || !newUpdateText.trim() ? '#94A3B8' : '#0097D7',
+                          backgroundColor: sendingUpdate || !newUpdateText.trim() ? '#94A3B8' : '#0097D7',
                           color: '#FFFFFF',
                           fontSize: '12px',
                           fontWeight: 700,
-                          cursor:
-                            sendingUpdate || !newUpdateText.trim() ? 'not-allowed' : 'pointer',
+                          cursor: sendingUpdate || !newUpdateText.trim() ? 'not-allowed' : 'pointer',
                         }}
                       >
-                        <Send size={13} />
-                        {sendingUpdate ? 'Envoi…' : 'Ajouter à l’historique'}
+                        <Send size={12} /> {sendingUpdate ? 'Envoi…' : 'Publier'}
                       </button>
                     </div>
                   )}
 
-                  {/* Fil chronologique */}
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '8px',
-                      maxHeight: '300px',
-                      overflowY: 'auto',
-                      paddingRight: '2px',
-                    }}
-                  >
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '7px', maxHeight: '290px', overflowY: 'auto' }}>
                     {editingItem.updates.length === 0 ? (
-                      <div
-                        style={{
-                          padding: '22px 12px',
-                          textAlign: 'center',
-                          fontSize: '12.5px',
-                          color: '#64748B',
-                          border: '1px dashed #CBD5E1',
-                          borderRadius: '10px',
-                          backgroundColor: '#FFFFFF',
-                        }}
-                      >
-                        Aucun point d’avancement enregistré pour le moment.
-                        <br />
-                        Utilisez le champ ci-dessus lors de vos points physiques pour garder l’historique !
+                      <div style={{ padding: '20px 10px', textAlign: 'center', fontSize: '12px', color: '#64748B', border: '1px dashed #CBD5E1', borderRadius: '9px', backgroundColor: '#FFFFFF' }}>
+                        Aucun commentaire pour l’instant.
                       </div>
                     ) : (
                       editingItem.updates.map((u) => (
-                        <div
-                          key={u.id}
-                          style={{
-                            backgroundColor: '#FFFFFF',
-                            borderRadius: '10px',
-                            border: '1px solid #E2E8F0',
-                            padding: '10px 12px',
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: '8px',
-                              marginBottom: '5px',
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-                              <span
-                                style={{
-                                  width: '24px',
-                                  height: '24px',
-                                  borderRadius: '50%',
-                                  backgroundColor: '#0B2D48',
-                                  color: '#FFFFFF',
-                                  fontSize: '10.5px',
-                                  fontWeight: 800,
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                }}
-                              >
-                                {getInitials(u.creatorName)}
-                              </span>
-                              <span style={{ fontSize: '12.5px', fontWeight: 800, color: '#0B2D48' }}>
-                                {u.creatorName}
-                              </span>
-                            </div>
-                            <span style={{ fontSize: '11px', color: '#64748B' }}>
-                              {formatDateTimeFr(u.createdAt)}
-                            </span>
+                        <div key={u.id} style={{ backgroundColor: '#FFFFFF', borderRadius: '9px', border: '1px solid #E2E8F0', padding: '9px 11px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                            <span style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>{u.creatorName}</span>
+                            <span style={{ fontSize: '10.5px', color: '#64748B' }}>{formatDateTimeFr(u.createdAt)}</span>
                           </div>
-                          <div
-                            style={{
-                              fontSize: '12.5px',
-                              color: '#334155',
-                              lineHeight: 1.45,
-                              whiteSpace: 'pre-wrap',
-                            }}
-                          >
+                          <div style={{ fontSize: '12.5px', color: '#334155', whiteSpace: 'pre-wrap', lineHeight: 1.4 }}>
                             {u.textBody}
                           </div>
                         </div>
@@ -2282,7 +3633,7 @@ export default function PlanActionHubView({
             {/* Footer modale */}
             <div
               style={{
-                padding: '14px 22px',
+                padding: '12px 20px',
                 borderTop: '1px solid #E2E8F0',
                 backgroundColor: '#F8FAFC',
                 display: 'flex',
@@ -2296,60 +3647,28 @@ export default function PlanActionHubView({
                 {editingItem && !isViewerAccount && (
                   confirmArchive ? (
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                      <span style={{ fontSize: '12px', fontWeight: 700, color: '#B91C1C' }}>
-                        Archiver cette action ?
-                      </span>
+                      <span style={{ fontSize: '12px', fontWeight: 700, color: '#B91C1C' }}>Archiver ?</span>
                       <button
                         type="button"
                         disabled={submittingModal}
                         onClick={() => void handleArchiveItem()}
-                        style={{
-                          padding: '6px 10px',
-                          borderRadius: '8px',
-                          border: 'none',
-                          backgroundColor: '#DC2626',
-                          color: '#FFFFFF',
-                          fontSize: '12px',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
+                        style={{ padding: '5px 10px', borderRadius: '7px', border: 'none', backgroundColor: '#DC2626', color: '#FFFFFF', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
                       >
-                        Oui, archiver
+                        Oui
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmArchive(false)}
-                        style={{
-                          padding: '6px 9px',
-                          borderRadius: '8px',
-                          border: '1px solid #CBD5E1',
-                          backgroundColor: '#FFFFFF',
-                          color: '#475569',
-                          fontSize: '12px',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                        }}
+                        style={{ padding: '5px 9px', borderRadius: '7px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12px', cursor: 'pointer' }}
                       >
-                        Annuler
+                        Non
                       </button>
                     </div>
                   ) : (
                     <button
                       type="button"
                       onClick={() => setConfirmArchive(true)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        padding: '7px 11px',
-                        borderRadius: '9px',
-                        border: '1px solid #FECACA',
-                        backgroundColor: '#FEF2F2',
-                        color: '#B91C1C',
-                        fontSize: '12px',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                      }}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '6px 10px', borderRadius: '8px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#B91C1C', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
                     >
                       <Archive size={13} /> Archiver
                     </button>
@@ -2361,16 +3680,7 @@ export default function PlanActionHubView({
                 <button
                   type="button"
                   onClick={closeModal}
-                  style={{
-                    padding: '9px 14px',
-                    borderRadius: '10px',
-                    border: '1px solid #CBD5E1',
-                    backgroundColor: '#FFFFFF',
-                    color: '#475569',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
+                  style={{ padding: '8px 13px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
                 >
                   Fermer
                 </button>
@@ -2383,22 +3693,18 @@ export default function PlanActionHubView({
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '6px',
-                      padding: '9px 18px',
-                      borderRadius: '10px',
+                      padding: '8px 17px',
+                      borderRadius: '9px',
                       border: 'none',
                       backgroundColor: '#0B2D48',
                       color: '#FFFFFF',
-                      fontSize: '13px',
+                      fontSize: '12.5px',
                       fontWeight: 800,
                       cursor: submittingModal ? 'wait' : 'pointer',
                     }}
                   >
                     <Check size={15} />
-                    {submittingModal
-                      ? 'Enregistrement…'
-                      : editingItem
-                        ? 'Enregistrer'
-                        : 'Créer l’action'}
+                    {submittingModal ? 'Enregistrement…' : editingItem ? 'Enregistrer' : 'Créer l’action'}
                   </button>
                 )}
               </div>

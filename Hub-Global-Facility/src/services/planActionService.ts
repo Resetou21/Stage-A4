@@ -14,6 +14,7 @@ export const PLAN_ACTION_COLS = {
   avancement: 'long_text_mma2z2gt',
   dateCloture: 'date_mma2ecdb',
   confidentiel: 'boolean_mma2kc6f',
+  fichiers: 'file_mma2qth9',
 } as const;
 
 export const PLAN_ACTION_GROUPS = {
@@ -21,16 +22,10 @@ export const PLAN_ACTION_GROUPS = {
   inProgress: 'group_mma2gdv7',
   blocked: 'group_mma21qm6',
   done: 'group_mma2zcbh',
+  oneOnOne: 'group_mma2xwz3',
 } as const;
 
-export type PlanActionServiceName =
-  | 'RH'
-  | 'Communication'
-  | 'Plannings'
-  | 'Magasin'
-  | 'Parc véhicules'
-  | 'Parc matériel'
-  | 'Direction / Autre';
+export type PlanActionServiceName = string;
 
 export type PlanActionStatus =
   | 'À faire'
@@ -41,7 +36,7 @@ export type PlanActionStatus =
 export type PlanActionPriority = 'Urgente' | 'Haute' | 'Normale' | 'Basse';
 
 export interface ServiceMeta {
-  value: PlanActionServiceName;
+  value: string;
   shortLabel: string;
   color: string;
   bg: string;
@@ -49,7 +44,7 @@ export interface ServiceMeta {
   emoji: string;
 }
 
-export const PLAN_ACTION_SERVICES: ServiceMeta[] = [
+export const CORE_PLAN_ACTION_SERVICES: ServiceMeta[] = [
   { value: 'RH', shortLabel: 'RH', color: '#0F766E', bg: '#F0FDFA', border: '#99F6E4', emoji: '👥' },
   { value: 'Communication', shortLabel: 'Communication', color: '#C2410C', bg: '#FFF7ED', border: '#FED7AA', emoji: '📣' },
   { value: 'Plannings', shortLabel: 'Plannings', color: '#1D4ED8', bg: '#EFF6FF', border: '#BFDBFE', emoji: '📅' },
@@ -57,6 +52,16 @@ export const PLAN_ACTION_SERVICES: ServiceMeta[] = [
   { value: 'Parc véhicules', shortLabel: 'Parc véhicules', color: '#0B2D48', bg: '#EBF6FC', border: '#BAE6FD', emoji: '🚗' },
   { value: 'Parc matériel', shortLabel: 'Parc matériel', color: '#0369A1', bg: '#F0F9FF', border: '#BAE6FD', emoji: '🔧' },
   { value: 'Direction / Autre', shortLabel: 'Direction', color: '#475569', bg: '#F8FAFC', border: '#CBD5E1', emoji: '🏛️' },
+];
+
+// Palette automatique pour les nouveaux services ajoutés sur Monday ou depuis le Hub
+const EXTRA_SERVICE_PALETTE = [
+  { color: '#0E7490', bg: '#ECFEFF', border: '#A5F3FC', emoji: '✨' },
+  { color: '#4338CA', bg: '#EEF2FF', border: '#C7D2FE', emoji: '🧩' },
+  { color: '#047857', bg: '#ECFDF5', border: '#A7F3D0', emoji: '🛡️' },
+  { color: '#B45309', bg: '#FFFBEB', border: '#FDE68A', emoji: '📊' },
+  { color: '#BE185D', bg: '#FDF2F8', border: '#FBCFE8', emoji: '📌' },
+  { color: '#334155', bg: '#F1F5F9', border: '#CBD5E1', emoji: '🏢' },
 ];
 
 export const PLAN_ACTION_STATUSES: Array<{
@@ -86,6 +91,21 @@ export const PLAN_ACTION_PRIORITIES: Array<{
   { value: 'Basse', color: '#64748B', bg: '#F8FAFC', border: '#E2E8F0', rank: 3 },
 ];
 
+export const ONE_ON_ONE_FREQUENCIES = [
+  'Hebdomadaire',
+  'Tous les 15 jours',
+  'Mensuel',
+  'À la demande',
+];
+
+export interface PlanActionAttachment {
+  id: string;
+  name: string;
+  url: string;
+  extension: string;
+  sizeBytes?: number;
+}
+
 export interface PlanActionUpdateEntry {
   id: string;
   body: string;
@@ -100,40 +120,60 @@ export interface PlanActionItem {
   name: string;
   groupId: string;
   groupTitle: string;
-  service: PlanActionServiceName;
+  service: string;
   statut: PlanActionStatus;
   priorite: PlanActionPriority;
   responsableIds: string[];
   responsableNames: string;
   pilote: string;
   demandeur: string;
-  echeance: string; // YYYY-MM-DD ou ''
+  echeance: string;
   avancement: string;
-  dateCloture: string; // YYYY-MM-DD ou ''
+  dateCloture: string;
   confidentiel: boolean;
   createdAt: string;
   updatedAt: string;
   updates: PlanActionUpdateEntry[];
-  // Champs calculés
+  attachments: PlanActionAttachment[];
+  // Calculés
   displayOwner: string;
+  ownerTokens: string[];
   isDone: boolean;
   isBlocked: boolean;
   isOverdue: boolean;
-  isDueSoon: boolean; // <= 7 jours (et pas en retard)
+  isDueSoon: boolean;
   daysUntilDue: number | null;
+}
+
+export interface OneOnOnePerson {
+  id: string;
+  name: string;
+  service: string;
+  personIds: string[];
+  personMondayNames: string;
+  frequence: string;
+  prochainPoint: string; // YYYY-MM-DD
+  dernierPoint: string; // YYYY-MM-DD
+  notes: string;
+  attachments: PlanActionAttachment[];
+  updates: PlanActionUpdateEntry[];
+  daysUntilNext: number | null;
+  isMeetingDue: boolean;
 }
 
 export interface PlanActionFetchResult {
   accessDenied: boolean;
   boardName: string;
   items: PlanActionItem[];
+  peopleMeetings: OneOnOnePerson[];
+  availableServices: ServiceMeta[];
   boardSubscribers: MondayDirectoryUser[];
   directoryUsers: MondayDirectoryUser[];
 }
 
 export interface PlanActionInput {
   name: string;
-  service: PlanActionServiceName;
+  service: string;
   statut: PlanActionStatus;
   priorite: PlanActionPriority;
   responsableIds?: string[];
@@ -144,12 +184,46 @@ export interface PlanActionInput {
   confidentiel: boolean;
 }
 
+export interface OneOnOneInput {
+  name: string;
+  service: string;
+  personIds?: string[];
+  frequence: string;
+  prochainPoint: string;
+  dernierPoint?: string;
+  notes: string;
+}
+
 export function getTodayLocalIso(): string {
   const now = new Date();
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function addDaysLocalIso(days: number, fromIso?: string): string {
+  let base: Date;
+  if (fromIso && /^\d{4}-\d{2}-\d{2}$/.test(fromIso)) {
+    const [y, m, d] = fromIso.split('-').map(Number);
+    base = new Date(y, m - 1, d);
+  } else {
+    const now = new Date();
+    base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+  base.setDate(base.getDate() + days);
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, '0');
+  const d = String(base.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function suggestNextMeetingIso(frequence: string): string {
+  const f = normStr(frequence);
+  if (f.includes('15') || f.includes('bi') || f.includes('quinz')) return addDaysLocalIso(14);
+  if (f.includes('mens') || f.includes('mois')) return addDaysLocalIso(30);
+  if (f.includes('demande') || f.includes('ponct')) return '';
+  return addDaysLocalIso(7);
 }
 
 export function diffDaysFromToday(isoDate: string): number | null {
@@ -169,6 +243,13 @@ export function formatShortFrDate(isoDate: string): string {
   return `${d}/${m}/${y}`;
 }
 
+export function formatWeekdayShortFr(isoDate: string): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return 'Non planifié';
+  const [y, m, d] = isoDate.slice(0, 10).split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short' });
+}
+
 export function formatDateTimeFr(isoStr: string): string {
   if (!isoStr) return '';
   try {
@@ -186,11 +267,46 @@ export function formatDateTimeFr(isoStr: string): string {
   }
 }
 
+export function normStr(val: string): string {
+  return (val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
 export function getServiceMeta(service: string): ServiceMeta {
-  return (
-    PLAN_ACTION_SERVICES.find((s) => s.value === service) ||
-    PLAN_ACTION_SERVICES[PLAN_ACTION_SERVICES.length - 1]
+  const clean = (service || '').trim() || 'Direction / Autre';
+  const exact = CORE_PLAN_ACTION_SERVICES.find(
+    (s) => normStr(s.value) === normStr(clean)
   );
+  if (exact) return exact;
+
+  // Attribution de couleur/emoji déterministe pour tout nouveau service dynamique
+  const n = normStr(clean);
+  if (n.includes('qhse') || n.includes('securit') || n.includes('qualit')) {
+    return { value: clean, shortLabel: clean, color: '#047857', bg: '#ECFDF5', border: '#A7F3D0', emoji: '🛡️' };
+  }
+  if (n.includes('commerc') || n.includes('vente') || n.includes('client')) {
+    return { value: clean, shortLabel: clean, color: '#B45309', bg: '#FFFBEB', border: '#FDE68A', emoji: '💼' };
+  }
+  if (n.includes('compta') || n.includes('financ') || n.includes('factur')) {
+    return { value: clean, shortLabel: clean, color: '#1B4565', bg: '#EBF6FC', border: '#BAE6FD', emoji: '💶' };
+  }
+  if (n.includes('info') || n.includes('it') || n.includes('digital')) {
+    return { value: clean, shortLabel: clean, color: '#4338CA', bg: '#EEF2FF', border: '#C7D2FE', emoji: '💻' };
+  }
+
+  let hash = 0;
+  for (let i = 0; i < clean.length; i++) {
+    hash = (hash * 31 + clean.charCodeAt(i)) % 997;
+  }
+  const pal = EXTRA_SERVICE_PALETTE[hash % EXTRA_SERVICE_PALETTE.length];
+  return {
+    value: clean,
+    shortLabel: clean.length > 18 ? `${clean.slice(0, 16)}…` : clean,
+    ...pal,
+  };
 }
 
 export function getStatusMeta(statut: string) {
@@ -212,12 +328,12 @@ export function statusToGroupId(statut: PlanActionStatus): string {
   return PLAN_ACTION_GROUPS.todo;
 }
 
-function normStr(val: string): string {
-  return (val || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
+export function getAvatarColor(name: string): string {
+  const palette = ['#0B2D48', '#0077B6', '#0F766E', '#7E22CE', '#C2410C', '#1D4ED8', '#047857', '#B45309'];
+  let hash = 0;
+  const s = name || 'A';
+  for (let i = 0; i < s.length; i++) hash = (hash * 31 + s.charCodeAt(i)) % 997;
+  return palette[hash % palette.length];
 }
 
 export function canViewPlanActionItem(
@@ -250,15 +366,27 @@ export function canViewPlanActionItem(
   return false;
 }
 
-function normalizeService(raw: string): PlanActionServiceName {
-  const n = normStr(raw);
-  if (n.includes('vehicule')) return 'Parc véhicules';
-  if (n.includes('materiel') || n.includes('atelier')) return 'Parc matériel';
-  if (n.includes('planning')) return 'Plannings';
-  if (n.includes('magasin')) return 'Magasin';
-  if (n.includes('comm')) return 'Communication';
-  if (n === 'rh' || n.includes('ressource') || n.includes('salarie')) return 'RH';
-  return 'Direction / Autre';
+export function doesActionMatchPerson(action: PlanActionItem, person: OneOnOnePerson): boolean {
+  if (
+    person.personIds.length > 0 &&
+    action.responsableIds.some((id) => person.personIds.includes(id))
+  ) {
+    return true;
+  }
+
+  const hay = normStr(`${action.responsableNames} ${action.pilote} ${action.displayOwner}`);
+  if (!hay || hay === 'non attribue') return false;
+
+  const pFull = normStr(person.name);
+  if (pFull.length >= 3 && hay.includes(pFull)) return true;
+
+  // Supporte les libellés type "Magasin / Christine" ou "Océane / RH" ou "Émilie TOBIE"
+  const parts = pFull
+    .split(/[\s/,&-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 4 && !['service', 'direction', 'autre', 'parc'].includes(t));
+
+  return parts.some((part) => hay.includes(part));
 }
 
 function normalizeStatus(raw: string, groupId: string): PlanActionStatus {
@@ -281,48 +409,112 @@ function normalizePriority(raw: string): PlanActionPriority {
   return 'Normale';
 }
 
-function parseRawItem(raw: any): PlanActionItem {
+function parseOwnerTokens(responsableNames: string, pilote: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushAll = (str: string) => {
+    for (const part of (str || '').split(/[,;]+/)) {
+      const clean = part.trim();
+      if (!clean) continue;
+      const key = normStr(clean);
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(clean);
+      }
+    }
+  };
+  pushAll(responsableNames);
+  pushAll(pilote);
+  return out;
+}
+
+function parseAttachments(raw: any): PlanActionAttachment[] {
+  const list: PlanActionAttachment[] = [];
+  const seen = new Set<string>();
+
+  for (const a of raw?.assets || []) {
+    if (!a?.id) continue;
+    const id = String(a.id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const name = String(a.name || 'Document').trim();
+    const ext =
+      String(a.file_extension || '').replace(/^\./, '').toLowerCase() ||
+      (name.includes('.') ? name.split('.').pop()?.toLowerCase() || '' : '');
+    list.push({
+      id,
+      name,
+      url: String(a.public_url || a.url || ''),
+      extension: ext,
+      sizeBytes: typeof a.file_size === 'number' ? a.file_size : undefined,
+    });
+  }
+  return list;
+}
+
+function parseUpdates(raw: any): PlanActionUpdateEntry[] {
+  return (raw?.updates || []).map((u: any) => ({
+    id: String(u.id || ''),
+    body: String(u.body || ''),
+    textBody: String(u.text_body || '').trim(),
+    createdAt: String(u.created_at || ''),
+    creatorId: String(u.creator?.id || ''),
+    creatorName: String(u.creator?.name || 'Collaborateur'),
+  }));
+}
+
+function extractColMap(raw: any): Map<string, { text: string; value: string }> {
   const colMap = new Map<string, { text: string; value: string }>();
   for (const c of raw?.column_values || []) {
     colMap.set(c.id, { text: String(c.text || '').trim(), value: String(c.value || '') });
   }
+  return colMap;
+}
 
+function extractLongText(col?: { text: string; value: string }): string {
+  if (!col) return '';
+  if (col.text) return col.text;
+  if (col.value) {
+    try {
+      const parsed = JSON.parse(col.value);
+      if (parsed?.text) return String(parsed.text).trim();
+    } catch {
+      // ignore
+    }
+  }
+  return '';
+}
+
+function extractPersonIds(col?: { text: string; value: string }): string[] {
+  if (!col?.value) return [];
+  try {
+    const parsed = JSON.parse(col.value);
+    if (Array.isArray(parsed?.personsAndTeams)) {
+      return parsed.personsAndTeams.filter((p: any) => p?.id).map((p: any) => String(p.id));
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function parseRawActionItem(raw: any): PlanActionItem {
+  const colMap = extractColMap(raw);
   const groupId = String(raw?.group?.id || PLAN_ACTION_GROUPS.todo);
   const groupTitle = String(raw?.group?.title || '');
 
-  const service = normalizeService(colMap.get(PLAN_ACTION_COLS.service)?.text || '');
+  // Dynamique : on garde EXACTEMENT le nom du service renvoyé par Monday !
+  const service = colMap.get(PLAN_ACTION_COLS.service)?.text || 'Direction / Autre';
   const statut = normalizeStatus(colMap.get(PLAN_ACTION_COLS.statut)?.text || '', groupId);
   const priorite = normalizePriority(colMap.get(PLAN_ACTION_COLS.priorite)?.text || '');
 
   const respCol = colMap.get(PLAN_ACTION_COLS.responsable);
-  let responsableIds: string[] = [];
-  if (respCol?.value) {
-    try {
-      const parsed = JSON.parse(respCol.value);
-      if (Array.isArray(parsed?.personsAndTeams)) {
-        responsableIds = parsed.personsAndTeams
-          .filter((p: any) => p?.id)
-          .map((p: any) => String(p.id));
-      }
-    } catch {
-      // ignore
-    }
-  }
+  const responsableIds = extractPersonIds(respCol);
   const responsableNames = respCol?.text || '';
   const pilote = colMap.get(PLAN_ACTION_COLS.pilote)?.text || '';
   const demandeur = colMap.get(PLAN_ACTION_COLS.demandeur)?.text || '';
   const echeance = (colMap.get(PLAN_ACTION_COLS.echeance)?.text || '').slice(0, 10);
-
-  let avancement = colMap.get(PLAN_ACTION_COLS.avancement)?.text || '';
-  if (!avancement && colMap.get(PLAN_ACTION_COLS.avancement)?.value) {
-    try {
-      const parsed = JSON.parse(colMap.get(PLAN_ACTION_COLS.avancement)!.value);
-      if (parsed?.text) avancement = String(parsed.text).trim();
-    } catch {
-      // ignore
-    }
-  }
-
+  const avancement = extractLongText(colMap.get(PLAN_ACTION_COLS.avancement));
   const dateCloture = (colMap.get(PLAN_ACTION_COLS.dateCloture)?.text || '').slice(0, 10);
 
   const confCol = colMap.get(PLAN_ACTION_COLS.confidentiel);
@@ -336,21 +528,14 @@ function parseRawItem(raw: any): PlanActionItem {
     }
   }
 
-  const updates: PlanActionUpdateEntry[] = (raw?.updates || []).map((u: any) => ({
-    id: String(u.id || ''),
-    body: String(u.body || ''),
-    textBody: String(u.text_body || '').trim(),
-    createdAt: String(u.created_at || ''),
-    creatorId: String(u.creator?.id || ''),
-    creatorName: String(u.creator?.name || 'Collaborateur'),
-  }));
+  const ownerTokens = parseOwnerTokens(responsableNames, pilote);
+  const displayOwner = ownerTokens.length > 0 ? ownerTokens.join(', ') : 'Non attribué';
 
   const isDone = statut === 'Fait';
   const isBlocked = statut === 'En attente / Bloqué';
   const daysUntilDue = diffDaysFromToday(echeance);
   const isOverdue = !isDone && daysUntilDue !== null && daysUntilDue < 0;
   const isDueSoon = !isDone && daysUntilDue !== null && daysUntilDue >= 0 && daysUntilDue <= 7;
-  const displayOwner = responsableNames || pilote || 'Non attribué';
 
   return {
     id: String(raw.id),
@@ -370,13 +555,39 @@ function parseRawItem(raw: any): PlanActionItem {
     confidentiel,
     createdAt: String(raw.created_at || ''),
     updatedAt: String(raw.updated_at || ''),
-    updates,
+    updates: parseUpdates(raw),
+    attachments: parseAttachments(raw),
     displayOwner,
+    ownerTokens,
     isDone,
     isBlocked,
     isOverdue,
     isDueSoon,
     daysUntilDue,
+  };
+}
+
+function parseRawOneOnOne(raw: any): OneOnOnePerson {
+  const colMap = extractColMap(raw);
+  const respCol = colMap.get(PLAN_ACTION_COLS.responsable);
+  const prochainPoint = (colMap.get(PLAN_ACTION_COLS.echeance)?.text || '').slice(0, 10);
+  const dernierPoint = (colMap.get(PLAN_ACTION_COLS.dateCloture)?.text || '').slice(0, 10);
+  const daysUntilNext = diffDaysFromToday(prochainPoint);
+
+  return {
+    id: String(raw.id),
+    name: String(raw.name || '').trim(),
+    service: colMap.get(PLAN_ACTION_COLS.service)?.text || 'Direction / Autre',
+    personIds: extractPersonIds(respCol),
+    personMondayNames: respCol?.text || '',
+    frequence: colMap.get(PLAN_ACTION_COLS.pilote)?.text || 'Hebdomadaire',
+    prochainPoint,
+    dernierPoint,
+    notes: extractLongText(colMap.get(PLAN_ACTION_COLS.avancement)),
+    attachments: parseAttachments(raw),
+    updates: parseUpdates(raw),
+    daysUntilNext,
+    isMeetingDue: daysUntilNext !== null && daysUntilNext <= 0,
   };
 }
 
@@ -387,6 +598,10 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
         boards(ids: $boardId) {
           id
           name
+          columns(ids: ["${PLAN_ACTION_COLS.service}"]) {
+            id
+            settings_str
+          }
           owners { id name email }
           subscribers { id name email }
           items_page(limit: 250) {
@@ -398,6 +613,7 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
               updated_at
               group { id title }
               column_values { id text value }
+              assets { id name public_url url file_extension file_size }
               updates(limit: 20) {
                 id
                 body
@@ -420,6 +636,8 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
       accessDenied: true,
       boardName: "Plan d'Action Inter-Services",
       items: [],
+      peopleMeetings: [],
+      availableServices: CORE_PLAN_ACTION_SERVICES,
       boardSubscribers: [],
       directoryUsers,
     };
@@ -441,6 +659,7 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
             updated_at
             group { id title }
             column_values { id text value }
+            assets { id name public_url url file_extension file_size }
             updates(limit: 20) {
               id
               body
@@ -459,6 +678,32 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
     cursor = page.cursor || null;
   }
 
+  // Découverte 100 % dynamique des services depuis la colonne Statut Monday + valeurs existantes
+  const serviceMap = new Map<string, ServiceMeta>();
+  const registerService = (label: string) => {
+    const clean = (label || '').trim();
+    if (!clean) return;
+    const key = normStr(clean);
+    if (!serviceMap.has(key)) {
+      serviceMap.set(key, getServiceMeta(clean));
+    }
+  };
+  CORE_PLAN_ACTION_SERVICES.forEach((s) => registerService(s.value));
+
+  const srvCol = (board.columns || []).find((c: any) => c.id === PLAN_ACTION_COLS.service);
+  if (srvCol?.settings_str) {
+    try {
+      const parsed = JSON.parse(srvCol.settings_str);
+      if (parsed?.labels && typeof parsed.labels === 'object') {
+        Object.values(parsed.labels).forEach((lbl: any) => {
+          if (typeof lbl === 'string' && lbl.trim()) registerService(lbl);
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   const subMap = new Map<string, MondayDirectoryUser>();
   for (const u of [...(board.owners || []), ...(board.subscribers || [])]) {
     if (!u?.id) continue;
@@ -472,7 +717,23 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
     }
   }
 
-  const items = rawItems.map(parseRawItem).sort((a, b) => {
+  const actionItems: PlanActionItem[] = [];
+  const peopleMeetings: OneOnOnePerson[] = [];
+
+  for (const raw of rawItems) {
+    const gId = String(raw?.group?.id || '');
+    if (gId === PLAN_ACTION_GROUPS.oneOnOne) {
+      const p = parseRawOneOnOne(raw);
+      registerService(p.service);
+      peopleMeetings.push(p);
+    } else {
+      const a = parseRawActionItem(raw);
+      registerService(a.service);
+      actionItems.push(a);
+    }
+  }
+
+  actionItems.sort((a, b) => {
     if (a.isDone !== b.isDone) return a.isDone ? 1 : -1;
     if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
     if (a.echeance && b.echeance && a.echeance !== b.echeance) {
@@ -486,10 +747,21 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
     return b.updatedAt.localeCompare(a.updatedAt);
   });
 
+  peopleMeetings.sort((a, b) => {
+    if (a.prochainPoint && b.prochainPoint && a.prochainPoint !== b.prochainPoint) {
+      return a.prochainPoint.localeCompare(b.prochainPoint);
+    }
+    if (a.prochainPoint && !b.prochainPoint) return -1;
+    if (!a.prochainPoint && b.prochainPoint) return 1;
+    return a.name.localeCompare(b.name, 'fr');
+  });
+
   return {
     accessDenied: false,
     boardName: String(board.name || "Plan d'Action Inter-Services"),
-    items,
+    items: actionItems,
+    peopleMeetings,
+    availableServices: Array.from(serviceMap.values()),
     boardSubscribers: Array.from(subMap.values()).sort((a, b) =>
       a.name.localeCompare(b.name, 'fr')
     ),
@@ -500,7 +772,7 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
 function buildColumnValuesPayload(input: Partial<PlanActionInput> & { dateCloture?: string | null }) {
   const cols: Record<string, any> = {};
   if (input.service !== undefined) {
-    cols[PLAN_ACTION_COLS.service] = { label: input.service };
+    cols[PLAN_ACTION_COLS.service] = { label: input.service.trim() || 'Direction / Autre' };
   }
   if (input.statut !== undefined) {
     cols[PLAN_ACTION_COLS.statut] = { label: input.statut };
@@ -537,11 +809,82 @@ function buildColumnValuesPayload(input: Partial<PlanActionInput> & { dateClotur
   return cols;
 }
 
+export async function uploadPlanActionFile(
+  monday: any,
+  itemId: string | number,
+  file: File
+): Promise<PlanActionAttachment | null> {
+  const mutation = `mutation ($file: File!) {
+    add_file_to_column(item_id: ${Number(itemId)}, column_id: "${PLAN_ACTION_COLS.fichiers}", file: $file) {
+      id
+      name
+      public_url
+      url
+      file_extension
+    }
+  }`;
+
+  // 1. Voie native SDK monday.api
+  try {
+    const res: any = await monday.api(mutation, { variables: { file } });
+    const a = res?.data?.add_file_to_column;
+    if (a?.id) {
+      return {
+        id: String(a.id),
+        name: String(a.name || file.name),
+        url: String(a.public_url || a.url || ''),
+        extension: String(a.file_extension || '').replace(/^\./, '').toLowerCase(),
+      };
+    }
+  } catch (err) {
+    console.warn('[PlanAction] Upload via monday.api échoué, fallback /v2/file:', err);
+  }
+
+  // 2. Fallback direct multipart vers https://api.monday.com/v2/file
+  try {
+    let token = '';
+    try {
+      const sessionRes: any = await monday.get('sessionToken');
+      token = sessionRes?.data || '';
+    } catch {
+      // ignore
+    }
+
+    const formData = new FormData();
+    formData.append('query', mutation);
+    formData.append('variables[file]', file);
+
+    const headers: Record<string, string> = { 'API-Version': '2024-04' };
+    if (token) headers['Authorization'] = token;
+
+    const resp = await fetch('https://api.monday.com/v2/file', {
+      method: 'POST',
+      headers,
+      body: formData,
+    });
+    const json = await resp.json();
+    const a = json?.data?.add_file_to_column;
+    if (a?.id) {
+      return {
+        id: String(a.id),
+        name: String(a.name || file.name),
+        url: String(a.public_url || a.url || ''),
+        extension: String(a.file_extension || '').replace(/^\./, '').toLowerCase(),
+      };
+    }
+  } catch (err) {
+    console.warn('[PlanAction] Fallback /v2/file échoué:', err);
+  }
+
+  return null;
+}
+
 export async function createPlanActionItem(
   monday: any,
   input: PlanActionInput,
-  directoryUsers: MondayDirectoryUser[] = []
-): Promise<string> {
+  directoryUsers: MondayDirectoryUser[] = [],
+  filesToUpload: File[] = []
+): Promise<{ id: string; uploadedCount: number; failedFiles: string[] }> {
   const groupId = statusToGroupId(input.statut);
   const cols = buildColumnValuesPayload({
     ...input,
@@ -575,8 +918,18 @@ export async function createPlanActionItem(
   }
 
   const createdId = String(res?.data?.create_item?.id || '');
+  let uploadedCount = 0;
+  const failedFiles: string[] = [];
 
-  // Notification discrète aux responsables Monday assignés (best-effort)
+  if (createdId && filesToUpload.length > 0) {
+    for (const f of filesToUpload) {
+      const ok = await uploadPlanActionFile(monday, createdId, f);
+      if (ok) uploadedCount++;
+      else failedFiles.push(f.name);
+    }
+  }
+
+  // Notification discrète aux responsables Monday assignés
   if (createdId && input.responsableIds?.length && directoryUsers.length) {
     const matched = directoryUsers.filter((u) => input.responsableIds!.includes(u.id));
     if (matched.length > 0) {
@@ -589,7 +942,7 @@ export async function createPlanActionItem(
     }
   }
 
-  return createdId;
+  return { id: createdId, uploadedCount, failedFiles };
 }
 
 export async function updatePlanActionItem(
@@ -649,9 +1002,116 @@ export async function updatePlanActionItem(
           }
         );
       } catch {
-        // Ne pas bloquer si le déplacement de groupe échoue
+        // non-blocking
       }
     }
+  }
+}
+
+export async function createOneOnOnePerson(
+  monday: any,
+  input: OneOnOneInput
+): Promise<string> {
+  const cols: Record<string, any> = {
+    [PLAN_ACTION_COLS.service]: { label: input.service.trim() || 'Direction / Autre' },
+    [PLAN_ACTION_COLS.pilote]: input.frequence.trim() || 'Hebdomadaire',
+    [PLAN_ACTION_COLS.avancement]: { text: input.notes.trim() },
+  };
+  if (input.prochainPoint) {
+    cols[PLAN_ACTION_COLS.echeance] = { date: input.prochainPoint };
+  }
+  if (input.dernierPoint) {
+    cols[PLAN_ACTION_COLS.dateCloture] = { date: input.dernierPoint };
+  }
+  if (input.personIds?.length) {
+    const cleanIds = input.personIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    if (cleanIds.length > 0) {
+      cols[PLAN_ACTION_COLS.responsable] = {
+        personsAndTeams: cleanIds.map((id) => ({ id, kind: 'person' })),
+      };
+    }
+  }
+
+  const res: any = await monday.api(
+    `mutation ($boardId: ID!, $groupId: String!, $itemName: String!, $colVals: JSON!) {
+      create_item(
+        board_id: $boardId
+        group_id: $groupId
+        item_name: $itemName
+        column_values: $colVals
+        create_labels_if_missing: true
+      ) {
+        id
+      }
+    }`,
+    {
+      variables: {
+        boardId: String(BOARD_PLAN_ACTION_ID),
+        groupId: PLAN_ACTION_GROUPS.oneOnOne,
+        itemName: input.name.trim(),
+        colVals: JSON.stringify(cols),
+      },
+    }
+  );
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || "Impossible d'ajouter cet interlocuteur.");
+  }
+  return String(res?.data?.create_item?.id || '');
+}
+
+export async function updateOneOnOnePerson(
+  monday: any,
+  personId: string,
+  patch: Partial<OneOnOneInput>
+): Promise<void> {
+  const cols: Record<string, any> = {};
+  if (patch.name !== undefined && patch.name.trim()) {
+    cols.name = patch.name.trim();
+  }
+  if (patch.service !== undefined) {
+    cols[PLAN_ACTION_COLS.service] = { label: patch.service.trim() || 'Direction / Autre' };
+  }
+  if (patch.frequence !== undefined) {
+    cols[PLAN_ACTION_COLS.pilote] = patch.frequence.trim();
+  }
+  if (patch.prochainPoint !== undefined) {
+    cols[PLAN_ACTION_COLS.echeance] = patch.prochainPoint ? { date: patch.prochainPoint } : {};
+  }
+  if (patch.dernierPoint !== undefined) {
+    cols[PLAN_ACTION_COLS.dateCloture] = patch.dernierPoint ? { date: patch.dernierPoint } : {};
+  }
+  if (patch.notes !== undefined) {
+    cols[PLAN_ACTION_COLS.avancement] = { text: patch.notes.trim() };
+  }
+  if (patch.personIds !== undefined) {
+    const cleanIds = patch.personIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    cols[PLAN_ACTION_COLS.responsable] = {
+      personsAndTeams: cleanIds.map((id) => ({ id, kind: 'person' })),
+    };
+  }
+  if (Object.keys(cols).length === 0) return;
+
+  const res: any = await monday.api(
+    `mutation ($boardId: ID!, $itemId: ID!, $colVals: JSON!) {
+      change_multiple_column_values(
+        board_id: $boardId
+        item_id: $itemId
+        column_values: $colVals
+        create_labels_if_missing: true
+      ) {
+        id
+      }
+    }`,
+    {
+      variables: {
+        boardId: String(BOARD_PLAN_ACTION_ID),
+        itemId: String(personId),
+        colVals: JSON.stringify(cols),
+      },
+    }
+  );
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || 'Impossible de mettre à jour la fiche 1-to-1.');
   }
 }
 
@@ -712,7 +1172,7 @@ export async function archivePlanActionItem(monday: any, itemId: string): Promis
     { variables: { itemId: String(itemId) } }
   );
   if (res?.errors?.length) {
-    throw new Error(res.errors[0]?.message || "Impossible d'archiver l'action.");
+    throw new Error(res.errors[0]?.message || "Impossible d'archiver l'élément.");
   }
 }
 
@@ -727,7 +1187,8 @@ function escapeHtml(s: string): string {
 export function printPlanActionReport(
   title: string,
   subtitle: string,
-  items: PlanActionItem[]
+  items: PlanActionItem[],
+  meetingMemo?: string
 ): void {
   const todayStr = new Date().toLocaleDateString('fr-FR', {
     weekday: 'long',
@@ -741,11 +1202,11 @@ export function printPlanActionReport(
   const blockedCount = items.filter((i) => i.isBlocked).length;
   const doneCount = items.filter((i) => i.isDone).length;
 
-  // Regrouper par service dans l'ordre officiel
   const byService = new Map<string, PlanActionItem[]>();
-  for (const s of PLAN_ACTION_SERVICES) {
-    const list = items.filter((i) => i.service === s.value);
-    if (list.length > 0) byService.set(s.value, list);
+  for (const it of items) {
+    const arr = byService.get(it.service) || [];
+    arr.push(it);
+    byService.set(it.service, arr);
   }
 
   let sectionsHtml = '';
@@ -759,11 +1220,16 @@ export function printPlanActionReport(
         const dueLabel = item.echeance
           ? `${formatShortFrDate(item.echeance)}${item.isOverdue ? ' (RETARD)' : ''}`
           : '—';
+        const filesHint =
+          item.attachments.length > 0
+            ? `<div style="font-weight:500;font-size:10.5px;color:#0F766E;margin-top:3px;">📎 ${item.attachments.map((f) => escapeHtml(f.name)).join(' · ')}</div>`
+            : '';
         return `
           <tr>
             <td style="font-weight:700;color:#0B2D48;">
               ${item.confidentiel ? '🔒 ' : ''}${escapeHtml(item.name)}
               ${item.avancement ? `<div style="font-weight:400;font-size:11px;color:#475569;margin-top:3px;">${escapeHtml(item.avancement)}</div>` : ''}
+              ${filesHint}
               ${lastUpdate ? `<div style="font-weight:400;font-size:10.5px;color:#0369A1;margin-top:3px;">💬 ${escapeHtml(lastUpdate.creatorName)} (${formatShortFrDate(lastUpdate.createdAt)}) : ${escapeHtml(lastUpdate.textBody.slice(0, 160))}</div>` : ''}
             </td>
             <td>${escapeHtml(item.displayOwner)}</td>
@@ -785,7 +1251,7 @@ export function printPlanActionReport(
           <thead>
             <tr>
               <th style="width:46%;">Action &amp; Avancement</th>
-              <th style="width:17%;">Pilote</th>
+              <th style="width:17%;">Personne(s)</th>
               <th style="width:14%;">Statut</th>
               <th style="width:11%;">Priorité</th>
               <th style="width:12%;">Échéance</th>
@@ -796,6 +1262,10 @@ export function printPlanActionReport(
       </div>
     `;
   }
+
+  const memoHtml = meetingMemo?.trim()
+    ? `<div class="memo-box"><div class="notes-title">📝 Notes &amp; mémo préparé pour le point</div><div style="margin-top:6px;white-space:pre-wrap;font-size:12px;line-height:1.5;color:#1E293B;">${escapeHtml(meetingMemo)}</div></div>`
+    : '';
 
   const html = `<!doctype html>
 <html lang="fr">
@@ -808,10 +1278,11 @@ export function printPlanActionReport(
     .top { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #0B2D48; padding-bottom: 12px; margin-bottom: 16px; }
     h1 { margin: 0; font-size: 20px; color: #0B2D48; }
     .sub { margin-top: 4px; font-size: 12px; color: #64748B; }
-    .kpis { display: flex; gap: 10px; margin-bottom: 16px; }
+    .kpis { display: flex; gap: 10px; margin-bottom: 14px; }
     .kpi { flex: 1; border: 1px solid #E2E8F0; border-radius: 10px; padding: 8px 12px; background: #F8FAFC; }
     .kpi .v { font-size: 18px; font-weight: 800; color: #0B2D48; }
     .kpi .l { font-size: 11px; color: #64748B; }
+    .memo-box { border: 1px solid #BAE6FD; background: #F0F9FF; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; }
     .service-block { margin-bottom: 16px; page-break-inside: avoid; }
     .service-header { display: flex; justify-content: space-between; align-items: center; background: #F1F5F9; padding: 6px 10px; font-weight: 700; font-size: 13px; color: #0B2D48; border-radius: 6px; margin-bottom: 6px; }
     .service-count { font-size: 11px; color: #475569; font-weight: 600; }
@@ -819,8 +1290,8 @@ export function printPlanActionReport(
     th { text-align: left; background: #0B2D48; color: #fff; padding: 6px 8px; font-size: 11px; }
     td { padding: 7px 8px; border-bottom: 1px solid #E2E8F0; vertical-align: top; }
     .pill { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
-    .notes-box { margin-top: 18px; border: 1px dashed #94A3B8; border-radius: 8px; padding: 10px 14px; min-height: 70px; page-break-inside: avoid; }
-    .notes-title { font-size: 11px; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.04em; }
+    .notes-box { margin-top: 16px; border: 1px dashed #94A3B8; border-radius: 8px; padding: 10px 14px; min-height: 65px; page-break-inside: avoid; }
+    .notes-title { font-size: 11px; font-weight: 700; color: #0B2D48; text-transform: uppercase; letter-spacing: 0.04em; }
     .print-bar { margin-bottom: 12px; display: flex; justify-content: flex-end; gap: 8px; }
     .btn { background: #0B2D48; color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-size: 12px; font-weight: 700; cursor: pointer; }
     @media print { .print-bar { display: none; } body { padding: 0; } }
@@ -843,9 +1314,10 @@ export function printPlanActionReport(
     <div class="kpi"><div class="v" style="color:#B45309;">${blockedCount}</div><div class="l">En attente / Bloquées</div></div>
     <div class="kpi"><div class="v" style="color:#047857;">${doneCount}</div><div class="l">Terminées</div></div>
   </div>
+  ${memoHtml}
   ${sectionsHtml || '<p style="color:#64748B;">Aucune action dans cette sélection.</p>'}
   <div class="notes-box">
-    <div class="notes-title">📝 Notes de séance / Prochaines décisions</div>
+    <div class="notes-title">✍️ Notes de séance / Prochaines décisions</div>
   </div>
 </body>
 </html>`;
@@ -864,12 +1336,13 @@ export function exportPlanActionCsv(items: PlanActionItem[], filename = 'plan-ac
     'Service',
     'Statut',
     'Priorité',
-    'Pilote',
+    'Personnes concernées',
     'Demandeur',
     'Échéance',
     'Date clôture',
+    'Pièces jointes',
     'Confidentiel',
-    'Avancement / Contexte',
+    'Description / Avancement',
     'Dernier commentaire',
   ];
   const esc = (v: string) => `"${String(v || '').replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`;
@@ -885,6 +1358,7 @@ export function exportPlanActionCsv(items: PlanActionItem[], filename = 'plan-ac
         it.demandeur,
         it.echeance,
         it.dateCloture,
+        it.attachments.map((f) => f.name).join(' | '),
         it.confidentiel ? 'Oui' : 'Non',
         it.avancement,
         it.updates[0] ? `${it.updates[0].creatorName} (${formatShortFrDate(it.updates[0].createdAt)}) : ${it.updates[0].textBody}` : '',
