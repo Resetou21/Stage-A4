@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
+import { toast } from 'sonner';
 import {
   Send,
   CheckCircle2,
@@ -184,7 +185,7 @@ export const AtelierAlertsSection: React.FC<AtelierAlertsSectionProps> = ({
       showFeedback(`✓ Message transmis en direct au Hub de ${recipient} !`);
       await onRefresh();
     } else {
-      alert(`Erreur d'envoi de l'alerte : ${res.error || 'Erreur inconnue'}`);
+      toast.error(`Erreur d'envoi de l'alerte : ${res.error || 'Erreur inconnue'}`);
     }
   };
 

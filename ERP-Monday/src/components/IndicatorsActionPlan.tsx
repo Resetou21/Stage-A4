@@ -1,4 +1,5 @@
 import React, { useState, useMemo, Suspense, lazy } from 'react';
+import { toast } from 'sonner';
 import {
   Wrench,
   CheckCircle2,
@@ -227,7 +228,7 @@ export const IndicatorsActionPlan: React.FC<IndicatorsActionPlanProps> = ({
       }
       await onRefreshData();
     } else {
-      alert(`Erreur sauvegarde checklist : ${res.error}`);
+      toast.error(`Erreur sauvegarde checklist : ${res.error}`);
     }
   };
 
@@ -247,7 +248,7 @@ export const IndicatorsActionPlan: React.FC<IndicatorsActionPlanProps> = ({
       setSuccessToast(`Coût mis à jour (${numeric !== undefined ? `${numeric.toFixed(2)} € HT` : 'effacé'}).`);
       await onRefreshData();
     } else {
-      alert(`Erreur mise à jour coût : ${res.error}`);
+      toast.error(`Erreur mise à jour coût : ${res.error}`);
     }
   };
 
@@ -279,7 +280,7 @@ export const IndicatorsActionPlan: React.FC<IndicatorsActionPlanProps> = ({
       }
       await onRefreshData();
     } else {
-      alert(`Erreur modification statut : ${res.error}`);
+      toast.error(`Erreur modification statut : ${res.error}`);
     }
   };
 
@@ -526,7 +527,7 @@ export const IndicatorsActionPlan: React.FC<IndicatorsActionPlanProps> = ({
     try {
       const meta = await fetchRepairBoardMeta();
       if (!meta.repairedGroupId) {
-        alert('Le groupe « Machine Réparé » est introuvable sur le tableau Monday.');
+        toast.warning('Le groupe « Machine Réparé » est introuvable sur le tableau Monday.');
         return;
       }
       const res = await moveRepairItemToGroup(ticket.id, meta.repairedGroupId);
@@ -534,10 +535,10 @@ export const IndicatorsActionPlan: React.FC<IndicatorsActionPlanProps> = ({
         setSuccessToast(`"${ticket.machineName}" déplacée dans le groupe « Machine Réparé » !`);
         await onRefreshData();
       } else {
-        alert(`Erreur déplacement : ${res.error}`);
+        toast.error(`Erreur déplacement : ${res.error}`);
       }
     } catch (err: any) {
-      alert(`Erreur : ${err?.message}`);
+      toast.error(`Erreur : ${err?.message}`);
     } finally {
       setUpdatingTicketId(null);
     }

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { toast } from 'sonner';
 import FullCalendar from '@fullcalendar/react';
 import dayGridPlugin from '@fullcalendar/daygrid';
 import frLocale from '@fullcalendar/core/locales/fr';
@@ -684,7 +685,7 @@ export const App = () => {
       );
       fetchMachines();
     } else {
-      alert(`Erreur mise à jour statut Monday : ${res.error || 'inconnue'}`);
+      toast.error(`Erreur mise à jour statut Monday : ${res.error || 'inconnue'}`);
     }
     setUpdatingMachineId(null);
   };
@@ -718,7 +719,7 @@ export const App = () => {
       setReplacementMachineId('');
       fetchMachines();
     } else {
-      alert(`Erreur lors de la réattribution : ${res.error || 'Erreur inconnue'}`);
+      toast.error(`Erreur lors de la réattribution : ${res.error || 'Erreur inconnue'}`);
     }
   };
 
@@ -2889,7 +2890,7 @@ export const App = () => {
             if (res.success) {
               setMaintenanceAlerts((prev) => prev.filter((item) => item.id !== id));
             } else {
-              alert(`Erreur archivage alerte : ${res.error}`);
+              toast.error(`Erreur archivage alerte : ${res.error}`);
             }
           }}
           onSendAlert={sendMaintenanceAlert}
@@ -3135,10 +3136,10 @@ export const App = () => {
                           fetchPlanning();
                           setSelectedEvent(null);
                         } else {
-                          alert(`Erreur report Monday : ${res.error}`);
+                          toast.error(`Erreur report Monday : ${res.error}`);
                         }
                       } catch (err: any) {
-                        alert(`Erreur : ${err?.message}`);
+                        toast.error(`Erreur : ${err?.message}`);
                       } finally {
                         setIsRescheduling(false);
                       }

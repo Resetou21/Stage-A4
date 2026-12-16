@@ -26,7 +26,6 @@ export type ViewId =
   | 'comm_alertes'
   | 'comm_studio'
   | 'comm_interne'
-  | 'alertes_globales'
   | 'direction_vincent'
   | 'finance_direction'
   | 'commercial_contrats'
@@ -212,7 +211,6 @@ export const VIEW_TO_HUB_KEY: Record<ViewId, HubKey | null> = {
   comm_alertes: 'communication',
   comm_studio: null,
   comm_interne: null,
-  alertes_globales: null,
   direction_vincent: 'direction',
   finance_direction: 'finance',
   commercial_contrats: 'commercial',

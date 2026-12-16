@@ -74,6 +74,12 @@ export const StockManagement: React.FC<StockManagementProps> = ({ onLowStockCoun
   const [editingPart, setEditingPart] = useState<SparePart | null>(null);
   const [isNewPartModalOpen, setIsNewPartModalOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
 
   // Formulaire d'ajout / édition
   const [formName, setFormName] = useState('');
@@ -289,35 +295,43 @@ export const StockManagement: React.FC<StockManagementProps> = ({ onLowStockCoun
   };
 
   // Archiver (sur Monday) ou supprimer (local) une pièce
-  const handleDeletePart = async (id: string, name: string) => {
+  const handleDeletePart = (id: string, name: string) => {
     const target = parts.find((p) => p.id === id);
-    const confirmLabel =
-      stockSchema && target?.mondayItemId
-        ? `Confirmez-vous l'archivage de la référence "${name}" dans Monday ?`
-        : `Confirmez-vous la suppression de la référence "${name}" ?`;
-
-    if (!confirm(confirmLabel)) return;
-
-    if (stockSchema && target?.mondayItemId) {
-      try {
-        await archiveStockItemOnMonday(target.mondayItemId);
-        setParts((prev) => prev.filter((p) => p.id !== id));
-        showToast(`Référence "${name}" archivée dans Monday`);
-      } catch (err: any) {
-        showToast(`⚠️ Erreur archivage Monday : ${err?.message || 'échec'}`);
-      }
-    } else {
-      setParts((prev) => prev.filter((p) => p.id !== id));
-      showToast(`Référence "${name}" supprimée`);
-    }
+    const isMondayItem = Boolean(stockSchema && target?.mondayItemId);
+    setPendingConfirm({
+      title: isMondayItem ? 'Archiver la référence dans Monday ?' : 'Supprimer la référence ?',
+      message: isMondayItem
+        ? `La référence « ${name} » sera archivée dans le tableau Monday (réversible depuis les archives).`
+        : `Confirmez-vous la suppression locale de la référence « ${name} » ?`,
+      confirmLabel: isMondayItem ? 'Archiver' : 'Supprimer',
+      onConfirm: async () => {
+        if (isMondayItem && target?.mondayItemId) {
+          try {
+            await archiveStockItemOnMonday(target.mondayItemId);
+            setParts((prev) => prev.filter((p) => p.id !== id));
+            showToast(`Référence "${name}" archivée dans Monday`);
+          } catch (err: any) {
+            showToast(`⚠️ Erreur archivage Monday : ${err?.message || 'échec'}`);
+          }
+        } else {
+          setParts((prev) => prev.filter((p) => p.id !== id));
+          showToast(`Référence "${name}" supprimée`);
+        }
+      },
+    });
   };
 
   // Réinitialiser au stock par défaut (uniquement en mode local hors tableau Monday)
   const handleResetDefaults = () => {
-    if (confirm('Voulez-vous restaurer les 10 pièces et seuils par défaut de Christophe ?')) {
-      setParts(DEFAULT_PARTS);
-      showToast('Stock par défaut réinitialisé avec succès');
-    }
+    setPendingConfirm({
+      title: 'Restaurer le stock par défaut ?',
+      message: 'Voulez-vous restaurer les 10 pièces et seuils par défaut de Christophe ?',
+      confirmLabel: 'Restaurer',
+      onConfirm: () => {
+        setParts(DEFAULT_PARTS);
+        showToast('Stock par défaut réinitialisé avec succès');
+      },
+    });
   };
 
   return (
@@ -1151,6 +1165,100 @@ export const StockManagement: React.FC<StockManagementProps> = ({ onLowStockCoun
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {pendingConfirm && (
+        <div
+          onClick={() => setPendingConfirm(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1200,
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '420px',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '16px',
+              border: '1px solid #D7EAF5',
+              boxShadow: '0 20px 50px rgba(15, 23, 42, 0.22)',
+              padding: '22px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div
+                style={{
+                  width: '36px',
+                  height: '36px',
+                  borderRadius: '10px',
+                  backgroundColor: '#FEF2F2',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <AlertTriangle size={18} color="#DC2626" />
+              </div>
+              <h3 style={{ margin: 0, fontSize: '15.5px', fontWeight: 900, color: '#1B4565' }}>
+                {pendingConfirm.title}
+              </h3>
+            </div>
+            <p style={{ margin: 0, fontSize: '13px', color: '#475569', lineHeight: 1.5 }}>
+              {pendingConfirm.message}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '9px',
+                  border: '1px solid #CBD5E1',
+                  backgroundColor: '#FFFFFF',
+                  color: '#475569',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const fn = pendingConfirm.onConfirm;
+                  setPendingConfirm(null);
+                  await fn();
+                }}
+                style={{
+                  padding: '8px 16px',
+                  borderRadius: '9px',
+                  border: 'none',
+                  backgroundColor: '#DC2626',
+                  color: '#FFFFFF',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {pendingConfirm.confirmLabel}
+              </button>
+            </div>
           </div>
         </div>
       )}
