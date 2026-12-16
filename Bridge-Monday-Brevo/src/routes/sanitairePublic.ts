@@ -3034,6 +3034,11 @@ function renderSanitaireHtml(initialCode: string): string {
             : '<span class="badge b-red">Depuis le ' + esc(a.displayDate) + '</span>';
 
         const typeBadgeCls = a.isTag ? 'b-purple' : a.type === 'Fermeture' ? 'b-red' : 'b-orange';
+        const sameAsLastPass =
+          lastPass &&
+          a.displayDate === lastPass.displayDate &&
+          (!a.heure || a.heure === lastPass.heure) &&
+          (!a.salarie || a.salarie === lastPass.salarie);
         htmlParts.push(
           '<div class="veille-item ' + (a.isTag ? 'is-tag ' : '') + (isResolved ? 'is-resolved' : '') + '" data-anom-id="' + esc(a.id) + '">' +
             '<div class="veille-row">' +
@@ -3044,7 +3049,9 @@ function renderSanitaireHtml(initialCode: string): string {
                 '</div>' +
                 '<div style="font-size:13.5px;font-weight:800;color:#0B2D48;line-height:1.3;">' + esc(a.detail || a.name) + '</div>' +
                 (a.commentaire ? '<div style="font-size:12px;color:#475569;margin-top:2px;">Note : ' + esc(a.commentaire) + '</div>' : '') +
-                '<div style="font-size:11px;color:#64748B;margin-top:3px;">Signalé par ' + esc(a.salarie || 'l’équipe précédente') + (a.heure ? ' à ' + esc(a.heure) : '') + '</div>' +
+                (!sameAsLastPass
+                  ? '<div style="font-size:11px;color:#64748B;margin-top:3px;">Signalé par ' + esc(a.salarie || 'l’équipe précédente') + (a.heure ? ' à ' + esc(a.heure) : '') + '</div>'
+                  : '') +
               '</div>' +
               (!a.isTag
                 ? '<button type="button" class="veille-resolve-btn ' + (isResolved ? 'resolved' : '') + '" data-resolve-id="' + esc(a.id) + '">' +
@@ -3123,17 +3130,17 @@ function renderSanitaireHtml(initialCode: string): string {
         const hasOpenIncidents = Array.isArray(data.openAnomalies) && data.openAnomalies.length > 0;
         const lastPass = data.lastPassage || null;
         if (s.dernierPassage || lastPass) {
-          // Format 1 ligne compacte sans répéter les anomalies déjà listées dans la carte "Incidents ouverts"
+          // Format 1 ligne compacte sans répéter "Anomalie / Fermé / Tag" déjà détaillés dans "Incidents ouverts"
           let summaryText = s.dernierPassage || '—';
           if (hasOpenIncidents) {
             summaryText = summaryText
-              .replace(/\s*·\s*(Anomalie|Fermé|Tag)\b/gi, '')
-              .replace(/\s{2,}/g, ' ')
+              .replace(/\\s*·\\s*(Anomalie|Fermé|Tag)(?=\\s|\\(|$)/gi, '')
+              .replace(/\\s{2,}/g, ' ')
               .trim();
           }
           const freeComment = lastPass && lastPass.commentaire ? String(lastPass.commentaire).trim() : '';
           const fallbackNote =
-            !hasOpenIncidents && s.remarqueDernier && !/^RAS\b/i.test(s.remarqueDernier.trim())
+            !hasOpenIncidents && s.remarqueDernier && !/^RAS(?:\\s|\\(|$)/i.test(s.remarqueDernier.trim())
               ? s.remarqueDernier.trim()
               : '';
           const noteToDisplay = hasOpenIncidents ? freeComment : (freeComment || fallbackNote);

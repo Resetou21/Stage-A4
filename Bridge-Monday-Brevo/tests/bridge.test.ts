@@ -147,6 +147,8 @@ test('HTTP security middleware & offline QR pages integration test', async () =>
     assert.equal(rSan.headers.get('x-frame-options'), 'SAMEORIGIN');
     const sanHtml = await rSan.text();
     assert.ok(sanHtml.includes('gf_sanitaire_offline_queue_v1'));
+    assert.ok(sanHtml.includes('/\\s{2,}/g'), 'Client regex must preserve \\s inside template literal');
+    assert.ok(!sanHtml.includes('/s{2,}/g'), 'Unescaped \\s must never turn into literal s');
 
     const rTrousse = await fetch(`${base}/trousse`);
     assert.equal(rTrousse.status, 200);
