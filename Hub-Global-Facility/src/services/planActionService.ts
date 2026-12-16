@@ -13,7 +13,6 @@ export const PLAN_ACTION_COLS = {
   echeance: 'date_mma25xk4',
   avancement: 'long_text_mma2z2gt',
   dateCloture: 'date_mma2ecdb',
-  confidentiel: 'boolean_mma2kc6f',
   fichiers: 'file_mma2qth9',
 } as const;
 
@@ -44,6 +43,12 @@ export interface ServiceMeta {
   emoji: string;
 }
 
+export interface PlanActionDirectoryUser extends MondayDirectoryUser {
+  title?: string;
+  photoThumb?: string;
+  rawMondayName?: string;
+}
+
 export const CORE_PLAN_ACTION_SERVICES: ServiceMeta[] = [
   { value: 'RH', shortLabel: 'RH', color: '#0F766E', bg: '#F0FDFA', border: '#99F6E4', emoji: '👥' },
   { value: 'Communication', shortLabel: 'Communication', color: '#C2410C', bg: '#FFF7ED', border: '#FED7AA', emoji: '📣' },
@@ -54,7 +59,6 @@ export const CORE_PLAN_ACTION_SERVICES: ServiceMeta[] = [
   { value: 'Direction / Autre', shortLabel: 'Direction', color: '#475569', bg: '#F8FAFC', border: '#CBD5E1', emoji: '🏛️' },
 ];
 
-// Palette automatique pour les nouveaux services ajoutés sur Monday ou depuis le Hub
 const EXTRA_SERVICE_PALETTE = [
   { color: '#0E7490', bg: '#ECFEFF', border: '#A5F3FC', emoji: '✨' },
   { color: '#4338CA', bg: '#EEF2FF', border: '#C7D2FE', emoji: '🧩' },
@@ -130,12 +134,10 @@ export interface PlanActionItem {
   echeance: string;
   avancement: string;
   dateCloture: string;
-  confidentiel: boolean;
   createdAt: string;
   updatedAt: string;
   updates: PlanActionUpdateEntry[];
   attachments: PlanActionAttachment[];
-  // Calculés
   displayOwner: string;
   ownerTokens: string[];
   isDone: boolean;
@@ -152,8 +154,9 @@ export interface OneOnOnePerson {
   personIds: string[];
   personMondayNames: string;
   frequence: string;
-  prochainPoint: string; // YYYY-MM-DD
-  dernierPoint: string; // YYYY-MM-DD
+  suiviPar: string;
+  prochainPoint: string;
+  dernierPoint: string;
   notes: string;
   attachments: PlanActionAttachment[];
   updates: PlanActionUpdateEntry[];
@@ -167,8 +170,8 @@ export interface PlanActionFetchResult {
   items: PlanActionItem[];
   peopleMeetings: OneOnOnePerson[];
   availableServices: ServiceMeta[];
-  boardSubscribers: MondayDirectoryUser[];
-  directoryUsers: MondayDirectoryUser[];
+  boardSubscribers: PlanActionDirectoryUser[];
+  directoryUsers: PlanActionDirectoryUser[];
 }
 
 export interface PlanActionInput {
@@ -181,7 +184,6 @@ export interface PlanActionInput {
   demandeur: string;
   echeance: string;
   avancement: string;
-  confidentiel: boolean;
 }
 
 export interface OneOnOneInput {
@@ -189,6 +191,7 @@ export interface OneOnOneInput {
   service: string;
   personIds?: string[];
   frequence: string;
+  suiviPar?: string;
   prochainPoint: string;
   dernierPoint?: string;
   notes: string;
@@ -275,6 +278,26 @@ export function normStr(val: string): string {
     .trim();
 }
 
+/**
+ * Harmonise proprement les noms bruts de Monday (ex. "RIVIERE" -> "Vincent RIVIÈRE",
+ * "le mauff Christophe" -> "Christophe Le Mauff", "natacha thomas" -> "Natacha Thomas")
+ * tout en restant 100 % piloté en direct par l'annuaire Monday.
+ */
+export function prettifyMondayUserName(rawName: string, email = ''): string {
+  const em = (email || '').toLowerCase().trim();
+  const n = (rawName || '').trim();
+  if (em.startsWith('vriviere@') || normStr(n) === 'riviere') return 'Vincent RIVIÈRE';
+  if (em.startsWith('clemauff@')) return 'Christophe Le Mauff';
+  if (em.startsWith('etobie@')) return 'Émilie Tobie';
+  if (em.startsWith('kpaulin@')) return 'Ketty Paulin';
+  if (em.startsWith('nthomas@')) return 'Natacha Thomas';
+  if (em.startsWith('fpetit@')) return 'François Petit';
+  if (em.startsWith('mgicquiaud@')) return 'Mélanie Gicquiaud';
+  if (em.startsWith('flucas@')) return 'Fiona Lucas';
+  if (em.startsWith('cdon@')) return 'Cécilia Don';
+  return n;
+}
+
 export function getServiceMeta(service: string): ServiceMeta {
   const clean = (service || '').trim() || 'Direction / Autre';
   const exact = CORE_PLAN_ACTION_SERVICES.find(
@@ -282,7 +305,6 @@ export function getServiceMeta(service: string): ServiceMeta {
   );
   if (exact) return exact;
 
-  // Attribution de couleur/emoji déterministe pour tout nouveau service dynamique
   const n = normStr(clean);
   if (n.includes('qhse') || n.includes('securit') || n.includes('qualit')) {
     return { value: clean, shortLabel: clean, color: '#047857', bg: '#ECFDF5', border: '#A7F3D0', emoji: '🛡️' };
@@ -336,34 +358,29 @@ export function getAvatarColor(name: string): string {
   return palette[hash % palette.length];
 }
 
-export function canViewPlanActionItem(
-  item: PlanActionItem,
-  viewer: { userId?: string; userName?: string; userEmail?: string; isAdmin?: boolean }
-): boolean {
-  if (!item.confidentiel) return true;
-  if (viewer.isAdmin) return true;
+export function isDueBeforeNextPoint(action: PlanActionItem, nextPointIso: string): boolean {
+  if (action.isDone || action.isOverdue || !action.echeance || !nextPointIso) return false;
+  return action.echeance <= nextPointIso;
+}
 
-  const emailLow = normStr(viewer.userEmail || '');
-  const nameLow = normStr(viewer.userName || '');
-  const isDirection =
-    emailLow.includes('vriviere') ||
-    emailLow.includes('lleroux') ||
-    emailLow.includes('gdaniel') ||
-    nameLow.includes('riviere') ||
-    nameLow.includes('leroux') ||
-    nameLow.includes('guillaume daniel');
-  if (isDirection) return true;
-
-  if (viewer.userId && item.responsableIds.includes(String(viewer.userId))) return true;
-
-  if (nameLow.length >= 3) {
-    const firstToken = nameLow.split(/\s+/)[0] || '';
-    const ownersNorm = normStr(`${item.pilote} ${item.responsableNames} ${item.demandeur}`);
-    if (ownersNorm.includes(nameLow) || (firstToken.length >= 4 && ownersNorm.includes(firstToken))) {
-      return true;
+export function sortActionsForOneOnOne(
+  actions: PlanActionItem[],
+  nextPointIso: string
+): PlanActionItem[] {
+  return [...actions].sort((a, b) => {
+    if (a.isDone !== b.isDone) return a.isDone ? 1 : -1;
+    if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+    const aNext = isDueBeforeNextPoint(a, nextPointIso);
+    const bNext = isDueBeforeNextPoint(b, nextPointIso);
+    if (aNext !== bNext) return aNext ? -1 : 1;
+    if (a.isBlocked !== b.isBlocked) return a.isBlocked ? -1 : 1;
+    if (a.echeance && b.echeance && a.echeance !== b.echeance) {
+      return a.echeance.localeCompare(b.echeance);
     }
-  }
-  return false;
+    if (a.echeance && !b.echeance) return -1;
+    if (!a.echeance && b.echeance) return 1;
+    return getPriorityMeta(a.priorite).rank - getPriorityMeta(b.priorite).rank;
+  });
 }
 
 export function doesActionMatchPerson(action: PlanActionItem, person: OneOnOnePerson): boolean {
@@ -380,13 +397,28 @@ export function doesActionMatchPerson(action: PlanActionItem, person: OneOnOnePe
   const pFull = normStr(person.name);
   if (pFull.length >= 3 && hay.includes(pFull)) return true;
 
-  // Supporte les libellés type "Magasin / Christine" ou "Océane / RH" ou "Émilie TOBIE"
   const parts = pFull
     .split(/[\s/,&-]+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 4 && !['service', 'direction', 'autre', 'parc'].includes(t));
 
   return parts.some((part) => hay.includes(part));
+}
+
+export function isOneOnOneFollowedByUser(
+  person: OneOnOnePerson,
+  userName: string
+): boolean {
+  const followed = normStr(person.suiviPar);
+  if (!followed) return true; // Non attribué = visible par tous
+  const me = normStr(userName);
+  if (!me) return true;
+  const first = me.split(/\s+/)[0] || '';
+  return (
+    followed.includes(me) ||
+    me.includes(followed) ||
+    (first.length >= 4 && followed.includes(first))
+  );
 }
 
 function normalizeStatus(raw: string, groupId: string): PlanActionStatus {
@@ -414,7 +446,7 @@ function parseOwnerTokens(responsableNames: string, pilote: string): string[] {
   const out: string[] = [];
   const pushAll = (str: string) => {
     for (const part of (str || '').split(/[,;]+/)) {
-      const clean = part.trim();
+      const clean = prettifyMondayUserName(part.trim());
       if (!clean) continue;
       const key = normStr(clean);
       if (!seen.has(key)) {
@@ -431,7 +463,6 @@ function parseOwnerTokens(responsableNames: string, pilote: string): string[] {
 function parseAttachments(raw: any): PlanActionAttachment[] {
   const list: PlanActionAttachment[] = [];
   const seen = new Set<string>();
-
   for (const a of raw?.assets || []) {
     if (!a?.id) continue;
     const id = String(a.id);
@@ -459,7 +490,7 @@ function parseUpdates(raw: any): PlanActionUpdateEntry[] {
     textBody: String(u.text_body || '').trim(),
     createdAt: String(u.created_at || ''),
     creatorId: String(u.creator?.id || ''),
-    creatorName: String(u.creator?.name || 'Collaborateur'),
+    creatorName: prettifyMondayUserName(String(u.creator?.name || 'Collaborateur')),
   }));
 }
 
@@ -503,7 +534,6 @@ function parseRawActionItem(raw: any): PlanActionItem {
   const groupId = String(raw?.group?.id || PLAN_ACTION_GROUPS.todo);
   const groupTitle = String(raw?.group?.title || '');
 
-  // Dynamique : on garde EXACTEMENT le nom du service renvoyé par Monday !
   const service = colMap.get(PLAN_ACTION_COLS.service)?.text || 'Direction / Autre';
   const statut = normalizeStatus(colMap.get(PLAN_ACTION_COLS.statut)?.text || '', groupId);
   const priorite = normalizePriority(colMap.get(PLAN_ACTION_COLS.priorite)?.text || '');
@@ -516,17 +546,6 @@ function parseRawActionItem(raw: any): PlanActionItem {
   const echeance = (colMap.get(PLAN_ACTION_COLS.echeance)?.text || '').slice(0, 10);
   const avancement = extractLongText(colMap.get(PLAN_ACTION_COLS.avancement));
   const dateCloture = (colMap.get(PLAN_ACTION_COLS.dateCloture)?.text || '').slice(0, 10);
-
-  const confCol = colMap.get(PLAN_ACTION_COLS.confidentiel);
-  let confidentiel = false;
-  if (confCol?.value) {
-    try {
-      const parsed = JSON.parse(confCol.value);
-      confidentiel = Boolean(parsed?.checked === 'true' || parsed?.checked === true);
-    } catch {
-      confidentiel = confCol.text.toLowerCase() === 'v' || confCol.text.toLowerCase() === 'true';
-    }
-  }
 
   const ownerTokens = parseOwnerTokens(responsableNames, pilote);
   const displayOwner = ownerTokens.length > 0 ? ownerTokens.join(', ') : 'Non attribué';
@@ -552,7 +571,6 @@ function parseRawActionItem(raw: any): PlanActionItem {
     echeance,
     avancement,
     dateCloture,
-    confidentiel,
     createdAt: String(raw.created_at || ''),
     updatedAt: String(raw.updated_at || ''),
     updates: parseUpdates(raw),
@@ -581,6 +599,7 @@ function parseRawOneOnOne(raw: any): OneOnOnePerson {
     personIds: extractPersonIds(respCol),
     personMondayNames: respCol?.text || '',
     frequence: colMap.get(PLAN_ACTION_COLS.pilote)?.text || 'Hebdomadaire',
+    suiviPar: colMap.get(PLAN_ACTION_COLS.demandeur)?.text || '',
     prochainPoint,
     dernierPoint,
     notes: extractLongText(colMap.get(PLAN_ACTION_COLS.avancement)),
@@ -589,6 +608,58 @@ function parseRawOneOnOne(raw: any): OneOnOnePerson {
     daysUntilNext,
     isMeetingDue: daysUntilNext !== null && daysUntilNext <= 0,
   };
+}
+
+/**
+ * Récupère en direct l'annuaire complet des utilisateurs actifs Monday (avec photos & postes).
+ */
+async function fetchLiveMondayDirectory(monday: any): Promise<PlanActionDirectoryUser[]> {
+  const map = new Map<string, PlanActionDirectoryUser>();
+  const add = (u: any) => {
+    if (!u?.id || !u?.name) return;
+    const id = String(u.id);
+    const email = String(u.email || '').trim();
+    const emLow = email.toLowerCase();
+    const rawName = String(u.name || '').trim();
+    const nLow = rawName.toLowerCase();
+    if (
+      !rawName ||
+      emLow.startsWith('contact@') ||
+      emLow.includes('ai-agent+') ||
+      nLow.startsWith('vibe app') ||
+      String(u.status || '').toUpperCase() === 'PENDING'
+    ) {
+      return;
+    }
+    if (!map.has(id)) {
+      const thumb = String(u.photo_thumb || u.photo_small || '').trim();
+      const isInitialsOnly = thumb.includes('user_photo_initials');
+      map.set(id, {
+        id,
+        name: prettifyMondayUserName(rawName, email),
+        rawMondayName: rawName,
+        email,
+        title: String(u.title || '').trim() || undefined,
+        photoThumb: thumb && !isInitialsOnly ? thumb : undefined,
+      });
+    }
+  };
+
+  try {
+    const res: any = await monday.api(
+      `query { users(kind: non_guests) { id name email title photo_thumb status } }`
+    );
+    (res?.data?.users || []).forEach(add);
+  } catch {
+    // fallback ci-dessous
+  }
+
+  if (map.size === 0) {
+    const fallback = await fetchMondayUsers(monday).catch(() => [] as MondayDirectoryUser[]);
+    fallback.forEach((u) => add(u));
+  }
+
+  return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
 }
 
 export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchResult> {
@@ -602,8 +673,8 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
             id
             settings_str
           }
-          owners { id name email }
-          subscribers { id name email }
+          owners { id name email photo_thumb }
+          subscribers { id name email photo_thumb }
           items_page(limit: 250) {
             cursor
             items {
@@ -627,7 +698,7 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
       }`,
       { variables: { boardId: [String(BOARD_PLAN_ACTION_ID)] } }
     ),
-    fetchMondayUsers(monday).catch(() => [] as MondayDirectoryUser[]),
+    fetchLiveMondayDirectory(monday),
   ]);
 
   const board = boardRes?.data?.boards?.[0];
@@ -678,15 +749,13 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
     cursor = page.cursor || null;
   }
 
-  // Découverte 100 % dynamique des services depuis la colonne Statut Monday + valeurs existantes
+  // Découverte 100 % dynamique des services depuis la colonne Statut Monday
   const serviceMap = new Map<string, ServiceMeta>();
   const registerService = (label: string) => {
     const clean = (label || '').trim();
     if (!clean) return;
     const key = normStr(clean);
-    if (!serviceMap.has(key)) {
-      serviceMap.set(key, getServiceMeta(clean));
-    }
+    if (!serviceMap.has(key)) serviceMap.set(key, getServiceMeta(clean));
   };
   CORE_PLAN_ACTION_SERVICES.forEach((s) => registerService(s.value));
 
@@ -704,15 +773,19 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
     }
   }
 
-  const subMap = new Map<string, MondayDirectoryUser>();
+  const subMap = new Map<string, PlanActionDirectoryUser>();
   for (const u of [...(board.owners || []), ...(board.subscribers || [])]) {
     if (!u?.id) continue;
     const id = String(u.id);
     if (!subMap.has(id)) {
+      const email = String(u.email || '').trim();
+      const thumb = String(u.photo_thumb || '').trim();
       subMap.set(id, {
         id,
-        name: String(u.name || '').trim(),
-        email: String(u.email || '').trim(),
+        name: prettifyMondayUserName(String(u.name || '').trim(), email),
+        rawMondayName: String(u.name || '').trim(),
+        email,
+        photoThumb: thumb && !thumb.includes('user_photo_initials') ? thumb : undefined,
       });
     }
   }
@@ -769,7 +842,10 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
   };
 }
 
-function buildColumnValuesPayload(input: Partial<PlanActionInput> & { dateCloture?: string | null }) {
+function buildColumnValuesPayload(
+  input: Partial<PlanActionInput> & { dateCloture?: string | null },
+  subscribedUserIds?: Set<string>
+) {
   const cols: Record<string, any> = {};
   if (input.service !== undefined) {
     cols[PLAN_ACTION_COLS.service] = { label: input.service.trim() || 'Direction / Autre' };
@@ -781,11 +857,13 @@ function buildColumnValuesPayload(input: Partial<PlanActionInput> & { dateClotur
     cols[PLAN_ACTION_COLS.priorite] = { label: input.priorite };
   }
   if (input.responsableIds !== undefined) {
-    const cleanIds = input.responsableIds
+    // Sur un tableau privé, Monday n'autorise dans la colonne Personnes que les utilisateurs abonnés au tableau
+    const eligibleIds = input.responsableIds
+      .filter((id) => !subscribedUserIds || subscribedUserIds.has(String(id)))
       .map((id) => Number(id))
       .filter((n) => Number.isFinite(n) && n > 0);
     cols[PLAN_ACTION_COLS.responsable] = {
-      personsAndTeams: cleanIds.map((id) => ({ id, kind: 'person' })),
+      personsAndTeams: eligibleIds.map((id) => ({ id, kind: 'person' })),
     };
   }
   if (input.pilote !== undefined) {
@@ -799,9 +877,6 @@ function buildColumnValuesPayload(input: Partial<PlanActionInput> & { dateClotur
   }
   if (input.avancement !== undefined) {
     cols[PLAN_ACTION_COLS.avancement] = { text: input.avancement.trim() };
-  }
-  if (input.confidentiel !== undefined) {
-    cols[PLAN_ACTION_COLS.confidentiel] = input.confidentiel ? { checked: 'true' } : {};
   }
   if (input.dateCloture !== undefined) {
     cols[PLAN_ACTION_COLS.dateCloture] = input.dateCloture ? { date: input.dateCloture } : {};
@@ -824,7 +899,6 @@ export async function uploadPlanActionFile(
     }
   }`;
 
-  // 1. Voie native SDK monday.api
   try {
     const res: any = await monday.api(mutation, { variables: { file } });
     const a = res?.data?.add_file_to_column;
@@ -840,7 +914,6 @@ export async function uploadPlanActionFile(
     console.warn('[PlanAction] Upload via monday.api échoué, fallback /v2/file:', err);
   }
 
-  // 2. Fallback direct multipart vers https://api.monday.com/v2/file
   try {
     let token = '';
     try {
@@ -882,36 +955,53 @@ export async function uploadPlanActionFile(
 export async function createPlanActionItem(
   monday: any,
   input: PlanActionInput,
-  directoryUsers: MondayDirectoryUser[] = [],
-  filesToUpload: File[] = []
+  directoryUsers: PlanActionDirectoryUser[] = [],
+  filesToUpload: File[] = [],
+  subscribedUserIds?: Set<string>
 ): Promise<{ id: string; uploadedCount: number; failedFiles: string[] }> {
   const groupId = statusToGroupId(input.statut);
-  const cols = buildColumnValuesPayload({
-    ...input,
-    dateCloture: input.statut === 'Fait' ? getTodayLocalIso() : null,
-  });
-
-  const res: any = await monday.api(
-    `mutation ($boardId: ID!, $groupId: String!, $itemName: String!, $colVals: JSON!) {
-      create_item(
-        board_id: $boardId
-        group_id: $groupId
-        item_name: $itemName
-        column_values: $colVals
-        create_labels_if_missing: true
-      ) {
-        id
-      }
-    }`,
+  const cols = buildColumnValuesPayload(
     {
-      variables: {
-        boardId: String(BOARD_PLAN_ACTION_ID),
-        groupId,
-        itemName: input.name.trim(),
-        colVals: JSON.stringify(cols),
-      },
-    }
+      ...input,
+      dateCloture: input.statut === 'Fait' ? getTodayLocalIso() : null,
+    },
+    subscribedUserIds
   );
+
+  const runCreate = (colObj: Record<string, any>) =>
+    monday.api(
+      `mutation ($boardId: ID!, $groupId: String!, $itemName: String!, $colVals: JSON!) {
+        create_item(
+          board_id: $boardId
+          group_id: $groupId
+          item_name: $itemName
+          column_values: $colVals
+          create_labels_if_missing: true
+        ) {
+          id
+        }
+      }`,
+      {
+        variables: {
+          boardId: String(BOARD_PLAN_ACTION_ID),
+          groupId,
+          itemName: input.name.trim(),
+          colVals: JSON.stringify(colObj),
+        },
+      }
+    );
+
+  let res: any = await runCreate(cols);
+  // Filet de sécurité anti invalidPersonAssignment sur tableau privé
+  if (
+    res?.errors?.length &&
+    JSON.stringify(res.errors).includes('invalidPersonAssignment') &&
+    cols[PLAN_ACTION_COLS.responsable]
+  ) {
+    const retryCols = { ...cols };
+    delete retryCols[PLAN_ACTION_COLS.responsable];
+    res = await runCreate(retryCols);
+  }
 
   if (res?.errors?.length) {
     throw new Error(res.errors[0]?.message || "Impossible de créer l'action sur Monday.");
@@ -929,9 +1019,12 @@ export async function createPlanActionItem(
     }
   }
 
-  // Notification discrète aux responsables Monday assignés
   if (createdId && input.responsableIds?.length && directoryUsers.length) {
-    const matched = directoryUsers.filter((u) => input.responsableIds!.includes(u.id));
+    const matched = directoryUsers.filter(
+      (u) =>
+        input.responsableIds!.includes(u.id) &&
+        (!subscribedUserIds || subscribedUserIds.has(u.id))
+    );
     if (matched.length > 0) {
       void notifyMentionedUsers(
         monday,
@@ -949,39 +1042,55 @@ export async function updatePlanActionItem(
   monday: any,
   itemId: string,
   patch: Partial<PlanActionInput>,
-  currentGroupId?: string
+  currentGroupId?: string,
+  subscribedUserIds?: Set<string>
 ): Promise<void> {
-  const cols = buildColumnValuesPayload({
-    ...patch,
-    ...(patch.statut !== undefined
-      ? { dateCloture: patch.statut === 'Fait' ? getTodayLocalIso() : '' }
-      : {}),
-  });
+  const cols = buildColumnValuesPayload(
+    {
+      ...patch,
+      ...(patch.statut !== undefined
+        ? { dateCloture: patch.statut === 'Fait' ? getTodayLocalIso() : '' }
+        : {}),
+    },
+    subscribedUserIds
+  );
 
   if (patch.name !== undefined && patch.name.trim()) {
     cols.name = patch.name.trim();
   }
 
   if (Object.keys(cols).length > 0) {
-    const res: any = await monday.api(
-      `mutation ($boardId: ID!, $itemId: ID!, $colVals: JSON!) {
-        change_multiple_column_values(
-          board_id: $boardId
-          item_id: $itemId
-          column_values: $colVals
-          create_labels_if_missing: true
-        ) {
-          id
+    const runUpdate = (colObj: Record<string, any>) =>
+      monday.api(
+        `mutation ($boardId: ID!, $itemId: ID!, $colVals: JSON!) {
+          change_multiple_column_values(
+            board_id: $boardId
+            item_id: $itemId
+            column_values: $colVals
+            create_labels_if_missing: true
+          ) {
+            id
+          }
+        }`,
+        {
+          variables: {
+            boardId: String(BOARD_PLAN_ACTION_ID),
+            itemId: String(itemId),
+            colVals: JSON.stringify(colObj),
+          },
         }
-      }`,
-      {
-        variables: {
-          boardId: String(BOARD_PLAN_ACTION_ID),
-          itemId: String(itemId),
-          colVals: JSON.stringify(cols),
-        },
-      }
-    );
+      );
+
+    let res: any = await runUpdate(cols);
+    if (
+      res?.errors?.length &&
+      JSON.stringify(res.errors).includes('invalidPersonAssignment') &&
+      cols[PLAN_ACTION_COLS.responsable]
+    ) {
+      const retryCols = { ...cols };
+      delete retryCols[PLAN_ACTION_COLS.responsable];
+      res = await runUpdate(retryCols);
+    }
     if (res?.errors?.length) {
       throw new Error(res.errors[0]?.message || "Impossible de mettre à jour l'action.");
     }
@@ -1010,21 +1119,22 @@ export async function updatePlanActionItem(
 
 export async function createOneOnOnePerson(
   monday: any,
-  input: OneOnOneInput
+  input: OneOnOneInput,
+  subscribedUserIds?: Set<string>
 ): Promise<string> {
   const cols: Record<string, any> = {
     [PLAN_ACTION_COLS.service]: { label: input.service.trim() || 'Direction / Autre' },
     [PLAN_ACTION_COLS.pilote]: input.frequence.trim() || 'Hebdomadaire',
     [PLAN_ACTION_COLS.avancement]: { text: input.notes.trim() },
   };
-  if (input.prochainPoint) {
-    cols[PLAN_ACTION_COLS.echeance] = { date: input.prochainPoint };
-  }
-  if (input.dernierPoint) {
-    cols[PLAN_ACTION_COLS.dateCloture] = { date: input.dernierPoint };
-  }
+  if (input.suiviPar) cols[PLAN_ACTION_COLS.demandeur] = input.suiviPar.trim();
+  if (input.prochainPoint) cols[PLAN_ACTION_COLS.echeance] = { date: input.prochainPoint };
+  if (input.dernierPoint) cols[PLAN_ACTION_COLS.dateCloture] = { date: input.dernierPoint };
   if (input.personIds?.length) {
-    const cleanIds = input.personIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    const cleanIds = input.personIds
+      .filter((id) => !subscribedUserIds || subscribedUserIds.has(String(id)))
+      .map(Number)
+      .filter((n) => Number.isFinite(n) && n > 0);
     if (cleanIds.length > 0) {
       cols[PLAN_ACTION_COLS.responsable] = {
         personsAndTeams: cleanIds.map((id) => ({ id, kind: 'person' })),
@@ -1032,27 +1142,39 @@ export async function createOneOnOnePerson(
     }
   }
 
-  const res: any = await monday.api(
-    `mutation ($boardId: ID!, $groupId: String!, $itemName: String!, $colVals: JSON!) {
-      create_item(
-        board_id: $boardId
-        group_id: $groupId
-        item_name: $itemName
-        column_values: $colVals
-        create_labels_if_missing: true
-      ) {
-        id
+  const runCreate = (colObj: Record<string, any>) =>
+    monday.api(
+      `mutation ($boardId: ID!, $groupId: String!, $itemName: String!, $colVals: JSON!) {
+        create_item(
+          board_id: $boardId
+          group_id: $groupId
+          item_name: $itemName
+          column_values: $colVals
+          create_labels_if_missing: true
+        ) {
+          id
+        }
+      }`,
+      {
+        variables: {
+          boardId: String(BOARD_PLAN_ACTION_ID),
+          groupId: PLAN_ACTION_GROUPS.oneOnOne,
+          itemName: input.name.trim(),
+          colVals: JSON.stringify(colObj),
+        },
       }
-    }`,
-    {
-      variables: {
-        boardId: String(BOARD_PLAN_ACTION_ID),
-        groupId: PLAN_ACTION_GROUPS.oneOnOne,
-        itemName: input.name.trim(),
-        colVals: JSON.stringify(cols),
-      },
-    }
-  );
+    );
+
+  let res: any = await runCreate(cols);
+  if (
+    res?.errors?.length &&
+    JSON.stringify(res.errors).includes('invalidPersonAssignment') &&
+    cols[PLAN_ACTION_COLS.responsable]
+  ) {
+    const retryCols = { ...cols };
+    delete retryCols[PLAN_ACTION_COLS.responsable];
+    res = await runCreate(retryCols);
+  }
   if (res?.errors?.length) {
     throw new Error(res.errors[0]?.message || "Impossible d'ajouter cet interlocuteur.");
   }
@@ -1062,54 +1184,65 @@ export async function createOneOnOnePerson(
 export async function updateOneOnOnePerson(
   monday: any,
   personId: string,
-  patch: Partial<OneOnOneInput>
+  patch: Partial<OneOnOneInput>,
+  subscribedUserIds?: Set<string>
 ): Promise<void> {
   const cols: Record<string, any> = {};
-  if (patch.name !== undefined && patch.name.trim()) {
-    cols.name = patch.name.trim();
-  }
+  if (patch.name !== undefined && patch.name.trim()) cols.name = patch.name.trim();
   if (patch.service !== undefined) {
     cols[PLAN_ACTION_COLS.service] = { label: patch.service.trim() || 'Direction / Autre' };
   }
-  if (patch.frequence !== undefined) {
-    cols[PLAN_ACTION_COLS.pilote] = patch.frequence.trim();
-  }
+  if (patch.frequence !== undefined) cols[PLAN_ACTION_COLS.pilote] = patch.frequence.trim();
+  if (patch.suiviPar !== undefined) cols[PLAN_ACTION_COLS.demandeur] = patch.suiviPar.trim();
   if (patch.prochainPoint !== undefined) {
     cols[PLAN_ACTION_COLS.echeance] = patch.prochainPoint ? { date: patch.prochainPoint } : {};
   }
   if (patch.dernierPoint !== undefined) {
     cols[PLAN_ACTION_COLS.dateCloture] = patch.dernierPoint ? { date: patch.dernierPoint } : {};
   }
-  if (patch.notes !== undefined) {
-    cols[PLAN_ACTION_COLS.avancement] = { text: patch.notes.trim() };
-  }
+  if (patch.notes !== undefined) cols[PLAN_ACTION_COLS.avancement] = { text: patch.notes.trim() };
   if (patch.personIds !== undefined) {
-    const cleanIds = patch.personIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
+    const cleanIds = patch.personIds
+      .filter((id) => !subscribedUserIds || subscribedUserIds.has(String(id)))
+      .map(Number)
+      .filter((n) => Number.isFinite(n) && n > 0);
     cols[PLAN_ACTION_COLS.responsable] = {
       personsAndTeams: cleanIds.map((id) => ({ id, kind: 'person' })),
     };
   }
   if (Object.keys(cols).length === 0) return;
 
-  const res: any = await monday.api(
-    `mutation ($boardId: ID!, $itemId: ID!, $colVals: JSON!) {
-      change_multiple_column_values(
-        board_id: $boardId
-        item_id: $itemId
-        column_values: $colVals
-        create_labels_if_missing: true
-      ) {
-        id
+  const runUpdate = (colObj: Record<string, any>) =>
+    monday.api(
+      `mutation ($boardId: ID!, $itemId: ID!, $colVals: JSON!) {
+        change_multiple_column_values(
+          board_id: $boardId
+          item_id: $itemId
+          column_values: $colVals
+          create_labels_if_missing: true
+        ) {
+          id
+        }
+      }`,
+      {
+        variables: {
+          boardId: String(BOARD_PLAN_ACTION_ID),
+          itemId: String(personId),
+          colVals: JSON.stringify(colObj),
+        },
       }
-    }`,
-    {
-      variables: {
-        boardId: String(BOARD_PLAN_ACTION_ID),
-        itemId: String(personId),
-        colVals: JSON.stringify(cols),
-      },
-    }
-  );
+    );
+
+  let res: any = await runUpdate(cols);
+  if (
+    res?.errors?.length &&
+    JSON.stringify(res.errors).includes('invalidPersonAssignment') &&
+    cols[PLAN_ACTION_COLS.responsable]
+  ) {
+    const retryCols = { ...cols };
+    delete retryCols[PLAN_ACTION_COLS.responsable];
+    res = await runUpdate(retryCols);
+  }
   if (res?.errors?.length) {
     throw new Error(res.errors[0]?.message || 'Impossible de mettre à jour la fiche 1-to-1.');
   }
@@ -1158,7 +1291,7 @@ export async function addPlanActionUpdate(
     textBody: String(u?.text_body || clean),
     createdAt: String(u?.created_at || new Date().toISOString()),
     creatorId: String(u?.creator?.id || ''),
-    creatorName: String(u?.creator?.name || 'Moi'),
+    creatorName: prettifyMondayUserName(String(u?.creator?.name || 'Moi')),
   };
 }
 
@@ -1227,7 +1360,7 @@ export function printPlanActionReport(
         return `
           <tr>
             <td style="font-weight:700;color:#0B2D48;">
-              ${item.confidentiel ? '🔒 ' : ''}${escapeHtml(item.name)}
+              ${escapeHtml(item.name)}
               ${item.avancement ? `<div style="font-weight:400;font-size:11px;color:#475569;margin-top:3px;">${escapeHtml(item.avancement)}</div>` : ''}
               ${filesHint}
               ${lastUpdate ? `<div style="font-weight:400;font-size:10.5px;color:#0369A1;margin-top:3px;">💬 ${escapeHtml(lastUpdate.creatorName)} (${formatShortFrDate(lastUpdate.createdAt)}) : ${escapeHtml(lastUpdate.textBody.slice(0, 160))}</div>` : ''}
@@ -1311,7 +1444,7 @@ export function printPlanActionReport(
   <div class="kpis">
     <div class="kpi"><div class="v">${openCount}</div><div class="l">Actions ouvertes</div></div>
     <div class="kpi"><div class="v" style="color:#B91C1C;">${overdueCount}</div><div class="l">En retard</div></div>
-    <div class="kpi"><div class="v" style="color:#B45309;">${blockedCount}</div><div class="l">En attente / Bloquées</div></div>
+    <div class="kpi"><div class="v" style="color:#B45309;">${blockedCount}</div><div class="l">Bloquées</div></div>
     <div class="kpi"><div class="v" style="color:#047857;">${doneCount}</div><div class="l">Terminées</div></div>
   </div>
   ${memoHtml}
@@ -1341,7 +1474,6 @@ export function exportPlanActionCsv(items: PlanActionItem[], filename = 'plan-ac
     'Échéance',
     'Date clôture',
     'Pièces jointes',
-    'Confidentiel',
     'Description / Avancement',
     'Dernier commentaire',
   ];
@@ -1359,7 +1491,6 @@ export function exportPlanActionCsv(items: PlanActionItem[], filename = 'plan-ac
         it.echeance,
         it.dateCloture,
         it.attachments.map((f) => f.name).join(' | '),
-        it.confidentiel ? 'Oui' : 'Non',
         it.avancement,
         it.updates[0] ? `${it.updates[0].creatorName} (${formatShortFrDate(it.updates[0].createdAt)}) : ${it.updates[0].textBody}` : '',
       ]

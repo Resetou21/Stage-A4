@@ -2212,8 +2212,7 @@ export async function fetchInboxFeed(
                       "${PLAN_ACTION_COLS.responsable}",
                       "${PLAN_ACTION_COLS.pilote}",
                       "${PLAN_ACTION_COLS.demandeur}",
-                      "${PLAN_ACTION_COLS.echeance}",
-                      "${PLAN_ACTION_COLS.confidentiel}"
+                      "${PLAN_ACTION_COLS.echeance}"
                     ]) { id text value }
                   }
                 }
@@ -2225,14 +2224,6 @@ export async function fetchInboxFeed(
           if (!board) return;
 
           const rawItems: any[] = board.items_page?.items || [];
-          const emailLow = norm(userEmail);
-          const isDir =
-            isAdmin ||
-            emailLow.includes('vriviere') ||
-            emailLow.includes('lleroux') ||
-            emailLow.includes('gdaniel') ||
-            userNameNorm.includes('riviere') ||
-            userNameNorm.includes('leroux');
 
           const overdueDetails: InboxAlertDetail[] = [];
           const mySoonItems: Array<{
@@ -2295,24 +2286,11 @@ export async function fetchInboxFeed(
               }
             }
 
-            let isConf = false;
-            const confVal = cols.get(PLAN_ACTION_COLS.confidentiel)?.value || '';
-            if (confVal) {
-              try {
-                const parsed = JSON.parse(confVal);
-                isConf = Boolean(parsed?.checked === 'true' || parsed?.checked === true);
-              } catch {
-                // ignore
-              }
-            }
-
             const ownerNorm = norm(`${ownerDisplay} ${pilote} ${demandeur}`);
             const isMine =
               Boolean(myUserId && respIds.includes(String(myUserId))) ||
               (userNameNorm.length >= 3 && ownerNorm.includes(userNameNorm)) ||
               (userFirstName.length >= 4 && ownerNorm.includes(userFirstName));
-
-            if (isConf && !isDir && !isMine) continue;
 
             const days = diffDaysFromToday(echeance);
             if (days !== null && days < 0) {
