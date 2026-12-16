@@ -306,20 +306,8 @@ export default function SaisieVehiculeButton() {
     }
   };
 
-  // Suppression d'une étiquette avec confirmation explicite
-  const handleDeleteOption = (type: 'fournisseur' | 'prestation' | 'menu', val: string) => {
-    const labelKind =
-      type === 'fournisseur'
-        ? 'le fournisseur'
-        : type === 'prestation'
-        ? 'la prestation'
-        : 'le type de saisie';
-
-    const confirmed = window.confirm(
-      `Êtes-vous sûr de vouloir supprimer ${labelKind} « ${val} » de la liste ?`
-    );
-    if (!confirmed) return;
-
+  // Suppression d'une étiquette avec confirmation interactive (sans pop-up navigateur)
+  const executeDeleteOption = (type: 'fournisseur' | 'prestation' | 'menu', val: string) => {
     if (type === 'fournisseur') {
       const updated = fournisseurs.filter((x) => x.toLowerCase() !== val.toLowerCase());
       setFournisseurs(updated);
@@ -370,6 +358,28 @@ export default function SaisieVehiculeButton() {
       }
       toast.success(`Type « ${val} » retiré de la liste.`);
     }
+  };
+
+  const handleDeleteOption = (type: 'fournisseur' | 'prestation' | 'menu', val: string) => {
+    const labelKind =
+      type === 'fournisseur'
+        ? 'le fournisseur'
+        : type === 'prestation'
+        ? 'la prestation'
+        : 'le type de saisie';
+
+    toast.warning(`Supprimer ${labelKind} « ${val} » ?`, {
+      description: 'Cette étiquette sera retirée de la liste déroulante.',
+      duration: 10000,
+      action: {
+        label: 'Supprimer',
+        onClick: () => executeDeleteOption(type, val),
+      },
+      cancel: {
+        label: 'Annuler',
+        onClick: () => {},
+      },
+    });
   };
 
   const submit = async (e: FormEvent) => {

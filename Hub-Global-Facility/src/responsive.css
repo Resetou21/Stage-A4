@@ -688,6 +688,25 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 @media (max-width: 640px) {
+  .hub-master-header {
+    padding: 0 10px !important;
+    height: 52px !important;
+  }
+
+  .header-brand-logo {
+    height: 26px !important;
+  }
+
+  .header-actions-group {
+    gap: 5px !important;
+  }
+
+  .header-actions-group .ui-btn {
+    padding: 5px 7px !important;
+    min-width: 30px !important;
+    height: 32px !important;
+  }
+
   .hub-master-header.in-subview {
     display: none !important;
   }

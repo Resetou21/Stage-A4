@@ -2281,43 +2281,6 @@ export default function App() {
           <button
             type="button"
             className="ui-btn"
-            onClick={() => handleNavigate('favorites')}
-            title="Mes informations préférées"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 11px',
-              borderRadius: '9px',
-              border: currentView === 'favorites' ? '1.5px solid #E11D48' : '1px solid #FECDD3',
-              backgroundColor: currentView === 'favorites' ? '#E11D48' : '#FFF1F2',
-              color: currentView === 'favorites' ? '#FFFFFF' : '#BE123C',
-              fontSize: '12px',
-              fontWeight: 800,
-              cursor: 'pointer',
-            }}
-          >
-            <Heart size={14} fill={currentView === 'favorites' ? '#FFFFFF' : '#E11D48'} />
-            <span className="header-btn-label">Préférées</span>
-            {prefs.favoriteWidgets.length > 0 && (
-              <span
-                style={{
-                  padding: '0 6px',
-                  borderRadius: '999px',
-                  backgroundColor: currentView === 'favorites' ? 'rgba(255,255,255,0.25)' : '#FFE4E6',
-                  color: currentView === 'favorites' ? '#FFFFFF' : '#BE123C',
-                  fontSize: '10.5px',
-                  fontWeight: 900,
-                }}
-              >
-                {prefs.favoriteWidgets.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="ui-btn"
             onClick={() => handleNavigate('comm_interne')}
             title="Communication Interne & Discussions (@mentions)"
             style={{
@@ -2441,6 +2404,27 @@ export default function App() {
             <RefreshCw size={14} className={loadingStats ? 'animate-spin' : ''} />
           </button>
 
+          <button
+            type="button"
+            className="desktop-only ui-btn"
+            onClick={toggleFullscreen}
+            title="Plein Écran"
+            aria-label="Agrandir en plein écran"
+            style={{
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '32px',
+              height: '32px',
+              borderRadius: '9px',
+              border: '1px solid #D7EAF5',
+              backgroundColor: '#F4F9FC',
+              color: '#1B4565',
+              cursor: 'pointer',
+            }}
+          >
+            <Maximize2 size={14} />
+          </button>
+
           {/* Menu Profil & Outils (rendu via Portal au-dessus du header, jamais coupé) */}
           <div ref={profileMenuRef} style={{ position: 'relative' }}>
             <button
@@ -2531,6 +2515,51 @@ export default function App() {
                     className="header-profile-item"
                     onClick={() => {
                       setShowProfileMenu(false);
+                      handleNavigate('favorites');
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '9px',
+                      width: '100%',
+                      padding: '8px 10px',
+                      borderRadius: '9px',
+                      border: 'none',
+                      backgroundColor: currentView === 'favorites' ? '#FFF1F2' : 'transparent',
+                      color: currentView === 'favorites' ? '#BE123C' : '#1B4565',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '9px' }}>
+                      <Heart size={14} color="#E11D48" fill={currentView === 'favorites' ? '#E11D48' : 'none'} />
+                      <span>Mes infos préférées</span>
+                    </span>
+                    {prefs.favoriteWidgets.length > 0 && (
+                      <span
+                        style={{
+                          padding: '1px 7px',
+                          borderRadius: '999px',
+                          backgroundColor: '#FFE4E6',
+                          color: '#BE123C',
+                          fontSize: '10.5px',
+                          fontWeight: 900,
+                        }}
+                      >
+                        {prefs.favoriteWidgets.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="header-profile-item"
+                    onClick={() => {
+                      setShowProfileMenu(false);
                       setShowCustomizeModal(true);
                     }}
                     style={{
@@ -2551,34 +2580,6 @@ export default function App() {
                   >
                     <SlidersHorizontal size={14} color="#39A9DC" />
                     <span>Personnaliser mon Intranet</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="header-profile-item"
-                    onClick={() => {
-                      setShowProfileMenu(false);
-                      toggleFullscreen();
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '9px',
-                      width: '100%',
-                      padding: '8px 10px',
-                      borderRadius: '9px',
-                      border: 'none',
-                      backgroundColor: 'transparent',
-                      color: '#1B4565',
-                      fontSize: '12.5px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                    }}
-                  >
-                    <Maximize2 size={14} color="#64748B" />
-                    <span>Plein Écran</span>
                   </button>
 
                   {isAdmin && (

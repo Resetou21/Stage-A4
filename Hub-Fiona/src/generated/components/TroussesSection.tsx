@@ -295,18 +295,27 @@ export default function TroussesSection() {
     }
   };
 
-  const handleArchiveTrousse = async (t: TrousseItem) => {
-    const ok = window.confirm(
-      `Archiver la trousse ${t.numero} ? Elle disparaîtra de la liste active mais son historique restera conservé dans Monday.`
-    );
-    if (!ok) return;
-    try {
-      await archiveTrousse(t.id);
-      toast.success(`Trousse ${t.numero} archivée.`);
-      await load(true);
-    } catch (err: any) {
-      toast.error(err?.message || "Impossible d'archiver cette trousse.");
-    }
+  const handleArchiveTrousse = (t: TrousseItem) => {
+    toast.warning(`Archiver la trousse ${t.numero} ?`, {
+      description: 'Elle disparaîtra de la liste active mais son historique restera conservé dans Monday.',
+      duration: 10000,
+      action: {
+        label: 'Archiver',
+        onClick: async () => {
+          try {
+            await archiveTrousse(t.id);
+            toast.success(`Trousse ${t.numero} archivée.`);
+            await load(true);
+          } catch (err: any) {
+            toast.error(err?.message || "Impossible d'archiver cette trousse.");
+          }
+        },
+      },
+      cancel: {
+        label: 'Annuler',
+        onClick: () => {},
+      },
+    });
   };
 
   if (loading) {

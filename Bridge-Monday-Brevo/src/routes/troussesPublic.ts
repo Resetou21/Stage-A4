@@ -1079,7 +1079,23 @@ function renderTroussePageHtml(initialNumero: string): string {
         document.getElementById('successCard').classList.add('show');
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } catch (err) {
-        showFeedback('err', '❌ ' + (err.message || 'Erreur réseau.'));
+        const isNetworkErr = !navigator.onLine || (err && err.name === 'TypeError');
+        if (isNetworkErr && gfEnqueueOfflineTrousse(currentTrousse.numero, payload)) {
+          document.getElementById('actionTabs').style.display = 'none';
+          document.getElementById('formContainer').style.display = 'none';
+          document.getElementById('successTitle').textContent = '📶 Enregistré hors connexion';
+          document.getElementById('successText').textContent =
+            'Pas de réseau : votre déclaration pour ' + currentTrousse.numero +
+            ' est sauvegardée sur votre téléphone et partira automatiquement dès le retour de la 4G/Wi-Fi.';
+          document.getElementById('successRecap').innerHTML =
+            '<div><strong>Trousse :</strong> ' + escHtml(currentTrousse.numero) + '</div>' +
+            '<div><strong>Date :</strong> ' + escHtml(fmtDate(payload.date)) + '</div>';
+          document.getElementById('successCard').classList.add('show');
+          gfRenderTrousseOfflineBar();
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else {
+          showFeedback('err', '❌ ' + (err.message || 'Erreur réseau.'));
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = oldTxt;
@@ -1140,6 +1156,83 @@ function renderTroussePageHtml(initialNumero: string): string {
         showFeedback('err', 'Erreur de chargement de la trousse ' + numero + '.');
       }
     }
+
+    // Mode hors-ligne léger pour les locaux techniques sans réseau 4G
+    const TROUSSE_OFFLINE_KEY = 'gf_trousse_offline_queue_v1';
+    function gfReadTrousseQueue() {
+      try {
+        const arr = JSON.parse(localStorage.getItem(TROUSSE_OFFLINE_KEY) || '[]');
+        return Array.isArray(arr) ? arr : [];
+      } catch { return []; }
+    }
+    function gfWriteTrousseQueue(list) {
+      try { localStorage.setItem(TROUSSE_OFFLINE_KEY, JSON.stringify(list)); return true; } catch { return false; }
+    }
+    function gfEnqueueOfflineTrousse(numero, payloadObj) {
+      const q = gfReadTrousseQueue();
+      q.push({ numero, payload: payloadObj, savedAt: new Date().toISOString() });
+      return gfWriteTrousseQueue(q);
+    }
+    function gfRenderTrousseOfflineBar(okMsg) {
+      const q = gfReadTrousseQueue();
+      let bar = document.getElementById('gfTrousseOfflineBar');
+      if (q.length === 0 && !okMsg) { if (bar) bar.remove(); return; }
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'gfTrousseOfflineBar';
+        bar.style.cssText = 'position:sticky;top:0;z-index:900;margin:0 0 10px 0;padding:10px 14px;border-radius:12px;font-size:12.5px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;box-shadow:0 4px 14px rgba(15,23,42,0.12);';
+        document.body.insertBefore(bar, document.body.firstChild);
+      }
+      if (okMsg) {
+        bar.style.background = '#ECFDF5';
+        bar.style.border = '1.5px solid #A7F3D0';
+        bar.style.color = '#065F46';
+        bar.innerHTML = '<span>✅ ' + escHtml(okMsg) + '</span>';
+        setTimeout(() => { if (gfReadTrousseQueue().length === 0) gfRenderTrousseOfflineBar(); }, 4500);
+        return;
+      }
+      bar.style.background = '#FFFBEB';
+      bar.style.border = '1.5px solid #FDE68A';
+      bar.style.color = '#92400E';
+      bar.innerHTML =
+        '<span>📶 ' + q.length + ' déclaration(s) trousse en attente de réseau</span>' +
+        '<button type="button" id="gfSyncTrousseBtn" style="padding:5px 10px;border-radius:8px;border:none;background:#D97706;color:#fff;font-size:11.5px;font-weight:800;cursor:pointer;">Envoyer maintenant</button>';
+      const b = document.getElementById('gfSyncTrousseBtn');
+      if (b) b.onclick = () => gfFlushTrousseQueue();
+    }
+    let gfFlushingTrousse = false;
+    async function gfFlushTrousseQueue() {
+      if (gfFlushingTrousse || !navigator.onLine) { gfRenderTrousseOfflineBar(); return; }
+      const q = gfReadTrousseQueue();
+      if (q.length === 0) { gfRenderTrousseOfflineBar(); return; }
+      gfFlushingTrousse = true;
+      const remaining = [];
+      let synced = 0;
+      for (const item of q) {
+        try {
+          const r = await fetch('/api/trousse/' + encodeURIComponent(item.numero) + '/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(item.payload),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (r.ok && j.ok) synced++;
+          else if (r.status >= 400 && r.status < 500) { /* ignore invalid */ }
+          else remaining.push(item);
+        } catch {
+          remaining.push(item);
+        }
+      }
+      gfWriteTrousseQueue(remaining);
+      gfFlushingTrousse = false;
+      if (synced > 0 && remaining.length === 0) {
+        gfRenderTrousseOfflineBar(synced + ' déclaration(s) hors-ligne synchronisée(s) !');
+      } else {
+        gfRenderTrousseOfflineBar();
+      }
+    }
+    window.addEventListener('online', () => { void gfFlushTrousseQueue(); });
+    void gfFlushTrousseQueue();
 
     init();
   </script>

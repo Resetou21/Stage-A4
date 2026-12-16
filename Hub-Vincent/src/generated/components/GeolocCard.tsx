@@ -920,16 +920,8 @@ export default function GeolocCard() {
     [mondayDetailWeeks],
   );
 
-  const handleArchiveOldDetails = async () => {
+  const executeArchiveOldDetails = async () => {
     if (olderThan6MonthsWeeks.length === 0 || archivingOldDetails) return;
-    const totalDays = olderThan6MonthsWeeks.reduce((s, w) => s + w.dayCount, 0);
-    if (
-      !window.confirm(
-        `Archiver ${olderThan6MonthsWeeks.length} semaine(s) de plus de 13 mois (${totalDays} lignes journalières) dans l’archive Monday ?\n\nVous conservez ainsi une année complète active pour les indicateurs Mensuel / Trimestriel / Annuel, et les anciennes données restent récupérables dans les Archives Monday sans limite.`
-      )
-    ) {
-      return;
-    }
     setArchivingOldDetails(true);
     try {
       const res = await archiveDetailsOlderThan6Months({
@@ -945,6 +937,28 @@ export default function GeolocCard() {
     } finally {
       setArchivingOldDetails(false);
     }
+  };
+
+  const handleArchiveOldDetails = () => {
+    if (olderThan6MonthsWeeks.length === 0 || archivingOldDetails) return;
+    const totalDays = olderThan6MonthsWeeks.reduce((s, w) => s + w.dayCount, 0);
+    toast.warning(
+      `Archiver ${olderThan6MonthsWeeks.length} semaine(s) de plus de 13 mois (${totalDays} lignes) ?`,
+      {
+        description: 'Les données restent récupérables sans limite dans les Archives Monday.',
+        duration: 12000,
+        action: {
+          label: 'Archiver',
+          onClick: () => {
+            void executeArchiveOldDetails();
+          },
+        },
+        cancel: {
+          label: 'Annuler',
+          onClick: () => {},
+        },
+      }
+    );
   };
 
   const mergedEmployeeOptions = useMemo(() => {

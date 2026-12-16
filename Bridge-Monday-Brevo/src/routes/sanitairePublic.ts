@@ -3229,26 +3229,28 @@ function renderSanitaireHtml(initialCode: string): string {
       btn.disabled = true;
       btn.textContent = '⏳ Enregistrement en cours...';
 
+      const payload = {
+        salarie,
+        passageNum: state.passNum,
+        anomalies: Array.from(state.anomalies),
+        resolvedAnomalyIds: Array.from(state.resolvedAnomalyIds),
+        presenceSdf: state.sdf,
+        tagStatus: state.tagStatus,
+        tagSignale: state.tagStatus === 'new_tag' || state.tagStatus === 'still_present',
+        tagTaille: tagTailleSelect.getValue(),
+        tagEmplacement: tagEmplacementSelect.getValue(),
+        tagInfo: $('tagInfo').value,
+        ferme: state.ferme,
+        fermetureMotif,
+        commentaire: $('inputComment').value,
+        photoBase64: state.photoBase64,
+      };
+
       try {
         const resp = await fetch('/api/sanitaire/site/' + encodeURIComponent(INITIAL_CODE) + '/submit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            salarie,
-            passageNum: state.passNum,
-            anomalies: Array.from(state.anomalies),
-            resolvedAnomalyIds: Array.from(state.resolvedAnomalyIds),
-            presenceSdf: state.sdf,
-            tagStatus: state.tagStatus,
-            tagSignale: state.tagStatus === 'new_tag' || state.tagStatus === 'still_present',
-            tagTaille: tagTailleSelect.getValue(),
-            tagEmplacement: tagEmplacementSelect.getValue(),
-            tagInfo: $('tagInfo').value,
-            ferme: state.ferme,
-            fermetureMotif,
-            commentaire: $('inputComment').value,
-            photoBase64: state.photoBase64,
-          }),
+          body: JSON.stringify(payload),
         });
         const data = await resp.json();
         if (!data.ok) {
@@ -3330,9 +3332,22 @@ function renderSanitaireHtml(initialCode: string): string {
           }
         }
       } catch (err) {
-        showErr('Erreur réseau lors de l’envoi. Réessayez.');
-        btn.disabled = false;
-        btn.textContent = '✅ Valider mon passage';
+        // Mode hors-ligne résilient : sauvegarde locale sur le téléphone et envoi auto dès le retour 4G/Wi-Fi
+        const queued = gfEnqueueOfflineSanitaire(INITIAL_CODE, payload);
+        if (queued) {
+          $('passForm').classList.add('hidden');
+          $('veilleCard').classList.add('hidden');
+          $('successView').classList.remove('hidden');
+          $('succTitle').textContent = '📶 Passage enregistré hors connexion';
+          $('succDesc').textContent =
+            'Pas de réseau détecté : votre saisie pour ' + INITIAL_CODE +
+            ' est sauvegardée sur votre téléphone et partira automatiquement dès le retour de la 4G/Wi-Fi.';
+          gfRenderOfflineBanner();
+        } else {
+          showErr('Erreur réseau lors de l’envoi. Réessayez.');
+          btn.disabled = false;
+          btn.textContent = '✅ Valider mon passage';
+        }
       }
     });
 
@@ -3619,6 +3634,96 @@ function renderSanitaireHtml(initialCode: string): string {
         $('loadingBox').textContent = 'Impossible de charger la tournée.';
       }
     }
+
+    // ========================================================================
+    // MODE HORS-LIGNE LÉGER (file localStorage + envoi auto au retour réseau)
+    // ========================================================================
+    const OFFLINE_QUEUE_KEY = 'gf_sanitaire_offline_queue_v1';
+    function gfReadOfflineQueue() {
+      try {
+        const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr : [];
+      } catch { return []; }
+    }
+    function gfWriteOfflineQueue(list) {
+      try {
+        localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(list));
+        return true;
+      } catch { return false; }
+    }
+    function gfEnqueueOfflineSanitaire(code, payloadObj) {
+      const q = gfReadOfflineQueue();
+      const entry = { id: Date.now() + '_' + Math.random().toString(36).slice(2, 7), code, payload: payloadObj, savedAt: new Date().toISOString() };
+      q.push(entry);
+      if (gfWriteOfflineQueue(q)) return true;
+      // Si photo trop lourde pour le quota localStorage, sauvegarder sans la photo pour ne jamais perdre le pointage
+      entry.payload = Object.assign({}, payloadObj, { photoBase64: '' });
+      return gfWriteOfflineQueue(q);
+    }
+    function gfRenderOfflineBanner(statusMsg) {
+      const q = gfReadOfflineQueue();
+      let bar = document.getElementById('gfOfflineBar');
+      if (q.length === 0 && !statusMsg) {
+        if (bar) bar.remove();
+        return;
+      }
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'gfOfflineBar';
+        bar.style.cssText = 'position:sticky;top:0;z-index:900;margin:0 0 10px 0;padding:10px 14px;border-radius:12px;font-size:12.5px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;box-shadow:0 4px 14px rgba(15,23,42,0.12);';
+        document.body.insertBefore(bar, document.body.firstChild);
+      }
+      if (statusMsg) {
+        bar.style.background = '#ECFDF5';
+        bar.style.border = '1.5px solid #A7F3D0';
+        bar.style.color = '#065F46';
+        bar.innerHTML = '<span>✅ ' + esc(statusMsg) + '</span>';
+        setTimeout(() => { if (gfReadOfflineQueue().length === 0) gfRenderOfflineBanner(); }, 4500);
+        return;
+      }
+      bar.style.background = '#FFFBEB';
+      bar.style.border = '1.5px solid #FDE68A';
+      bar.style.color = '#92400E';
+      bar.innerHTML =
+        '<span>📶 ' + q.length + ' passage(s) en attente de réseau</span>' +
+        '<button type="button" id="gfSyncOfflineBtn" style="padding:5px 10px;border-radius:8px;border:none;background:#D97706;color:#fff;font-size:11.5px;font-weight:800;cursor:pointer;">Envoyer maintenant</button>';
+      const syncBtn = document.getElementById('gfSyncOfflineBtn');
+      if (syncBtn) syncBtn.onclick = () => gfFlushOfflineSanitaireQueue();
+    }
+    let gfFlushingOffline = false;
+    async function gfFlushOfflineSanitaireQueue() {
+      if (gfFlushingOffline || !navigator.onLine) { gfRenderOfflineBanner(); return; }
+      const q = gfReadOfflineQueue();
+      if (q.length === 0) { gfRenderOfflineBanner(); return; }
+      gfFlushingOffline = true;
+      const remaining = [];
+      let synced = 0;
+      for (const item of q) {
+        try {
+          const r = await fetch('/api/sanitaire/site/' + encodeURIComponent(item.code) + '/submit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(item.payload),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (r.ok && j.ok) { synced++; }
+          else if (r.status >= 400 && r.status < 500) { /* donnée invalide : ne pas boucler */ }
+          else { remaining.push(item); }
+        } catch {
+          remaining.push(item);
+        }
+      }
+      gfWriteOfflineQueue(remaining);
+      gfFlushingOffline = false;
+      if (synced > 0 && remaining.length === 0) {
+        gfRenderOfflineBanner(synced + ' passage(s) hors-ligne synchronisé(s) vers Monday !');
+      } else {
+        gfRenderOfflineBanner();
+      }
+    }
+    window.addEventListener('online', () => { void gfFlushOfflineSanitaireQueue(); });
+    void gfFlushOfflineSanitaireQueue();
 
     if (INITIAL_CODE) loadSite(INITIAL_CODE);
     else loadTour();

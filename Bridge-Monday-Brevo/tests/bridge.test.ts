@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { createApp } from '../src/index';
+import { isAllowedFacilityOrigin, createRateLimiter } from '../src/middleware/security';
+import { analyzeEmailTags } from '../src/routes/chantiersEmailSanitizer';
+import { stepDelayToMs } from '../src/services/prospectionStore';
+
+test('CORS whitelist accepts exact Groupe Facility origins and rejects third-party Monday apps', () => {
+  assert.equal(isAllowedFacilityOrigin('https://v298446e1525d36d3d322f957b4290909.cdn2.monday.app'), true);
+  assert.equal(isAllowedFacilityOrigin('https://vbbad862eb2c1d8d8a932f2b363c3673c.cdn2.monday.app'), true);
+  assert.equal(isAllowedFacilityOrigin('https://groupefacility.monday.com'), true);
+  assert.equal(isAllowedFacilityOrigin('http://localhost:5173'), true);
+
+  assert.equal(isAllowedFacilityOrigin('https://evil123.cdn2.monday.app'), false);
+  assert.equal(isAllowedFacilityOrigin('https://othercompany.monday.com'), false);
+  assert.equal(isAllowedFacilityOrigin('https://attacker.example.com'), false);
+  assert.equal(isAllowedFacilityOrigin(undefined), false);
+});
+
+test('analyzeEmailTags splits glued Woneet emails cleanly and preserves human edge cases', () => {
+  const res1 = analyzeEmailTags([
+    'christina.cossade@saint-nazaire.leclerc\nmanuella.cathelinais@saint-nazaire.leclerc',
+  ]);
+  assert.equal(res1.needsUpdate, true);
+  assert.deepEqual(res1.cleanedLabels, [
+    'christina.cossade@saint-nazaire.leclerc',
+    'manuella.cathelinais@saint-nazaire.leclerc',
+  ]);
+
+  const res2 = analyzeEmailTags(['contact@alphore.fr;  jean@alphore.fr , contact@alphore.fr']);
+  assert.equal(res2.needsUpdate, true);
+  assert.deepEqual(res2.cleanedLabels, ['contact@alphore.fr', 'jean@alphore.fr']);
+
+  const res3 = analyzeEmailTags(['clean@facility.fr']);
+  assert.equal(res3.needsUpdate, false);
+  assert.deepEqual(res3.cleanedLabels, ['clean@facility.fr']);
+
+  // Human non-email entries MUST NEVER be deleted
+  const res4 = analyzeEmailTags(['/', 'baron.scales.fr']);
+  assert.equal(res4.needsUpdate, false);
+  assert.deepEqual(res4.cleanedLabels, ['/', 'baron.scales.fr']);
+  assert.deepEqual(res4.invalidTagsPreserved, ['/', 'baron.scales.fr']);
+});
+
+test('stepDelayToMs converts days, weeks and months accurately', () => {
+  const day = 24 * 60 * 60 * 1000;
+  assert.equal(stepDelayToMs(0, 'days'), 0);
+  assert.equal(stepDelayToMs(7, 'days'), 7 * day);
+  assert.equal(stepDelayToMs(2, 'weeks'), 14 * day);
+  assert.equal(stepDelayToMs(1, 'months'), 30 * day);
+  assert.equal(stepDelayToMs(-5, 'days'), 0);
+});
+
+test('createRateLimiter blocks bursts with HTTP 429 and Retry-After', () => {
+  const limiter = createRateLimiter({ name: 'test_burst', windowMs: 60_000, maxRequests: 2 });
+  let nextCount = 0;
+  let lastStatus = 0;
+  let retryAfter = '';
+
+  const makeReq = () => ({ method: 'POST', path: '/test', headers: {}, ip: '10.0.0.1', socket: {} }) as any;
+  const makeRes = () => ({
+    setHeader(k: string, v: string) {
+      if (k.toLowerCase() === 'retry-after') retryAfter = v;
+    },
+    status(code: number) {
+      lastStatus = code;
+      return { json: () => ({}) };
+    },
+  }) as any;
+
+  limiter(makeReq(), makeRes(), () => nextCount++);
+  limiter(makeReq(), makeRes(), () => nextCount++);
+  limiter(makeReq(), makeRes(), () => nextCount++);
+
+  assert.equal(nextCount, 2);
+  assert.equal(lastStatus, 429);
+  assert.ok(Number(retryAfter) >= 1);
+});
+
+test('HTTP security middleware & offline QR pages integration test', async () => {
+  const prevSecret = process.env.WHATSAPP_APP_SECRET;
+  process.env.WHATSAPP_APP_SECRET = 'test_meta_secret_12345';
+
+  const app = createApp();
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. /health public + security headers
+    const rHealth = await fetch(`${base}/health`);
+    assert.equal(rHealth.status, 200);
+    assert.equal(rHealth.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(rHealth.headers.get('x-frame-options'), 'DENY');
+    assert.equal(rHealth.headers.get('x-powered-by'), null);
+
+    // 2. Unauthenticated internal route blocked
+    const rUnauth = await fetch(`${base}/api/brevo/insights`);
+    assert.equal(rUnauth.status, 401);
+
+    // 3. Third-party Monday origin blocked
+    const rEvil = await fetch(`${base}/api/brevo/insights`, {
+      headers: { Origin: 'https://evil999.cdn2.monday.app' },
+    });
+    assert.equal(rEvil.status, 401);
+    assert.equal(rEvil.headers.get('access-control-allow-origin'), null);
+
+    // 4. Sensitive WhatsApp routes strictly require Bearer token
+    const rWaSend = await fetch(`${base}/whatsapp/send`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://v298446e1525d36d3d322f957b4290909.cdn2.monday.app',
+      },
+      body: JSON.stringify({ to: '33600000000' }),
+    });
+    assert.equal(rWaSend.status, 401);
+
+    const rWaLast = await fetch(`${base}/whatsapp/last-event`);
+    assert.equal(rWaLast.status, 401);
+
+    // 5. Meta HMAC X-Hub-Signature-256 verification
+    const rawBody = JSON.stringify({ object: 'whatsapp_business_account', entry: [] });
+    const badSig = await fetch(`${base}/whatsapp-webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': 'sha256=deadbeef' },
+      body: rawBody,
+    });
+    assert.equal(badSig.status, 403);
+
+    const validHex = crypto.createHmac('sha256', 'test_meta_secret_12345').update(rawBody).digest('hex');
+    const goodSig = await fetch(`${base}/whatsapp-webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': `sha256=${validHex}` },
+      body: rawBody,
+    });
+    assert.equal(goodSig.status, 200);
+
+    // 6. Public QR mobile pages include offline resilience queue
+    const rSan = await fetch(`${base}/sanitaire`);
+    assert.equal(rSan.status, 200);
+    assert.equal(rSan.headers.get('x-frame-options'), 'SAMEORIGIN');
+    const sanHtml = await rSan.text();
+    assert.ok(sanHtml.includes('gf_sanitaire_offline_queue_v1'));
+
+    const rTrousse = await fetch(`${base}/trousse`);
+    assert.equal(rTrousse.status, 200);
+    const trousseHtml = await rTrousse.text();
+    assert.ok(trousseHtml.includes('gf_trousse_offline_queue_v1'));
+  } finally {
+    server.close();
+    if (prevSecret === undefined) delete process.env.WHATSAPP_APP_SECRET;
+    else process.env.WHATSAPP_APP_SECRET = prevSecret;
+  }
+});
