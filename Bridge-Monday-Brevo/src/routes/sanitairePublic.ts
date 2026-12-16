@@ -1602,32 +1602,32 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
         .join('');
 
       const html = `
-        <div style="font-family:Arial,Helvetica,sans-serif;max-width:720px;margin:0 auto;border:1px solid #E2E8F0;border-radius:14px;overflow:hidden;">
-          <div style="background:linear-gradient(135deg,#0B2D48,#0097D7);color:#fff;padding:18px 22px;">
-            <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;opacity:0.85;">GROUPE FACILITY · RAPPORT FIN DE TOURNÉE [TEST]</div>
-            <h2 style="margin:6px 0 0;font-size:20px;">Compte-rendu Tournée Sanitaire — ${escapeHtml(sec)}</h2>
-            <div style="margin-top:4px;font-size:13px;opacity:0.9;">Date : ${escapeHtml(displayDate)} à ${escapeHtml(hhmm)} · Agent : ${escapeHtml(salarie)} · Saison : ${escapeHtml(saison)}</div>
+        <div style="font-family:'Plus Jakarta Sans',Arial,Helvetica,sans-serif;max-width:720px;margin:0 auto;border:1px solid #D9EAF4;border-radius:14px;overflow:hidden;">
+          <div style="background:linear-gradient(135deg,#1B4565 0%,#3989B7 52%,#39A9DC 100%);color:#fff;padding:18px 22px;">
+            <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;opacity:0.9;font-weight:700;">GROUPE FACILITY · RAPPORT FIN DE TOURNÉE [TEST]</div>
+            <h2 style="margin:6px 0 0;font-size:20px;font-family:'Ruda',Arial,sans-serif;">Compte-rendu Tournée Sanitaire — ${escapeHtml(sec)}</h2>
+            <div style="margin-top:4px;font-size:13px;opacity:0.92;">Date : ${escapeHtml(displayDate)} à ${escapeHtml(hhmm)} · Agent : ${escapeHtml(salarie)} · Saison : ${escapeHtml(saison)}</div>
           </div>
-          <div style="padding:18px 22px;color:#0F172A;font-size:14px;">
+          <div style="padding:18px 22px;color:#1B4565;font-size:14px;">
             <div style="display:flex;gap:12px;margin-bottom:16px;">
               <div style="flex:1;background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:10px 12px;text-align:center;">
-                <div style="font-size:20px;font-weight:800;color:#047857;">${doneSet.size} / ${secSites.length}</div>
-                <div style="font-size:11px;color:#475569;font-weight:700;">Sanitaires contrôlés</div>
+                <div style="font-size:20px;font-weight:800;color:#047857;font-family:'Ruda',Arial,sans-serif;">${doneSet.size} / ${secSites.length}</div>
+                <div style="font-size:11px;color:#3989B7;font-weight:700;">Sanitaires contrôlés</div>
               </div>
-              <div style="flex:1;background:#FFF7ED;border:1px solid #FED7AA;border-radius:10px;padding:10px 12px;text-align:center;">
-                <div style="font-size:20px;font-weight:800;color:#C2410C;">${anomalies.length}</div>
-                <div style="font-size:11px;color:#475569;font-weight:700;">Anomalies / Tags / Fermetures</div>
+              <div style="flex:1;background:#FFF7ED;border:1px solid #F7AC37;border-radius:10px;padding:10px 12px;text-align:center;">
+                <div style="font-size:20px;font-weight:800;color:#D66927;font-family:'Ruda',Arial,sans-serif;">${anomalies.length}</div>
+                <div style="font-size:11px;color:#3989B7;font-weight:700;">Anomalies / Tags / Fermetures</div>
               </div>
-              <div style="flex:1;background:${missing.length > 0 ? '#FEF2F2' : '#F8FAFC'};border:1px solid ${missing.length > 0 ? '#FECACA' : '#E2E8F0'};border-radius:10px;padding:10px 12px;text-align:center;">
-                <div style="font-size:20px;font-weight:800;color:${missing.length > 0 ? '#B91C1C' : '#334155'};">${missing.length}</div>
-                <div style="font-size:11px;color:#475569;font-weight:700;">Non scannés</div>
+              <div style="flex:1;background:${missing.length > 0 ? '#FEF2F2' : '#F4F9FC'};border:1px solid ${missing.length > 0 ? '#FECACA' : '#D9EAF4'};border-radius:10px;padding:10px 12px;text-align:center;">
+                <div style="font-size:20px;font-weight:800;color:${missing.length > 0 ? '#B91C1C' : '#1B4565'};font-family:'Ruda',Arial,sans-serif;">${missing.length}</div>
+                <div style="font-size:11px;color:#3989B7;font-weight:700;">Non scannés</div>
               </div>
             </div>
             ${
               secPassages.length > 0
-                ? `<table style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #E2E8F0;">
+                ? `<table style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #D9EAF4;">
                     <thead>
-                      <tr style="background:#0B2D48;color:#fff;text-align:left;">
+                      <tr style="background:#1B4565;color:#fff;text-align:left;">
                         <th style="padding:8px 10px;">Sanitaire</th>
                         <th style="padding:8px 10px;">Passage</th>
                         <th style="padding:8px 10px;">Heure</th>
@@ -1686,18 +1686,25 @@ function renderSanitaireHtml(initialCode: string): string {
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="theme-color" content="#0B2D48" />
+  <meta name="theme-color" content="#1B4565" />
   <title>Tournée Sanitaire · Groupe Facility</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Ruda:wght@600;700;800;900&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --navy: #0B2D48;
-      --cyan: #0097D7;
-      --orange: #F59E0B;
-      --bg: #F1F5F9;
+      --font-title: 'Ruda', system-ui, sans-serif;
+      --font-body: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --navy: #1B4565;
+      --blue-dark: #3989B7;
+      --cyan: #39A9DC;
+      --yellow: #F7AC37;
+      --orange: #D66927;
+      --bg: #F4F9FC;
       --card: #FFFFFF;
-      --text: #0F172A;
-      --muted: #64748B;
-      --border: #E2E8F0;
+      --text: #1B4565;
+      --muted: #4E7694;
+      --border: #D9EAF4;
       --ok: #059669;
       --danger: #DC2626;
       --purple: #7C3AED;
@@ -1709,10 +1716,13 @@ function renderSanitaireHtml(initialCode: string): string {
       overflow-x: hidden;
     }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-family: var(--font-body);
       background: var(--bg);
       color: var(--text);
       padding-bottom: 52px;
+    }
+    h1, h2, h3, .site-title, .brand h1 {
+      font-family: var(--font-title);
     }
     .grid-2 {
       display: grid;
@@ -1724,10 +1734,10 @@ function renderSanitaireHtml(initialCode: string): string {
       .grid-2 { grid-template-columns: 1fr; }
     }
     .topbar {
-      background: linear-gradient(135deg, #0B2D48 0%, #0E4A73 55%, #0097D7 100%);
+      background: linear-gradient(135deg, #1B4565 0%, #3989B7 55%, #39A9DC 100%);
       color: #fff;
       padding: 16px 14px 24px;
-      box-shadow: 0 4px 18px rgba(11, 45, 72, 0.22);
+      box-shadow: 0 4px 18px rgba(27, 69, 101, 0.22);
     }
     .topbar-inner {
       max-width: 580px;
@@ -1772,21 +1782,21 @@ function renderSanitaireHtml(initialCode: string): string {
       display: inline-flex; align-items: center; gap: 4px;
       font-size: 11px; font-weight: 800; padding: 4px 10px; border-radius: 999px;
     }
-    .b-blue { background: #E0F2FE; color: #0369A1; }
+    .b-blue { background: #E6F4FB; color: #1B4565; }
     .b-green { background: #DCFCE7; color: #047857; }
-    .b-orange { background: #FEF3C7; color: #B45309; }
+    .b-orange { background: #FEF3DF; color: #9A4312; }
     .b-purple { background: #F3E8FF; color: #7E22CE; }
     .b-red { background: #FEE2E2; color: #B91C1C; }
     .progress-wrap { margin-top: 12px; }
     .progress-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; color: var(--navy); margin-bottom: 5px; }
-    .progress-bar { height: 9px; background: #E2E8F0; border-radius: 999px; overflow: hidden; }
-    .progress-fill { height: 100%; background: linear-gradient(90deg, #0097D7, #10B981); border-radius: 999px; transition: width .35s ease; }
+    .progress-bar { height: 9px; background: #E2EEF5; border-radius: 999px; overflow: hidden; }
+    .progress-fill { height: 100%; background: linear-gradient(90deg, #39A9DC, #059669); border-radius: 999px; transition: width .35s ease; }
     .callout {
       border-radius: 12px; padding: 10px 12px; font-size: 12.5px; line-height: 1.45; margin-top: 10px;
       border: 1px solid transparent;
     }
-    .c-amber { background: #FFFBEB; border-color: #FDE68A; color: #92400E; }
-    .c-blue { background: #F0F9FF; border-color: #BAE6FD; color: #0C4A6E; }
+    .c-amber { background: #FFF8EB; border-color: #F7AC37; color: #9A4312; }
+    .c-blue { background: #EBF6FC; border-color: #B4DDF0; color: #1B4565; }
     .c-purple { background: #FAF5FF; border-color: #E9D5FF; color: #6B21A8; }
     .c-green { background: #ECFDF5; border-color: #A7F3D0; color: #065F46; }
     .c-red { background: #FEF2F2; border-color: #FECACA; color: #991B1B; }
@@ -1800,7 +1810,7 @@ function renderSanitaireHtml(initialCode: string): string {
       font-size: 15px; font-family: inherit; color: var(--text); background: #fff; outline: none;
       transition: border-color .15s, box-shadow .15s;
     }
-    input[type="text"]:focus, textarea:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(0,151,215,0.14); }
+    input[type="text"]:focus, textarea:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(57,169,220,0.18); }
 
     /* ===== FACILITY SELECT CUSTOM COMPONENT (0 native <select>) ===== */
     .fs-wrap { position: relative; width: 100%; min-width: 0; }
@@ -1815,9 +1825,9 @@ function renderSanitaireHtml(initialCode: string): string {
       gap: 6px;
       padding: 9px 10px;
       border-radius: 12px;
-      border: 1.5px solid #CBD5E1;
+      border: 1.5px solid #C6DCEB;
       background: #FFFFFF;
-      color: #0B2D48;
+      color: var(--navy);
       font-size: 13.5px;
       font-weight: 700;
       font-family: inherit;
@@ -1826,10 +1836,10 @@ function renderSanitaireHtml(initialCode: string): string {
       overflow: hidden;
       transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
     }
-    .fs-trigger:hover { border-color: #93C5FD; background: #FAFDFF; }
+    .fs-trigger:hover { border-color: var(--cyan); background: #F8FCFF; }
     .fs-trigger.open {
       border-color: var(--cyan);
-      box-shadow: 0 0 0 3px rgba(0, 151, 215, 0.14);
+      box-shadow: 0 0 0 3px rgba(57, 169, 220, 0.18);
       background: #FFFFFF;
     }
     .fs-trigger-text {
@@ -1838,12 +1848,12 @@ function renderSanitaireHtml(initialCode: string): string {
       white-space: nowrap;
       flex: 1;
     }
-    .fs-trigger-text.placeholder { color: #94A3B8; font-weight: 600; }
+    .fs-trigger-text.placeholder { color: #7C9BB3; font-weight: 600; }
     .fs-chevron {
       width: 18px;
       height: 18px;
       flex-shrink: 0;
-      color: #0097D7;
+      color: var(--cyan);
       transition: transform .18s ease;
     }
     .fs-trigger.open .fs-chevron { transform: rotate(180deg); }
@@ -2048,20 +2058,20 @@ function renderSanitaireHtml(initialCode: string): string {
       line-height: 1.25;
       transition: all .15s ease;
     }
-    .tag-opt-btn.sel-none { background: #0B2D48; border-color: #0B2D48; color: #FFFFFF; }
+    .tag-opt-btn.sel-none { background: var(--navy); border-color: var(--navy); color: #FFFFFF; }
     .tag-opt-btn.sel-still { background: #7C3AED; border-color: #7C3AED; color: #FFFFFF; }
     .tag-opt-btn.sel-new { background: #DC2626; border-color: #DC2626; color: #FFFFFF; }
     .tag-opt-btn.sel-rem { background: #059669; border-color: #059669; color: #FFFFFF; }
 
     .chips { display: flex; flex-wrap: wrap; gap: 7px; }
     .chip {
-      border: 1.5px solid #CBD5E1; background: #F8FAFC; color: #334155;
+      border: 1.5px solid #C6DCEB; background: #F4F9FC; color: var(--navy);
       border-radius: 999px; padding: 8px 13px; font-size: 13px; font-weight: 700;
       cursor: pointer; user-select: none; transition: all .15s ease;
     }
-    .chip.active { background: #0B2D48; color: #fff; border-color: #0B2D48; }
-    .chip.active-warn { background: #D97706; color: #fff; border-color: #D97706; }
-    .chip.has-veille { border-color: #F59E0B; background: #FFFBEB; color: #92400E; }
+    .chip.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+    .chip.active-warn { background: var(--orange); color: #fff; border-color: var(--orange); }
+    .chip.has-veille { border-color: var(--yellow); background: #FFF8EB; color: #9A4312; }
     .toggle-row {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
       padding: 12px; border: 1.5px solid var(--border); border-radius: 14px; background: #F8FAFC;
@@ -2091,7 +2101,7 @@ function renderSanitaireHtml(initialCode: string): string {
       text-decoration: none; transition: transform .1s, opacity .15s;
     }
     .btn:active { transform: scale(0.985); }
-    .btn-primary { background: linear-gradient(135deg, #0B2D48, #0097D7); color: #fff; box-shadow: 0 6px 16px rgba(0,151,215,0.28); }
+    .btn-primary { background: linear-gradient(135deg, #1B4565 0%, #3989B7 48%, #39A9DC 100%); color: #fff; box-shadow: 0 6px 16px rgba(57,169,220,0.28); }
     .btn-danger { background: #DC2626; color: #fff; box-shadow: 0 6px 16px rgba(220,38,38,0.28); }
     .btn-outline { background: #fff; color: var(--navy); border: 1.5px solid #CBD5E1; }
     .btn-sm { padding: 9px 12px; font-size: 13px; border-radius: 11px; width: auto; }
@@ -2132,17 +2142,17 @@ function renderSanitaireHtml(initialCode: string): string {
       transition: all .15s ease;
     }
     .pass-btn.done-today { background: #ECFDF5; border-color: #6EE7B7; color: #065F46; }
-    .pass-btn.active { background: #0097D7; color: #fff; border-color: #0097D7; box-shadow: 0 3px 10px rgba(0,151,215,0.24); }
+    .pass-btn.active { background: var(--cyan); color: #fff; border-color: var(--cyan); box-shadow: 0 3px 10px rgba(57,169,220,0.28); }
     .pass-sub { font-size: 10.5px; font-weight: 700; opacity: 0.88; }
     .pass-single-pill {
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-      padding: 11px 14px; border-radius: 12px; background: #EBF6FC; border: 1.5px solid #7DD3FC; color: #0B2D48;
+      padding: 11px 14px; border-radius: 12px; background: #EBF6FC; border: 1.5px solid #39A9DC; color: var(--navy);
     }
     .pass-extra-btn {
-      margin-top: 7px; border: none; background: transparent; color: #64748B;
+      margin-top: 7px; border: none; background: transparent; color: var(--blue-dark);
       font-size: 11.5px; font-weight: 700; cursor: pointer; padding: 2px 0; text-decoration: underline;
     }
-    .pass-extra-btn:hover { color: #0097D7; }
+    .pass-extra-btn:hover { color: var(--cyan); }
     .hidden { display: none !important; }
     .spinner {
       width: 34px; height: 34px; border: 3.5px solid #E2E8F0; border-top-color: var(--cyan);

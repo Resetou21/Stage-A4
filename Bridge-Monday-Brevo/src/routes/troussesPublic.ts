@@ -393,34 +393,45 @@ function renderTroussePageHtml(initialNumero: string): string {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="theme-color" content="#1B4565" />
   <title>Trousse de Secours ${safeNumero || ''} — Groupe Facility</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Ruda:wght@600;700;800;900&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --navy: #0B2D48;
-      --sky: #0097D7;
-      --bg: #F4F7FA;
+      --font-title: 'Ruda', system-ui, sans-serif;
+      --font-body: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --navy: #1B4565;
+      --blue-dark: #3989B7;
+      --sky: #39A9DC;
+      --yellow: #F7AC37;
+      --bg: #F4F9FC;
       --card: #FFFFFF;
-      --border: #E2E8F0;
-      --text: #0F172A;
-      --muted: #64748B;
+      --border: #D9EAF4;
+      --text: #1B4565;
+      --muted: #4E7694;
       --green: #059669;
       --red: #DC2626;
-      --amber: #D97706;
+      --amber: #D66927;
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-family: var(--font-body);
       background: var(--bg);
       color: var(--text);
       line-height: 1.45;
       padding-bottom: 44px;
     }
+    h1, h2, h3, .brand h1, .trousse-num, .form-title, .success-title {
+      font-family: var(--font-title);
+    }
     .topbar {
-      background: linear-gradient(135deg, #0B2D48 0%, #0E4A73 60%, #0097D7 100%);
+      background: linear-gradient(135deg, #1B4565 0%, #3989B7 58%, #39A9DC 100%);
       color: #fff;
       padding: 18px 16px 24px;
-      box-shadow: 0 4px 16px rgba(11, 45, 72, 0.18);
+      box-shadow: 0 4px 16px rgba(27, 69, 101, 0.2);
     }
     .topbar-inner {
       max-width: 540px;
@@ -483,9 +494,9 @@ function renderTroussePageHtml(initialNumero: string): string {
       border-radius: 999px;
       border: 1px solid transparent;
     }
-    .b-stock { background: #E0F2FE; color: #0369A1; border-color: #BAE6FD; }
+    .b-stock { background: #E6F4FB; color: #1B4565; border-color: #B4DDF0; }
     .b-ok { background: #DCFCE7; color: #047857; border-color: #A7F3D0; }
-    .b-warn { background: #FEF3C7; color: #B45309; border-color: #FDE68A; }
+    .b-warn { background: #FEF3DF; color: #9A4312; border-color: #F7AC37; }
     .b-danger { background: #FEE2E2; color: #B91C1C; border-color: #FECACA; }
     .b-danger-solid { background: #DC2626; color: #FFFFFF; border-color: #DC2626; }
     .meta-grid {
@@ -621,7 +632,7 @@ function renderTroussePageHtml(initialNumero: string): string {
     }
     input:focus, textarea:focus {
       border-color: var(--sky);
-      box-shadow: 0 0 0 3px rgba(0, 151, 215, 0.14);
+      box-shadow: 0 0 0 3px rgba(57, 169, 220, 0.18);
     }
     textarea { min-height: 82px; resize: vertical; }
 
@@ -757,10 +768,10 @@ function renderTroussePageHtml(initialNumero: string): string {
       font-size: 15px;
       font-weight: 800;
       color: #fff;
-      background: var(--navy);
+      background: linear-gradient(135deg, #1B4565 0%, #3989B7 52%, #39A9DC 100%);
       cursor: pointer;
       margin-top: 6px;
-      box-shadow: 0 4px 12px rgba(11, 45, 72, 0.2);
+      box-shadow: 0 4px 12px rgba(57, 169, 220, 0.26);
     }
     .submit-btn.danger { background: #DC2626; }
     .submit-btn.green { background: #059669; }

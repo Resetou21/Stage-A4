@@ -259,5 +259,57 @@ Lors de la validation d'une fiche de contrôle dans le Hub :
   * Onglets : **À faire** / **@ Mentions** / **Alertes** (filtrées par Hubs autorisés de la personne) / **Nouveautés** (uniquement celles qui la concernent).
   * Filtre `Non lues & lues` + icône roue crantée pour **personnaliser ses alertes** par collaborateur et par Hub.
 
+---
+
+## 9. Charte Graphique Officielle — Groupe Facility (Les essentiels 2026)
+
+*Source officielle : `Bureau/COMMU - Charte Graphique Groupe Facility - Les essentiels 2026.pdf`. À respecter systématiquement sur tous les Hubs, pages mobiles QR, e-mails, exports Excel, PDF et documents Word.*
+
+### A. Le Logo (intouchable)
+* **Logo principal** (2 bulles bleu + jaune/orange + « GROUPE FACILITY ») à privilégier dès que le format le permet ; **logo secondaire** pour documents internes ou formats contraints.
+* **À retenir** : utiliser uniquement les fichiers officiels fournis, respecter l'espace libre autour, conserver ses proportions, adapter la version au fond.
+* **INTERDIT** : déformer/étirer, tourner/incliner, modifier les couleurs, changer la typographie, recadrer, supprimer ou déplacer un élément.
+
+### B. Palette de Couleurs Officielle
+* **Couleurs principales** :
+  * Bleu principal : `#39A9DC` (HSL `199 70% 54%`)
+  * Jaune principal : `#F7AC37` (HSL `37 92% 59%`)
+* **Couleurs secondaires** :
+  * Orange : `#D66927` (HSL `22 69% 50%`)
+  * Bleu foncé : `#3989B7` (HSL `202 52% 47%`)
+* **Couleur pour les textes** : Bleu `#3989B7` (et variantes plus foncées type `#1B4565` si besoin de contraste maximal sur fond clair).
+* **Règle d'équilibre** : Privilégier **une couleur principale** par support ; les autres servent à compléter, structurer et hiérarchiser.
+* **Lisibilité & contraste** :
+  * Sur un fond de couleur plein → **texte blanc** (`#FFFFFF`).
+  * Sur un fond coloré transparent/pastel → **teinte plus foncée**.
+
+### C. Typographies (2 polices, 2 rôles)
+* **`Ruda`** : titres, informations importantes, éléments qui doivent attirer l'attention.
+* **`Plus Jakarta Sans`** : paragraphes, informations courantes, tableaux et contenus à lire (`Regular` pour le corps, `Bold` pour les intertitres).
+
+### D. Réglages Officiels pour Documents Word / Diffusion Interne & Externe
+* **Titre** : `Ruda` (graisse selon niveau), couleur issue de la palette.
+* **Intertitres** : `Plus Jakarta Sans` **Bold**, couleur issue de la palette (éviter de multiplier tailles, couleurs et styles).
+* **Corps de texte** : `Plus Jakarta Sans` Regular, couleur bleu `#3989B7`, mise en page aérée.
+* **Logo** : placé dans le pied de page lorsque nécessaire, sans aucune déformation.
+* **Style rédactionnel** : *Une idée = une phrase · Aller à l'essentiel · Mots simples · Faire ressortir les informations importantes.*
+
+---
+
+## 10. Mémoire Académique — Grille d'Évaluation Stage A4 (CESI FISE)
+
+*Source officielle : `Downloads/PGE 2025 - DGP Grille d'évaluation - Stage A4 (académique)- FISE v.01 - FR.pdf`. À garder en mémoire pour aider Guillaume sur son rapport de stage et sa soutenance en fin de stage.*
+
+* **Barème (6 critères × 5 pts = 30 pts)** : **A** si total ≥ 28 · **B** si 22–27 · **C** si 10–21 · **D** ≤ 9 (A = 5 pts, B = 4 pts, C = 2 pts, D = 1 pt).
+* **Règle critique** : Pour un même critère, si des items sont cochés dans plusieurs colonnes, **la note la plus basse est retenue**.
+* **Les 6 critères à sécuriser en niveau A** :
+  1. **Contexte entreprise** : activité & situation socio-économique vérifiées (structure, chiffres clés, concurrence, historique, stratégie) + politiques sécurité et environnementale approfondies avec exemples concrets.
+  2. **Définition de la mission** : analyse détaillée de l'existant, mission & contexte clairs, lien stratégie/enjeux, **objectifs quantifiés**, périmètre complet, acteurs internes/externes et rôles détaillés.
+  3. **Démarche et organisation** : méthodes par étape, **planning précis avec jalons**, priorisation justifiée, **réflexion détaillée Coûts / Délais / Qualité (QCD)**, **indicateurs de suivi (KPIs)**.
+  4. **Déroulement de la mission** : étapes cohérentes, outils/technologies identifiés et justifiés, **choix et arbitrages explicités**, prise en compte réfléchie des **enjeux sociétaux et environnementaux** (RGPD/BDESE, QHSE/AT-MP, sobriété papier/consommables, flotte électrique, optimisation quotas API).
+  5. **Bilan et analyse** : retour chiffré sur objectifs, **mesure & explication des écarts (planning réel vs prévisionnel, indicateurs, causes & effets)**, **difficultés rencontrées & comment elles ont été surmontées**, **impact mesuré sur l'entreprise ET projection professionnelle**.
+  6. **Restitution** : compréhension claire, supports pro/complémentaires/adaptés au public, **contraintes formelles strictes** (temps, contenu, pages, orthographe), argumentation solide face au jury avec exemples concrets.
+
+
 
 
