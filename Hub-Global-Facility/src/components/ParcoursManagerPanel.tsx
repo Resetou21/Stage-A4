@@ -20,6 +20,7 @@ import {
   Save,
   Search,
   Settings2,
+  ShieldAlert,
   Sparkles,
   Tag,
   Trash2,
@@ -32,6 +33,7 @@ import {
   createBrandedBrevoTemplate,
 } from '../services/brevoCampaignService';
 import {
+  ContactCampaignMeta,
   ParcoursStep,
   ProspectionCampaign,
   ProspectionParcours,
@@ -50,6 +52,7 @@ interface ParcoursManagerPanelProps {
   onRefreshTemplates: () => Promise<void> | void;
   onNotify: (toast: { type: 'ok' | 'err'; text: string }) => void;
   onTestTemplateInContacts?: (templateId: number) => void;
+  onParcoursCountChange?: (count: number) => void;
 }
 
 const DELAY_UNIT_OPTIONS: FacilitySelectOption[] = [
@@ -133,10 +136,15 @@ export default function ParcoursManagerPanel({
   onRefreshTemplates,
   onNotify,
   onTestTemplateInContacts,
+  onParcoursCountChange,
 }: ParcoursManagerPanelProps) {
   const initialCache = useMemo(() => readCachedProspectionState(), []);
   const [parcoursList, setParcoursList] = useState<ProspectionParcours[]>(() => initialCache?.parcours || []);
   const [campaigns, setCampaigns] = useState<ProspectionCampaign[]>(() => initialCache?.campaigns || []);
+  const [contactsMeta, setContactsMeta] = useState<Record<string, ContactCampaignMeta>>(
+    () => initialCache?.contacts || {}
+  );
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [selectedParcoursId, setSelectedParcoursId] = useState<string>(() => initialCache?.parcours?.[0]?.id || '');
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [advancedStepId, setAdvancedStepId] = useState<string | null>(null);
@@ -208,6 +216,8 @@ export default function ParcoursManagerPanel({
       const list = state.parcours || [];
       setParcoursList(list);
       setCampaigns(state.campaigns || []);
+      setContactsMeta(state.contacts || {});
+      onParcoursCountChange?.(list.length);
       setSelectedParcoursId((prev) =>
         prev && list.some((p) => p.id === prev) ? prev : list[0]?.id || ''
       );
@@ -255,11 +265,13 @@ export default function ParcoursManagerPanel({
 
   const persistParcours = async (next: ProspectionParcours[], toastText?: string) => {
     setParcoursList(next);
+    onParcoursCountChange?.(next.length);
     setDirty(true);
     setSaving(true);
     try {
       const saved = await saveParcoursRemote(next);
       setParcoursList(saved);
+      onParcoursCountChange?.(saved.length);
       setDirty(false);
       if (toastText) onNotify({ type: 'ok', text: toastText });
     } catch (err: any) {
@@ -406,15 +418,76 @@ export default function ParcoursManagerPanel({
     void persistParcours([...parcoursList, newP], 'Parcours « Bienvenue Nouveau Client (6 emails J0→J+45) » créé ! Associez vos 6 templates Brevo.');
   };
 
-  const deleteParcours = (id: string) => {
+  // Analyse d'impact complète avant toute suppression de parcours (protection contre la casse des séquences en cours)
+  const deleteImpact = useMemo(() => {
+    if (!deleteTargetId) return null;
+    const parcours = parcoursList.find((p) => p.id === deleteTargetId);
+    if (!parcours) return null;
+
+    const linkedCamps = campaigns.filter((c) => c.parcoursId === parcours.id);
+    const linkedCampIds = new Set(linkedCamps.map((c) => c.id));
+    const activeSteps = parcours.steps.filter((s) => s.active && s.templateId != null);
+    const totalActiveSteps = activeSteps.length;
+
+    const inProgressContacts: Array<{
+      itemId: string;
+      label: string;
+      email: string;
+      sentCount: number;
+      totalSteps: number;
+    }> = [];
+    let historicalContactsCount = 0;
+
+    for (const c of Object.values(contactsMeta)) {
+      const usesThisParcours =
+        c.parcoursId === parcours.id || (c.campaignId ? linkedCampIds.has(c.campaignId) : false);
+      if (!usesThisParcours) continue;
+
+      const states = c.stepStates || {};
+      const processedCount = activeSteps.filter((st) => Boolean(states[st.id])).length;
+      const anyStepSent = Object.keys(states).length > 0;
+      if (anyStepSent) historicalContactsCount++;
+
+      // Un contact est "en cours de progression" si son Go est actif et qu'il reste au moins une étape active à envoyer
+      // (ou si le parcours n'a pas encore toutes ses étapes envoyées)
+      const isInProgress = Boolean(c.goActive) && (totalActiveSteps === 0 || processedCount < totalActiveSteps);
+      if (isInProgress) {
+        inProgressContacts.push({
+          itemId: c.itemId,
+          label: c.company || c.contactName || c.email || `Contact #${c.itemId}`,
+          email: c.email || '',
+          sentCount: processedCount,
+          totalSteps: totalActiveSteps,
+        });
+      }
+    }
+
+    return {
+      parcours,
+      linkedCampaigns: linkedCamps,
+      inProgressContacts,
+      historicalContactsCount,
+      isBlocked: inProgressContacts.length > 0,
+    };
+  }, [deleteTargetId, parcoursList, campaigns, contactsMeta]);
+
+  const requestDeleteParcours = (id: string) => {
     if (parcoursList.length <= 1) {
       onNotify({ type: 'err', text: 'Conservez au moins un parcours actif.' });
       return;
     }
+    setDeleteTargetId(id);
+  };
+
+  const confirmDeleteParcours = () => {
+    if (!deleteImpact || deleteImpact.isBlocked) return;
+    const id = deleteImpact.parcours.id;
+    const name = deleteImpact.parcours.name;
     const next = parcoursList.filter((p) => p.id !== id);
+    setDeleteTargetId(null);
     setSelectedParcoursId(next[0]?.id || '');
     setEditingStepId(null);
-    void persistParcours(next, 'Parcours supprimé.');
+    void persistParcours(next, `Parcours « ${name} » supprimé.`);
   };
 
   const insertStepAt = (parcoursId: string, insertIndex: number) => {
@@ -964,8 +1037,8 @@ export default function ParcoursManagerPanel({
 
                   <button
                     type="button"
-                    onClick={() => deleteParcours(selectedParcours.id)}
-                    title="Supprimer ce parcours"
+                    onClick={() => requestDeleteParcours(selectedParcours.id)}
+                    title="Supprimer ce parcours (vérification de sécurité)"
                     style={{
                       width: '32px',
                       height: '32px',
@@ -1947,6 +2020,247 @@ export default function ParcoursManagerPanel({
                     );
                   })}
                 </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODALE DE VALIDATION & GARDE ANTI-CASSE SUPPRESSION PARCOURS */}
+      {deleteImpact && (
+        <div
+          onClick={() => setDeleteTargetId(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.54)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 9999,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '500px',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              border: deleteImpact.isBlocked ? '1.5px solid #FECACA' : '1.5px solid #D7EAF5',
+              boxShadow: '0 24px 60px rgba(15, 23, 42, 0.25)',
+              overflow: 'hidden',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            <div
+              style={{
+                padding: '16px 20px',
+                backgroundColor: deleteImpact.isBlocked ? '#FEF2F2' : '#FFF7ED',
+                borderBottom: deleteImpact.isBlocked ? '1px solid #FECACA' : '1px solid #FED7AA',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div
+                  style={{
+                    width: '36px',
+                    height: '36px',
+                    borderRadius: '10px',
+                    backgroundColor: deleteImpact.isBlocked ? '#FEE2E2' : '#FFEDD5',
+                    color: deleteImpact.isBlocked ? '#DC2626' : '#C2410C',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <ShieldAlert size={18} />
+                </div>
+                <div>
+                  <div style={{ fontSize: '14.5px', fontWeight: 900, color: '#0F172A' }}>
+                    {deleteImpact.isBlocked
+                      ? 'Suppression bloquée — Parcours en cours'
+                      : `Supprimer « ${deleteImpact.parcours.name} » ?`}
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
+                    Vérification des séquences actives &amp; campagnes rattachées
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteTargetId(null)}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: '#64748B',
+                  cursor: 'pointer',
+                  padding: '4px',
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {deleteImpact.isBlocked ? (
+                <>
+                  <div
+                    style={{
+                      fontSize: '12.5px',
+                      color: '#991B1B',
+                      backgroundColor: '#FEF2F2',
+                      border: '1px solid #FECACA',
+                      borderRadius: '11px',
+                      padding: '10px 12px',
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <strong>
+                      {deleteImpact.inProgressContacts.length} contact
+                      {deleteImpact.inProgressContacts.length > 1 ? 's sont' : ' est'} actuellement en cours de
+                      progression (Go = ON)
+                    </strong>{' '}
+                    sur ce parcours. Pour ne rien casser, mettez d’abord leur <strong>Go</strong> en pause dans
+                    l’onglet <strong>Contacts &amp; Envois</strong> (ou attendez la fin de leur séquence).
+                  </div>
+                  <div
+                    style={{
+                      maxHeight: '170px',
+                      overflowY: 'auto',
+                      borderRadius: '10px',
+                      border: '1px solid #E2E8F0',
+                    }}
+                  >
+                    {deleteImpact.inProgressContacts.map((c, idx) => (
+                      <div
+                        key={c.itemId}
+                        style={{
+                          padding: '8px 11px',
+                          borderTop: idx > 0 ? '1px solid #F1F5F9' : 'none',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          fontSize: '12px',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 800, color: '#0F172A' }}>{c.label}</div>
+                          {c.email && <div style={{ fontSize: '11px', color: '#64748B' }}>{c.email}</div>}
+                        </div>
+                        <span
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 800,
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            backgroundColor: '#FEF3C7',
+                            color: '#92400E',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {c.sentCount}/{c.totalSteps} étape{c.totalSteps > 1 ? 's' : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div
+                    style={{
+                      fontSize: '12.5px',
+                      color: '#065F46',
+                      backgroundColor: '#ECFDF5',
+                      border: '1px solid #A7F3D0',
+                      borderRadius: '11px',
+                      padding: '10px 12px',
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    ✅ <strong>Aucun contact en cours de progression (Go = ON)</strong> sur ce parcours. La suppression
+                    ne cassera aucune relance automatique en cours.
+                  </div>
+
+                  {deleteImpact.linkedCampaigns.length > 0 && (
+                    <div
+                      style={{
+                        fontSize: '12px',
+                        color: '#92400E',
+                        backgroundColor: '#FFFBEB',
+                        border: '1px solid #FDE68A',
+                        borderRadius: '10px',
+                        padding: '9px 12px',
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      ⚠️ <strong>{deleteImpact.linkedCampaigns.length} campagne(s)</strong> pointent vers ce parcours :{' '}
+                      <strong>{deleteImpact.linkedCampaigns.map((c) => c.name).join(', ')}</strong>. Pensez à leur
+                      associer un autre parcours si vous les réutilisez.
+                    </div>
+                  )}
+
+                  {deleteImpact.historicalContactsCount > 0 && (
+                    <div style={{ fontSize: '11.5px', color: '#64748B' }}>
+                      ℹ️ L’historique des e-mails déjà envoyés ({deleteImpact.historicalContactsCount} contact
+                      {deleteImpact.historicalContactsCount > 1 ? 's' : ''}) reste conservé dans Brevo et Monday.
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div
+              style={{
+                padding: '12px 20px',
+                backgroundColor: '#F8FAFC',
+                borderTop: '1px solid #E2E8F0',
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: '8px',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setDeleteTargetId(null)}
+                style={{
+                  padding: '8px 14px',
+                  borderRadius: '9px',
+                  border: '1px solid #CBD5E1',
+                  backgroundColor: '#FFFFFF',
+                  color: '#475569',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {deleteImpact.isBlocked ? 'Fermer' : 'Annuler'}
+              </button>
+              {!deleteImpact.isBlocked && (
+                <button
+                  type="button"
+                  onClick={confirmDeleteParcours}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '9px',
+                    border: 'none',
+                    backgroundColor: '#DC2626',
+                    color: '#FFFFFF',
+                    fontSize: '12.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Confirmer la suppression
+                </button>
               )}
             </div>
           </div>

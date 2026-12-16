@@ -34,7 +34,11 @@ import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import HubTabBar from './HubTabBar';
 import ParcoursManagerPanel from './ParcoursManagerPanel';
 import BrevoContactHistoryModal from './BrevoContactHistoryModal';
-import { upsertContactsMetaRemote } from '../services/prospectionCampaignService';
+import {
+  fetchProspectionState,
+  readCachedProspectionState,
+  upsertContactsMetaRemote,
+} from '../services/prospectionCampaignService';
 import {
   BREVO_BOARD_ID,
   BrevoAccountMeta,
@@ -228,18 +232,25 @@ export default function ProspectionBrevoHubView({
   const [newContactTemplateId, setNewContactTemplateId] = useState('');
   const [newContactSendNow, setNewContactSendNow] = useState(false);
   const [creatingContact, setCreatingContact] = useState(false);
+  const [parcoursCount, setParcoursCount] = useState<number>(
+    () => readCachedProspectionState()?.parcours?.length || 0
+  );
 
   const loadAll = async (silent = false) => {
     if (silent) setRefreshing(true);
     else setLoading(true);
     setError(null);
     try {
-      const [boardRes, metaRes] = await Promise.all([
+      const [boardRes, metaRes, prospRes] = await Promise.all([
         fetchBrevoBoardDataset(monday, BREVO_BOARD_ID),
         fetchBrevoMeta(silent),
+        fetchProspectionState(false).catch(() => null),
       ]);
       setDataset(boardRes);
       setMeta(metaRes);
+      if (prospRes && Array.isArray(prospRes.parcours)) {
+        setParcoursCount(prospRes.parcours.length);
+      }
 
       if (metaRes.templates.length > 0 && !selectedTemplateId) {
         const firstActive = metaRes.templates.find((t) => t.isActive) || metaRes.templates[0];
@@ -780,7 +791,7 @@ export default function ProspectionBrevoHubView({
             id: 'sequences',
             label: 'Parcours & Templates Brevo',
             shortLabel: 'Parcours',
-            badge: activeTemplates.length || undefined,
+            badge: parcoursCount || undefined,
             badgeBg: '#E0F2FE',
             badgeColor: '#0369A1',
             badgeBorder: '#BAE6FD',
@@ -1440,6 +1451,7 @@ export default function ProspectionBrevoHubView({
               refreshingTemplates={refreshing}
               onRefreshTemplates={() => loadAll(true)}
               onNotify={(t) => setToast(t)}
+              onParcoursCountChange={(n) => setParcoursCount(n)}
               onTestTemplateInContacts={(tplId) => {
                 setSelectedTemplateId(String(tplId));
                 setActiveTab('contacts');
