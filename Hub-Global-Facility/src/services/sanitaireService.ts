@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import QRCode from 'qrcode';
+import { bridgeFetch } from './bridgeFetch';
 
 export const SANITAIRE_BRIDGE_BASE = 'https://d9981-service-29717078-ec134457.eu.monday.app';
 
@@ -440,7 +441,7 @@ export async function sendSanitaireEndOfTourReport(params: {
   salarie: string;
   toEmail?: string;
 }): Promise<{ sentReports: Array<{ secteur: string; toEmail: string; done: number; total: number; anomalies: number }> }> {
-  const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/tour/report`, {
+  const resp = await bridgeFetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/tour/report`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -537,7 +538,7 @@ export interface SanitaireTourConfig {
 }
 
 export async function fetchSanitaireAgentsConfig(): Promise<SanitaireAgentsPayload> {
-  const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/agents`);
+  const resp = await bridgeFetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/agents`);
   const data = await resp.json();
   if (!resp.ok || !data?.ok) {
     throw new Error(data?.error || `Erreur serveur HTTP ${resp.status}`);
@@ -556,7 +557,7 @@ export async function saveSanitaireAgentsConfig(patch: {
   allowFreeText?: boolean;
   updatedBy?: string;
 }): Promise<SanitaireAgentsPayload> {
-  const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/agents`, {
+  const resp = await bridgeFetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/agents`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
@@ -576,7 +577,7 @@ export async function fetchSanitaireTourConfig(): Promise<{
   today: { dayKey: DayKey; dayLabel: string };
   config: SanitaireTourConfig;
 }> {
-  const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/config`);
+  const resp = await bridgeFetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/config`);
   const data = await resp.json();
   if (!resp.ok || !data?.ok) {
     throw new Error(data?.error || `Erreur serveur HTTP ${resp.status}`);
@@ -598,7 +599,7 @@ export async function saveSanitaireTourConfig(patch: {
   siteFormConfig?: Record<string, SanitaireFormConfig>;
   updatedBy?: string;
 }): Promise<SanitaireTourConfig> {
-  const resp = await fetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/config`, {
+  const resp = await bridgeFetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/config`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),

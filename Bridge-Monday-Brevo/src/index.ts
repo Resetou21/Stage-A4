@@ -11,38 +11,100 @@ import { chantiersEmailSanitizerRouter } from './routes/chantiersEmailSanitizer'
 import { indicateursClientsRouter, triggerAutoMonthlySnapshotIfNeeded } from './routes/indicateursClients';
 import { whatsappWebhookRouter } from './routes/whatsappWebhook';
 import { logger } from './utils/logger';
+import {
+  RequestWithRawBody,
+  createRateLimiter,
+  facilityCorsMiddleware,
+  requireMondayAppAuth,
+  requireStrictAdminAuth,
+  securityHeadersMiddleware,
+  verifyMetaWebhookSignature,
+} from './middleware/security';
 
-function isAllowedOrigin(origin?: string): boolean {
-  if (!origin) return false;
-  return (
-    /^https:\/\/[a-z0-9-]+\.(cdn2\.)?monday\.(app|com)$/i.test(origin) ||
-    /^http:\/\/localhost(:\d+)?$/i.test(origin) ||
-    /^http:\/\/127\.0\.0\.1(:\d+)?$/i.test(origin)
-  );
+let lastProspectionAutoCheckAt = 0;
+const AUTO_DUE_INTERVAL_MS = 15 * 60 * 1000;
+
+function triggerAutoProspectionDueIfNeeded() {
+  const now = Date.now();
+  if (now - lastProspectionAutoCheckAt < AUTO_DUE_INTERVAL_MS) return;
+  lastProspectionAutoCheckAt = now;
+  void runDueProspectionSteps().catch((err) => {
+    logger.warn('Échec cycle automatique étapes prospection (trafic)', {
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+  });
 }
 
 export function createApp() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
 
-  app.use((req, res, next) => {
-    const origin = req.headers.origin;
-    if (isAllowedOrigin(origin)) {
-      res.setHeader('Access-Control-Allow-Origin', origin!);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    }
-    if (req.method === 'OPTIONS') {
-      return res.status(204).end();
-    }
-    return next();
+  // 1. En-têtes de sécurité + CORS strict Groupe Facility
+  app.use(securityHeadersMiddleware);
+  app.use(facilityCorsMiddleware);
+
+  // 2. Parsing JSON avec capture du rawBody (pour signature HMAC Meta X-Hub-Signature-256)
+  app.use(
+    express.json({
+      limit: '6mb',
+      verify: (req, _res, buf) => {
+        (req as RequestWithRawBody).rawBody = buf;
+      },
+    })
+  );
+
+  // 3. Limiteurs de débit par IP (anti-spam / protection quotas Monday & Brevo)
+  const generalApiLimiter = createRateLimiter({
+    name: 'general_api',
+    windowMs: 60 * 1000,
+    maxRequests: 240,
+  });
+  const publicQrWriteLimiter = createRateLimiter({
+    name: 'public_qr_write',
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 40,
+  });
+  const tourReportLimiter = createRateLimiter({
+    name: 'sanitaire_tour_report',
+    windowMs: 10 * 60 * 1000,
+    maxRequests: 20,
+  });
+  const messagingSendLimiter = createRateLimiter({
+    name: 'messaging_send',
+    windowMs: 60 * 1000,
+    maxRequests: 30,
   });
 
-  app.use(express.json({ limit: '6mb' }));
+  app.use('/api', generalApiLimiter);
+  app.post('/api/sanitaire/site/:code/submit', publicQrWriteLimiter);
+  app.post('/api/sanitaire/tour/report', tourReportLimiter);
+  app.post('/api/trousse/:numero/action', publicQrWriteLimiter);
+  app.post('/send-email', messagingSendLimiter);
+  app.post('/whatsapp/send', messagingSendLimiter);
+  app.post('/api/whatsapp/send', messagingSendLimiter);
 
-  // Filet de sécurité anti-sommeil Monday Code : 0 appel API une fois le mois précédent vérifié/créé
+  // 4. Contrôle d'accès serveur sur toutes les routes internes & sensibles
+  app.use('/api/brevo', requireMondayAppAuth);
+  app.use('/api/prospection', requireMondayAppAuth);
+  app.use('/api/chantiers', requireMondayAppAuth);
+  app.use('/api/indicateurs', requireMondayAppAuth);
+  app.post('/api/sanitaire/agents', requireMondayAppAuth);
+  app.post('/api/sanitaire/config', requireMondayAppAuth);
+
+  // Routes WhatsApp très sensibles (coût unitaire & payloads bruts) : jeton Bearer obligatoire
+  app.post('/whatsapp/send', requireStrictAdminAuth);
+  app.post('/api/whatsapp/send', requireStrictAdminAuth);
+  app.get('/whatsapp/last-event', requireStrictAdminAuth);
+
+  // Vérification cryptographique HMAC-SHA256 Meta sur le webhook WhatsApp (si WHATSAPP_APP_SECRET configuré)
+  app.post('/whatsapp-webhook', verifyMetaWebhookSignature);
+  app.post('/whatsapp/webhook', verifyMetaWebhookSignature);
+
+  // Filets de sécurité anti-sommeil Monday Code (0 surcoût : 1 check/mois pour indicateurs, 1/15 min pour prospection)
   app.use((_req, _res, next) => {
     triggerAutoMonthlySnapshotIfNeeded();
+    triggerAutoProspectionDueIfNeeded();
     next();
   });
 
@@ -89,13 +151,8 @@ if (require.main === module) {
   });
 
   // Planificateur automatique toutes les 15 min pour envoyer les étapes dues des contacts en Go=ON
-  const AUTO_DUE_INTERVAL_MS = 15 * 60 * 1000;
   setInterval(() => {
-    void runDueProspectionSteps().catch((err) => {
-      logger.warn('Échec cycle automatique étapes prospection', {
-        error: err instanceof Error ? err.message : 'unknown',
-      });
-    });
+    triggerAutoProspectionDueIfNeeded();
   }, AUTO_DUE_INTERVAL_MS).unref();
 
   // Planificateur mensuel 100 % autonome Clients 3🌟 -> M-suivi données clients (5091671233)

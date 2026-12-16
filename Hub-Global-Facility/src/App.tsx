@@ -24,6 +24,7 @@ import {
   Home,
   Landmark,
   Layers,
+  LayoutGrid,
   Lightbulb,
   Mail,
   Maximize2,
@@ -112,6 +113,7 @@ import CommunicationStudioModal from './components/CommunicationStudioModal';
 import InternalCommHubView from './components/InternalCommHubView';
 import AlertesGlobalView from './components/AlertesGlobalView';
 import InboxDrawer from './components/InboxDrawer';
+import HubErrorBoundary from './components/HubErrorBoundary';
 import {
   InboxItem,
   InboxUserSettings,
@@ -128,6 +130,23 @@ import {
 import { prefetchCommercialData } from './services/commercialService';
 
 const monday = mondaySdk();
+
+function isTrustedBridgeOrigin(origin: string): boolean {
+  if (!origin) return false;
+  return (
+    /^https:\/\/[a-z0-9-]+\.(cdn2\.)?monday\.(app|com)$/i.test(origin) ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+  );
+}
+
+function getSafeTargetOrigin(url?: string): string {
+  if (!url) return 'https://groupefacility.monday.com';
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '*';
+  }
+}
 
 interface PortalStats {
   chantiersActifs: number;
@@ -296,6 +315,8 @@ export default function App() {
   const [statsExpanded, setStatsExpanded] = useState<boolean>(false);
 
   const [showRoadmapModal, setShowRoadmapModal] = useState<boolean>(false);
+  const [showProfileMenu, setShowProfileMenu] = useState<boolean>(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
   const [supervisionDetails, setSupervisionDetails] = useState<{
     chantiers: Array<{
       id: string;
@@ -1764,6 +1785,24 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (!showProfileMenu) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setShowProfileMenu(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowProfileMenu(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [showProfileMenu]);
+
   // Listeners globaux & pont postMessage iframe Monday SDK
   useEffect(() => {
     loadUserIdentity();
@@ -1779,17 +1818,19 @@ export default function App() {
     // IMPORTANT : ne JAMAIS utiliser monday.storage.instance pour la vue active (partagé entre tous les utilisateurs !)
 
     const handleBridgeMessage = (event: MessageEvent) => {
-      // Vérifie si le message provient d'une des iframes montées (keep-alive)
-      const mountedWindows = Object.values(iframeRefsMap.current)
-        .map((el) => el?.contentWindow)
-        .filter((w): w is Window => Boolean(w));
+      if (!isTrustedBridgeOrigin(event.origin)) return;
 
-      const senderWin = mountedWindows.find((w) => event.source === w);
-      if (senderWin) {
+      // Vérifie si le message provient d'une des iframes montées (keep-alive)
+      const mountedEntries = Object.values(iframeRefsMap.current).filter(
+        (el): el is HTMLIFrameElement => Boolean(el?.contentWindow)
+      );
+
+      const senderIframe = mountedEntries.find((el) => event.source === el.contentWindow);
+      if (senderIframe?.contentWindow) {
         if (event.data && typeof event.data === 'object') {
           const reqId = (event.data as any).requestId;
           if (reqId) {
-            pendingBridgeSources.current.set(String(reqId), senderWin);
+            pendingBridgeSources.current.set(String(reqId), senderIframe.contentWindow);
             if (pendingBridgeSources.current.size > 200) {
               const firstKey = pendingBridgeSources.current.keys().next().value;
               if (firstKey) pendingBridgeSources.current.delete(firstKey);
@@ -1810,8 +1851,10 @@ export default function App() {
             activeIframeRef.current?.contentWindow;
           if (reqId) pendingBridgeSources.current.delete(String(reqId));
           if (targetWin) {
+            const targetIframeEl = mountedEntries.find((el) => el.contentWindow === targetWin);
+            const targetOrigin = targetIframeEl?.src ? getSafeTargetOrigin(targetIframeEl.src) : '*';
             try {
-              targetWin.postMessage(event.data, '*');
+              targetWin.postMessage(event.data, targetOrigin);
             } catch { }
           }
         }
@@ -2019,7 +2062,7 @@ export default function App() {
         try {
           targetIframe.contentWindow.postMessage(
             { type: 'FACILITY_NAVIGATE_SECTION', section },
-            '*'
+            getSafeTargetOrigin(targetIframe.src)
           );
         } catch { }
       }
@@ -2260,29 +2303,6 @@ export default function App() {
           <button
             type="button"
             className="ui-btn"
-            onClick={() => setShowCustomizeModal(true)}
-            title="Personnaliser mon Intranet"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 11px',
-              borderRadius: '9px',
-              border: '1px solid #D7EAF5',
-              backgroundColor: '#FFFFFF',
-              color: '#1B4565',
-              fontSize: '12px',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            <SlidersHorizontal size={14} color="#39A9DC" />
-            <span className="header-btn-label">Personnaliser</span>
-          </button>
-
-          <button
-            type="button"
-            className="ui-btn"
             onClick={() => handleNavigate('comm_interne')}
             title="Communication Interne & Discussions (@mentions)"
             style={{
@@ -2376,55 +2396,6 @@ export default function App() {
             <span className="header-btn-label">Idées</span>
           </button>
 
-          {isAdmin && (
-            <>
-              <button
-                type="button"
-                className="ui-btn"
-                onClick={() => setShowPermissionsModal(true)}
-                title="Gérer les autorisations par collaborateur"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '6px 11px',
-                  borderRadius: '9px',
-                  border: '1px solid #1B4565',
-                  backgroundColor: '#1B4565',
-                  color: '#FFFFFF',
-                  fontSize: '12px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                }}
-              >
-                <ShieldCheck size={14} color="#F7AC37" />
-                <span className="header-btn-label">Accès</span>
-              </button>
-
-              <button
-                type="button"
-                className="desktop-only ui-btn"
-                onClick={() => setShowDataRulesModal(true)}
-                title="Référentiel Admin — Filtres, tableaux sources & règles de calcul de tous les Hubs"
-                aria-label="Référentiel des filtres et règles de calcul (Admin)"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  width: '32px',
-                  height: '32px',
-                  borderRadius: '9px',
-                  border: '1px solid #B7D8EA',
-                  backgroundColor: '#F4F9FC',
-                  color: '#1B4565',
-                  cursor: 'pointer',
-                }}
-              >
-                <BookOpen size={14} color="#1B4565" />
-              </button>
-            </>
-          )}
-
           <button
             type="button"
             className="ui-btn"
@@ -2454,43 +2425,238 @@ export default function App() {
             <RefreshCw size={14} className={loadingStats ? 'animate-spin' : ''} />
           </button>
 
-          <button
-            type="button"
-            className="desktop-only ui-btn"
-            onClick={toggleFullscreen}
-            title="Plein Écran"
-            style={{
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: '32px',
-              height: '32px',
-              borderRadius: '9px',
-              border: '1px solid #D7EAF5',
-              backgroundColor: '#F4F9FC',
-              color: '#1B4565',
-              cursor: 'pointer',
-            }}
-          >
-            <Maximize2 size={14} />
-          </button>
+          {/* Menu Profil & Outils (regroupe Personnaliser, Alertes Fiches, Plein Écran & outils Admin pour alléger le header) */}
+          <div ref={profileMenuRef} style={{ position: 'relative' }}>
+            <button
+              type="button"
+              className="ui-btn"
+              onClick={() => setShowProfileMenu((v) => !v)}
+              aria-expanded={showProfileMenu}
+              aria-haspopup="menu"
+              title="Mon compte, Personnalisation et Outils"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '5px 10px',
+                borderRadius: '999px',
+                backgroundColor: showProfileMenu ? '#1B4565' : '#EBF6FC',
+                border: showProfileMenu ? '1.5px solid #1B4565' : '1px solid #B7D8EA',
+                color: showProfileMenu ? '#FFFFFF' : '#1B4565',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <User size={13} color={showProfileMenu ? '#F7AC37' : '#39A9DC'} />
+              <span className="header-btn-label">{firstName}</span>
+              <ChevronDown
+                size={12}
+                style={{
+                  transform: showProfileMenu ? 'rotate(180deg)' : 'rotate(0deg)',
+                  transition: 'transform 0.15s ease',
+                }}
+              />
+            </button>
 
-          {/* Pastille utilisateur connecté */}
-          <div
-            className="desktop-only"
-            style={{
-              alignItems: 'center',
-              gap: '6px',
-              padding: '4px 10px',
-              borderRadius: '999px',
-              backgroundColor: '#EBF6FC',
-              border: '1px solid #B7D8EA',
-              color: '#1B4565',
-              fontSize: '12px',
-              fontWeight: 800,
-            }}
-          >
-            <User size={13} color="#39A9DC" />
-            <span>{firstName}</span>
+            {showProfileMenu && (
+              <div
+                role="menu"
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 'calc(100% + 8px)',
+                  width: '250px',
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '14px',
+                  border: '1px solid #D7EAF5',
+                  boxShadow: '0 18px 42px rgba(15, 23, 42, 0.18)',
+                  padding: '6px',
+                  zIndex: 220,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '2px',
+                }}
+              >
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderBottom: '1px solid #F1F5F9',
+                    marginBottom: '4px',
+                  }}
+                >
+                  <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#0F172A' }}>
+                    {userName || firstName}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '3px' }}>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        padding: '1px 7px',
+                        borderRadius: '999px',
+                        backgroundColor: isAdmin ? '#1B4565' : isViewerAccount ? '#FEF3C7' : '#EBF6FC',
+                        color: isAdmin ? '#F7AC37' : isViewerAccount ? '#92400E' : '#1B4565',
+                      }}
+                    >
+                      {isAdmin ? 'Administrateur' : isViewerAccount ? 'Observateur' : 'Collaborateur'}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowProfileMenu(false);
+                    setShowCustomizeModal(true);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '9px',
+                    width: '100%',
+                    padding: '8px 10px',
+                    borderRadius: '9px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: '#1B4565',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <SlidersHorizontal size={14} color="#39A9DC" />
+                  <span>Personnaliser mon Intranet</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowProfileMenu(false);
+                    handleNavigate('alertes_globales');
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '9px',
+                    width: '100%',
+                    padding: '8px 10px',
+                    borderRadius: '9px',
+                    border: 'none',
+                    backgroundColor: currentView === 'alertes_globales' ? '#EBF6FC' : 'transparent',
+                    color: '#1B4565',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <LayoutGrid size={14} color="#D66927" />
+                  <span>Alertes · Format Fiches</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowProfileMenu(false);
+                    toggleFullscreen();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '9px',
+                    width: '100%',
+                    padding: '8px 10px',
+                    borderRadius: '9px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: '#1B4565',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <Maximize2 size={14} color="#64748B" />
+                  <span>Plein Écran</span>
+                </button>
+
+                {isAdmin && (
+                  <>
+                    <div
+                      style={{
+                        margin: '4px 6px 2px',
+                        paddingTop: '6px',
+                        borderTop: '1px solid #F1F5F9',
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        color: '#94A3B8',
+                        letterSpacing: '0.5px',
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      Administration
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        setShowPermissionsModal(true);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '9px',
+                        width: '100%',
+                        padding: '8px 10px',
+                        borderRadius: '9px',
+                        border: 'none',
+                        backgroundColor: 'transparent',
+                        color: '#1B4565',
+                        fontSize: '12.5px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <ShieldCheck size={14} color="#F7AC37" />
+                      <span>Gestion des Accès</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        setShowDataRulesModal(true);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '9px',
+                        width: '100%',
+                        padding: '8px 10px',
+                        borderRadius: '9px',
+                        border: 'none',
+                        backgroundColor: 'transparent',
+                        color: '#1B4565',
+                        fontSize: '12.5px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <BookOpen size={14} color="#3989B7" />
+                      <span>Référentiel &amp; Règles Admin</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </header>
@@ -2704,6 +2870,7 @@ export default function App() {
           minHeight: 0,
         }}
       >
+        <HubErrorBoundary resetKey={currentView} onGoHome={() => handleNavigate('home')}>
         {/* ------------------------------------------------------------ */}
         {/* VUE ACCUEIL INTRANET GROUPE FACILITY                        */}
         {/* ------------------------------------------------------------ */}
@@ -4118,7 +4285,7 @@ export default function App() {
                   try {
                     e.currentTarget.contentWindow?.postMessage(
                       { type: 'FACILITY_FAVORITES_SYNC', favoriteWidgets: prefs.favoriteWidgets },
-                      '*'
+                      getSafeTargetOrigin(src)
                     );
                   } catch { }
                 }}
@@ -4795,6 +4962,7 @@ export default function App() {
             </div>
           </div>
         )}
+        </HubErrorBoundary>
       </main>
       <Toaster
         position="bottom-right"

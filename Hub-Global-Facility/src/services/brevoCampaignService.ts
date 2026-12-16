@@ -1,3 +1,5 @@
+import { bridgeFetch } from './bridgeFetch';
+
 export const BREVO_BRIDGE_URL = 'https://d9981-service-29717078-ec134457.eu.monday.app';
 export const BREVO_BOARD_ID = '5107444289';
 
@@ -246,7 +248,7 @@ export interface BrevoInsightsResult {
 
 export async function fetchBrevoInsights(): Promise<BrevoInsightsResult> {
   try {
-    const res = await fetch(`${BREVO_BRIDGE_URL}/api/brevo/insights`, {
+    const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/brevo/insights`, {
       method: 'GET',
       headers: { accept: 'application/json' },
     });
@@ -470,7 +472,7 @@ export async function fetchBrevoDeliverability(
     const url = forceRefresh
       ? `${BREVO_BRIDGE_URL}/api/brevo/deliverability?refresh=1`
       : `${BREVO_BRIDGE_URL}/api/brevo/deliverability`;
-    const res = await fetch(url, {
+    const res = await bridgeFetch(url, {
       method: 'GET',
       headers: { accept: 'application/json' },
     });
@@ -498,7 +500,7 @@ export interface CreateBrandedTemplatePayload {
 export async function createBrandedBrevoTemplate(
   payload: CreateBrandedTemplatePayload
 ): Promise<{ id: number; name: string; tag: string }> {
-  const res = await fetch(`${BREVO_BRIDGE_URL}/api/brevo/templates/create-branded`, {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/brevo/templates/create-branded`, {
     method: 'POST',
     headers: {
       accept: 'application/json',
@@ -522,7 +524,7 @@ export async function fetchBrevoMeta(forceRefresh = false): Promise<BrevoAccount
     const url = forceRefresh
       ? `${BREVO_BRIDGE_URL}/api/brevo/meta?refresh=1`
       : `${BREVO_BRIDGE_URL}/api/brevo/meta`;
-    const res = await fetch(url, {
+    const res = await bridgeFetch(url, {
       method: 'GET',
       headers: { accept: 'application/json' },
     });

@@ -262,6 +262,7 @@ whatsappWebhookRouter.get('/whatsapp/health', (_req: Request, res: Response) => 
       phoneNumberId: Boolean(getOptionalSecret('WHATSAPP_PHONE_NUMBER_ID')),
       wabaId: Boolean(getOptionalSecret('WHATSAPP_WABA_ID')),
       verifyToken: Boolean(getOptionalSecret('WHATSAPP_VERIFY_TOKEN')),
+      appSecretHmac: Boolean(getOptionalSecret('WHATSAPP_APP_SECRET')),
     },
   });
 });

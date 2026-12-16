@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Eye,
   Info,
+  LayoutGrid,
   Loader2,
   MessageSquare,
   MessageSquareReply,
@@ -133,6 +134,7 @@ export default function InboxDrawer({
   const [authorDropdownOpen, setAuthorDropdownOpen] = useState(false);
   const [authorSearch, setAuthorSearch] = useState('');
   const [showHiddenList, setShowHiddenList] = useState(false);
+  const [expandedAlertIds, setExpandedAlertIds] = useState<Record<string, boolean>>({});
 
   // Réponse inline aux @mentions Monday + auto-complétion @Collaborateur
   const [replyOpenId, setReplyOpenId] = useState<string | null>(null);
@@ -824,6 +826,50 @@ export default function InboxDrawer({
               </div>
             )}
 
+            {/* Barre Format Fiches Tableaux sur l'onglet Alertes */}
+            {activeTab === 'alerts' && (
+              <div
+                style={{
+                  padding: '9px 18px 8px 18px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  flexWrap: 'wrap',
+                  flexShrink: 0,
+                  borderBottom: '1px solid #F1F5F9',
+                  backgroundColor: '#FAFCFE',
+                }}
+              >
+                <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#475569' }}>
+                  {visibleTabItems.length} alerte{visibleTabItems.length > 1 ? 's' : ''} sur vos tableaux concernés
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onNavigateView('alertes_globales');
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '5px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #B7D8EA',
+                    backgroundColor: '#EBF6FC',
+                    color: '#1B4565',
+                    fontSize: '11.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <LayoutGrid size={12} color="#39A9DC" />
+                  <span>Format Fiches Tableaux →</span>
+                </button>
+              </div>
+            )}
+
             {/* LISTE DES NOTIFICATIONS */}
             <div style={{ flex: 1, overflowY: 'auto', padding: '12px 16px 24px 16px', display: 'flex', flexDirection: 'column', gap: '9px' }}>
               {loading && items.length === 0 ? (
@@ -1148,6 +1194,145 @@ export default function InboxDrawer({
                               }}
                             >
                               {item.tab === 'mentions' ? highlightMentions(item.body) : item.body}
+                            </div>
+                          )}
+
+                          {/* Aperçu Fiche dépliable directement dans l'espace Alertes */}
+                          {isAlertCard && Array.isArray(item.details) && item.details.length > 0 && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              style={{ marginTop: '7px' }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedAlertIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                                }
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  padding: '3px 8px',
+                                  borderRadius: '7px',
+                                  border: '1px solid #D7EAF5',
+                                  backgroundColor: expandedAlertIds[item.id] ? '#EBF6FC' : '#FFFFFF',
+                                  color: '#1B4565',
+                                  fontSize: '11px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <span>
+                                  {expandedAlertIds[item.id]
+                                    ? 'Masquer la fiche'
+                                    : `Voir la fiche (${item.details.length} ligne${item.details.length > 1 ? 's' : ''})`}
+                                </span>
+                                <ChevronDown
+                                  size={12}
+                                  style={{
+                                    transform: expandedAlertIds[item.id] ? 'rotate(180deg)' : 'rotate(0deg)',
+                                    transition: 'transform 0.15s ease',
+                                  }}
+                                />
+                              </button>
+
+                              {expandedAlertIds[item.id] && (
+                                <div
+                                  style={{
+                                    marginTop: '6px',
+                                    borderRadius: '10px',
+                                    border: '1px solid #D7EAF5',
+                                    backgroundColor: '#FFFFFF',
+                                    maxHeight: '190px',
+                                    overflowY: 'auto',
+                                  }}
+                                >
+                                  {item.details.slice(0, 15).map((det, dIdx) => (
+                                    <div
+                                      key={`${item.id}_det_${det.id}_${dIdx}`}
+                                      onClick={() => openMondayItem(det.mondayItemId, det.mondayBoardId || item.sourceBoardId)}
+                                      style={{
+                                        padding: '6px 9px',
+                                        borderTop: dIdx > 0 ? '1px solid #F1F5F9' : 'none',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '8px',
+                                        cursor: det.mondayItemId ? 'pointer' : 'default',
+                                      }}
+                                    >
+                                      <div style={{ minWidth: 0, flex: 1 }}>
+                                        <div
+                                          style={{
+                                            fontSize: '11.5px',
+                                            fontWeight: 700,
+                                            color: '#0F172A',
+                                            overflow: 'hidden',
+                                            textOverflow: 'ellipsis',
+                                            whiteSpace: 'nowrap',
+                                          }}
+                                        >
+                                          {det.title}
+                                        </div>
+                                        {(det.person || det.meta) && (
+                                          <div
+                                            style={{
+                                              fontSize: '10px',
+                                              color: '#64748B',
+                                              overflow: 'hidden',
+                                              textOverflow: 'ellipsis',
+                                              whiteSpace: 'nowrap',
+                                            }}
+                                          >
+                                            {[det.person, det.meta && det.meta !== det.person ? det.meta : '']
+                                              .filter(Boolean)
+                                              .join(' · ')}
+                                          </div>
+                                        )}
+                                      </div>
+                                      {det.badge && (
+                                        <span
+                                          style={{
+                                            fontSize: '10px',
+                                            fontWeight: 800,
+                                            color: '#1B4565',
+                                            backgroundColor: '#EBF6FC',
+                                            padding: '2px 6px',
+                                            borderRadius: '999px',
+                                            whiteSpace: 'nowrap',
+                                            flexShrink: 0,
+                                          }}
+                                        >
+                                          {det.badge}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ))}
+                                  {item.details.length > 15 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onClose();
+                                        onNavigateView('alertes_globales');
+                                      }}
+                                      style={{
+                                        width: '100%',
+                                        padding: '6px 9px',
+                                        border: 'none',
+                                        borderTop: '1px solid #E2EFF7',
+                                        backgroundColor: '#F8FBFD',
+                                        color: '#1B4565',
+                                        fontSize: '11px',
+                                        fontWeight: 800,
+                                        cursor: 'pointer',
+                                        textAlign: 'center',
+                                      }}
+                                    >
+                                      + {item.details.length - 15} autres — Ouvrir en Format Fiches Tableaux →
+                                    </button>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>

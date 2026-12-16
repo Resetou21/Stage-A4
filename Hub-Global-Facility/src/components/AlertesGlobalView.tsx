@@ -71,7 +71,7 @@ export default function AlertesGlobalView({
   onRefresh,
   onNavigateView,
 }: AlertesGlobalViewProps) {
-  const [viewMode, setViewMode] = useState<'table' | 'fiches'>('table');
+  const [viewMode, setViewMode] = useState<'table' | 'fiches'>('fiches');
   const [selectedPerson, setSelectedPerson] = useState<string>('AUTO_ME');
   const [selectedHub, setSelectedHub] = useState<string>('ALL');
   const [selectedSev, setSelectedSev] = useState<string>('ALL');

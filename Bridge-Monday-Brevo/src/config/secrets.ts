@@ -8,7 +8,12 @@ export type SecretName =
   | 'WHATSAPP_TOKEN'
   | 'WHATSAPP_PHONE_NUMBER_ID'
   | 'WHATSAPP_WABA_ID'
-  | 'WHATSAPP_VERIFY_TOKEN';
+  | 'WHATSAPP_VERIFY_TOKEN'
+  | 'WHATSAPP_APP_SECRET'
+  | 'MONDAY_SIGNING_SECRET'
+  | 'BRIDGE_API_SECRET'
+  | 'BRIDGE_STRICT_JWT'
+  | 'EXTRA_ALLOWED_ORIGINS';
 
 let secretsManagerInstance: SecretsManager | null = null;
 const memoryCache = new Map<SecretName, string>();

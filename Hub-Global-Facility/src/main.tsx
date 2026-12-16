@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import HubErrorBoundary from './components/HubErrorBoundary';
 import './responsive.css';
 
 // Sécurité Monday CDN (Cache-Control: 1 an sur index.html) : si un module dynamique échoue après un nouveau déploiement,
@@ -23,6 +24,8 @@ window.addEventListener('vite:preloadError', (event) => {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <HubErrorBoundary title="L’Intranet a rencontré une erreur inattendue">
+      <App />
+    </HubErrorBoundary>
   </React.StrictMode>
 );

@@ -5,6 +5,7 @@ import {
   BrevoContactEventItem,
   BrevoContactRow,
 } from './brevoCampaignService';
+import { bridgeFetch } from './bridgeFetch';
 
 export type StepDelayUnit = 'days' | 'weeks' | 'months';
 export type StepCondition = 'always' | 'if_not_opened' | 'if_not_clicked' | 'if_opened';
@@ -201,7 +202,7 @@ export async function fetchProspectionState(forceRefresh = false): Promise<Prosp
     const url = forceRefresh
       ? `${BREVO_BRIDGE_URL}/api/prospection/state?refresh=1`
       : `${BREVO_BRIDGE_URL}/api/prospection/state`;
-    const res = await fetch(url, {
+    const res = await bridgeFetch(url, {
       method: 'GET',
       headers: { accept: 'application/json' },
     });
@@ -264,7 +265,7 @@ export async function fetchContactBrevoHistory(email: string): Promise<BrevoCont
   };
   if (!clean || !clean.includes('@')) return empty;
   try {
-    const res = await fetch(
+    const res = await bridgeFetch(
       `${BREVO_BRIDGE_URL}/api/brevo/contact-history?email=${encodeURIComponent(clean)}`,
       { method: 'GET', headers: { accept: 'application/json' } }
     );
@@ -279,7 +280,7 @@ export async function fetchContactBrevoHistory(email: string): Promise<BrevoCont
 }
 
 export async function saveParcoursRemote(parcours: ProspectionParcours[]): Promise<ProspectionParcours[]> {
-  const res = await fetch(`${BREVO_BRIDGE_URL}/api/prospection/parcours`, {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/prospection/parcours`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ parcours }),
@@ -292,7 +293,7 @@ export async function saveParcoursRemote(parcours: ProspectionParcours[]): Promi
 }
 
 export async function saveCampaignsRemote(campaigns: ProspectionCampaign[]): Promise<ProspectionCampaign[]> {
-  const res = await fetch(`${BREVO_BRIDGE_URL}/api/prospection/campaigns`, {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/prospection/campaigns`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ campaigns }),
@@ -307,7 +308,7 @@ export async function saveCampaignsRemote(campaigns: ProspectionCampaign[]): Pro
 export async function upsertContactsMetaRemote(
   contacts: Array<Partial<ContactCampaignMeta> & { itemId: string; boardId?: string }>
 ): Promise<ContactCampaignMeta[]> {
-  const res = await fetch(`${BREVO_BRIDGE_URL}/api/prospection/contacts/upsert`, {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/prospection/contacts/upsert`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ contacts }),
@@ -338,7 +339,7 @@ export async function toggleContactGoRemote(
   nextDueAt?: string | null;
   error?: string;
 }> {
-  const res = await fetch(`${BREVO_BRIDGE_URL}/api/prospection/contacts/${encodeURIComponent(itemId)}/go`, {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/prospection/contacts/${encodeURIComponent(itemId)}/go`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ boardId: BREVO_BOARD_ID, ...payload }),
@@ -366,7 +367,7 @@ export async function sendContactStepManualRemote(
     phone?: string;
   }
 ): Promise<{ ok: boolean; contact?: ContactCampaignMeta; sentStep?: ContactStepState; error?: string }> {
-  const res = await fetch(`${BREVO_BRIDGE_URL}/api/prospection/contacts/${encodeURIComponent(itemId)}/send-step`, {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/prospection/contacts/${encodeURIComponent(itemId)}/send-step`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ boardId: BREVO_BOARD_ID, ...payload }),
@@ -387,7 +388,7 @@ export async function runDueProspectionStepsRemote(): Promise<{
   skipped: number;
   errors: Array<{ itemId: string; error: string }>;
 }> {
-  const res = await fetch(`${BREVO_BRIDGE_URL}/api/prospection/run-due`, {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/prospection/run-due`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({}),
