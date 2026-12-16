@@ -16,6 +16,7 @@ import {
   Lock,
   MessageSquare,
   Paperclip,
+  Pencil,
   Plus,
   Printer,
   RefreshCw,
@@ -140,7 +141,9 @@ export default function PlanActionHubView({
 
   // Onglet Points 1-to-1
   const [selectedPersonId, setSelectedPersonId] = useState<string>('');
+  const [personSearchQuery, setPersonSearchQuery] = useState<string>('');
   const [personNotesDraft, setPersonNotesDraft] = useState<string>('');
+  const [notesSaveStatus, setNotesSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [savingPersonMeta, setSavingPersonMeta] = useState(false);
   const [showPersonHistory, setShowPersonHistory] = useState(false);
   const [personShowDone, setPersonShowDone] = useState(false);
@@ -150,20 +153,26 @@ export default function PlanActionHubView({
   const [quickTitle, setQuickTitle] = useState('');
   const [quickDue, setQuickDue] = useState('');
   const [quickService, setQuickService] = useState('Parc véhicules');
+  const [quickOwnerKey, setQuickOwnerKey] = useState('');
   const [quickSubmitting, setQuickSubmitting] = useState(false);
 
-  // Ajout d'une nouvelle personne 1-to-1
+  // Ajout / Édition / Archivage d'une personne 1-to-1
   const [addPersonOpen, setAddPersonOpen] = useState(false);
+  const [editingPerson, setEditingPerson] = useState<OneOnOnePerson | null>(null);
   const [newPersonName, setNewPersonName] = useState('');
   const [newPersonMondayId, setNewPersonMondayId] = useState('');
   const [newPersonService, setNewPersonService] = useState('Plannings');
   const [newPersonFreq, setNewPersonFreq] = useState('Hebdomadaire');
   const [newPersonNextDate, setNewPersonNextDate] = useState(() => addDaysLocalIso(7));
+  const [addingPersonCustomService, setAddingPersonCustomService] = useState(false);
+  const [personCustomServiceInput, setPersonCustomServiceInput] = useState('');
+  const [confirmArchivePerson, setConfirmArchivePerson] = useState(false);
   const [creatingPerson, setCreatingPerson] = useState(false);
 
-  // États optimistes sur les cartes
+  // États optimistes & archivage rapide sur les cartes
   const [savingItemId, setSavingItemId] = useState<string | null>(null);
   const [justSavedId, setJustSavedId] = useState<string | null>(null);
+  const [inlineArchiveId, setInlineArchiveId] = useState<string | null>(null);
 
   // Modale Création / Édition d'action (épurée!)
   const [modalOpen, setModalOpen] = useState(false);
@@ -183,6 +192,8 @@ export default function PlanActionHubView({
 
   const modalFileInputRef = useRef<HTMLInputElement>(null);
   const personFileInputRef = useRef<HTMLInputElement>(null);
+  const notesDebounceRef = useRef<number | null>(null);
+  const lastSavedNotesRef = useRef<string>('');
 
   const loadData = useCallback(
     async (silent = false) => {
@@ -225,9 +236,22 @@ export default function PlanActionHubView({
   );
 
   useEffect(() => {
-    setPersonNotesDraft(selectedPerson?.notes || '');
+    const baseNotes = selectedPerson?.notes || '';
+    setPersonNotesDraft(baseNotes);
+    lastSavedNotesRef.current = baseNotes.trim();
+    setNotesSaveStatus('idle');
     setShowPersonHistory(false);
+    if (notesDebounceRef.current) {
+      window.clearTimeout(notesDebounceRef.current);
+      notesDebounceRef.current = null;
+    }
   }, [selectedPerson?.id, selectedPerson?.notes]);
+
+  useEffect(() => {
+    return () => {
+      if (notesDebounceRef.current) window.clearTimeout(notesDebounceRef.current);
+    };
+  }, []);
 
   // 1. Filtrage confidentialité
   const visibleItems = useMemo(() => {
@@ -365,6 +389,32 @@ export default function PlanActionHubView({
     ],
     [assignableUsers, subscriberIdsSet]
   );
+
+  // Options personne pour la barre d'ajout express globale (interlocuteurs 1-to-1 + comptes Monday)
+  const quickOwnerOptions: FacilitySelectOption[] = useMemo(() => {
+    const opts: FacilitySelectOption[] = [{ value: '', label: 'Personne (opt.)' }];
+    const seen = new Set<string>();
+    for (const p of peopleMeetings) {
+      const key = `p:${p.id}`;
+      seen.add(normStr(p.name));
+      opts.push({ value: key, label: p.name, badge: getServiceMeta(p.service).shortLabel });
+    }
+    for (const u of assignableUsers) {
+      if (seen.has(normStr(u.name))) continue;
+      seen.add(normStr(u.name));
+      opts.push({ value: `u:${u.id}`, label: u.name });
+    }
+    return opts;
+  }, [peopleMeetings, assignableUsers]);
+
+  // Interlocuteurs filtrés dans la colonne de gauche
+  const filteredPeopleMeetings = useMemo(() => {
+    const q = normStr(personSearchQuery);
+    if (!q) return peopleMeetings;
+    return peopleMeetings.filter((p) =>
+      normStr(`${p.name} ${p.service} ${p.frequence}`).includes(q)
+    );
+  }, [peopleMeetings, personSearchQuery]);
 
   // 6. Actions filtrées pour les onglets "Toutes les actions" & "Par service"
   const filteredItems = useMemo(() => {
@@ -716,18 +766,39 @@ export default function PlanActionHubView({
     const cleanTitle = quickTitle.trim();
     if (!cleanTitle || quickSubmitting) return;
 
-    const srv = forPerson
-      ? forPerson.service
-      : selectedService !== 'ALL'
-        ? selectedService
-        : quickService;
+    let resolvedIds: string[] = [];
+    let resolvedName = '';
+    let resolvedService =
+      selectedService !== 'ALL' ? selectedService : quickService;
+
+    if (forPerson) {
+      resolvedIds = forPerson.personIds || [];
+      resolvedName = forPerson.name;
+      resolvedService = forPerson.service;
+    } else if (quickOwnerKey.startsWith('p:')) {
+      const pid = quickOwnerKey.slice(2);
+      const foundP = peopleMeetings.find((p) => p.id === pid);
+      if (foundP) {
+        resolvedIds = foundP.personIds || [];
+        resolvedName = foundP.name;
+        if (selectedService === 'ALL') resolvedService = foundP.service;
+      }
+    } else if (quickOwnerKey.startsWith('u:')) {
+      const uid = quickOwnerKey.slice(2);
+      const foundU = assignableUsers.find((u) => u.id === uid);
+      if (foundU) {
+        resolvedIds = [foundU.id];
+        resolvedName = foundU.name;
+      }
+    }
+
     const payload: PlanActionInput = {
       name: cleanTitle,
-      service: srv,
+      service: resolvedService,
       statut: 'À faire',
       priorite: 'Normale',
-      responsableIds: forPerson?.personIds || [],
-      pilote: forPerson ? forPerson.name : '',
+      responsableIds: resolvedIds,
+      pilote: resolvedName,
       demandeur: userName || 'Direction',
       echeance: quickDue,
       avancement: '',
@@ -740,15 +811,30 @@ export default function PlanActionHubView({
       setQuickTitle('');
       setQuickDue('');
       toast.success(
-        forPerson
-          ? `Action ajoutée pour ${forPerson.name}`
-          : `Action ajoutée dans ${srv}`
+        resolvedName
+          ? `Action ajoutée pour ${resolvedName}`
+          : `Action ajoutée dans ${resolvedService}`
       );
       await loadData(true);
     } catch (err: any) {
       toast.error(err?.message || "Impossible d'ajouter l'action.");
     } finally {
       setQuickSubmitting(false);
+    }
+  };
+
+  const handleInlineArchiveItem = async (item: PlanActionItem) => {
+    if (isViewerAccount || savingItemId === item.id) return;
+    setSavingItemId(item.id);
+    try {
+      await archivePlanActionItem(monday, item.id);
+      setAllItems((prev) => prev.filter((it) => it.id !== item.id));
+      setInlineArchiveId(null);
+      toast.success(`« ${item.name.slice(0, 40)} » archivée (récupérable dans les archives Monday)`);
+    } catch (err: any) {
+      toast.error(err?.message || "Impossible d'archiver cette action.");
+    } finally {
+      setSavingItemId(null);
     }
   };
 
@@ -832,7 +918,108 @@ export default function PlanActionHubView({
     }
   };
 
-  // --- Handlers Points 1-to-1 ---
+  // --- Handlers Points 1-to-1 (auto-sauvegarde silencieuse des notes + édition/archivage) ---
+  const flushPersonNotes = useCallback(
+    async (person: OneOnOnePerson | null, text: string) => {
+      if (!person || isViewerAccount) return;
+      const trimmed = text.trim();
+      if (trimmed === lastSavedNotesRef.current) return;
+      setNotesSaveStatus('saving');
+      try {
+        await updateOneOnOnePerson(monday, person.id, { notes: trimmed });
+        lastSavedNotesRef.current = trimmed;
+        setPeopleMeetings((prev) =>
+          prev.map((p) => (p.id === person.id ? { ...p, notes: trimmed } : p))
+        );
+        setNotesSaveStatus('saved');
+      } catch (err: any) {
+        setNotesSaveStatus('idle');
+        toast.error(err?.message || 'Erreur lors de la sauvegarde automatique des notes.');
+      }
+    },
+    [monday, isViewerAccount]
+  );
+
+  const handlePersonNotesChange = (val: string) => {
+    setPersonNotesDraft(val);
+    setNotesSaveStatus('idle');
+    if (notesDebounceRef.current) window.clearTimeout(notesDebounceRef.current);
+    if (!selectedPerson || isViewerAccount) return;
+    const snapPerson = selectedPerson;
+    notesDebounceRef.current = window.setTimeout(() => {
+      void flushPersonNotes(snapPerson, val);
+    }, 1200);
+  };
+
+  const handleSelectPerson = (nextPersonId: string) => {
+    if (nextPersonId === selectedPersonId) return;
+    if (notesDebounceRef.current) {
+      window.clearTimeout(notesDebounceRef.current);
+      notesDebounceRef.current = null;
+    }
+    if (selectedPerson && personNotesDraft.trim() !== lastSavedNotesRef.current) {
+      void flushPersonNotes(selectedPerson, personNotesDraft);
+    }
+    setSelectedPersonId(nextPersonId);
+  };
+
+  const openAddPersonModal = () => {
+    setEditingPerson(null);
+    setNewPersonName('');
+    setNewPersonMondayId('');
+    setNewPersonService(availableServices[0]?.value || 'Plannings');
+    setNewPersonFreq('Hebdomadaire');
+    setNewPersonNextDate(addDaysLocalIso(7));
+    setAddingPersonCustomService(false);
+    setPersonCustomServiceInput('');
+    setConfirmArchivePerson(false);
+    setAddPersonOpen(true);
+  };
+
+  const openEditPersonModal = (person: OneOnOnePerson) => {
+    setEditingPerson(person);
+    setNewPersonName(person.name);
+    setNewPersonMondayId(person.personIds[0] || '');
+    setNewPersonService(person.service || 'Direction / Autre');
+    setNewPersonFreq(
+      ONE_ON_ONE_FREQUENCIES.find((f) =>
+        normStr(person.frequence).includes(normStr(f).slice(0, 5))
+      ) || 'Hebdomadaire'
+    );
+    setNewPersonNextDate(person.prochainPoint || '');
+    setAddingPersonCustomService(false);
+    setPersonCustomServiceInput('');
+    setConfirmArchivePerson(false);
+    setAddPersonOpen(true);
+  };
+
+  const handleCreatePersonCustomService = () => {
+    const clean = personCustomServiceInput.trim();
+    if (!clean) return;
+    ensureServiceInState(clean);
+    setNewPersonService(clean);
+    setPersonCustomServiceInput('');
+    setAddingPersonCustomService(false);
+    toast.success(`Service « ${clean} » sélectionné`);
+  };
+
+  const handleArchivePerson = async () => {
+    if (!editingPerson || isViewerAccount) return;
+    setCreatingPerson(true);
+    try {
+      await archivePlanActionItem(monday, editingPerson.id);
+      toast.success(`${editingPerson.name} archivé de vos points 1-to-1`);
+      setAddPersonOpen(false);
+      setEditingPerson(null);
+      setConfirmArchivePerson(false);
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Impossible d'archiver cet interlocuteur.");
+    } finally {
+      setCreatingPerson(false);
+    }
+  };
+
   const handleSavePersonPatch = async (
     person: OneOnOnePerson,
     patch: { prochainPoint?: string; frequence?: string; notes?: string; service?: string },
@@ -845,6 +1032,10 @@ export default function PlanActionHubView({
     setSavingPersonMeta(true);
     try {
       await updateOneOnOnePerson(monday, person.id, patch);
+      if (patch.notes !== undefined) {
+        lastSavedNotesRef.current = patch.notes.trim();
+        setNotesSaveStatus('saved');
+      }
       setPeopleMeetings((prev) =>
         prev.map((p) => {
           if (p.id !== person.id) return p;
@@ -929,22 +1120,36 @@ export default function PlanActionHubView({
     setCreatingPerson(true);
     try {
       ensureServiceInState(newPersonService);
-      const newId = await createOneOnOnePerson(monday, {
-        name: cleanName,
-        service: newPersonService,
-        personIds: newPersonMondayId ? [newPersonMondayId] : [],
-        frequence: newPersonFreq,
-        prochainPoint: newPersonNextDate,
-        notes: '',
-      });
-      toast.success(`${cleanName} ajouté à vos points 1-to-1`);
-      setAddPersonOpen(false);
-      setNewPersonName('');
-      setNewPersonMondayId('');
-      await loadData(true);
-      if (newId) setSelectedPersonId(newId);
+      if (editingPerson) {
+        await updateOneOnOnePerson(monday, editingPerson.id, {
+          name: cleanName,
+          service: newPersonService,
+          personIds: newPersonMondayId ? [newPersonMondayId] : [],
+          frequence: newPersonFreq,
+          prochainPoint: newPersonNextDate,
+        });
+        toast.success(`Fiche de ${cleanName} mise à jour`);
+        setAddPersonOpen(false);
+        setEditingPerson(null);
+        await loadData(true);
+      } else {
+        const newId = await createOneOnOnePerson(monday, {
+          name: cleanName,
+          service: newPersonService,
+          personIds: newPersonMondayId ? [newPersonMondayId] : [],
+          frequence: newPersonFreq,
+          prochainPoint: newPersonNextDate,
+          notes: '',
+        });
+        toast.success(`${cleanName} ajouté à vos points 1-to-1`);
+        setAddPersonOpen(false);
+        setNewPersonName('');
+        setNewPersonMondayId('');
+        await loadData(true);
+        if (newId) setSelectedPersonId(newId);
+      }
     } catch (err: any) {
-      toast.error(err?.message || "Impossible d'ajouter cette personne.");
+      toast.error(err?.message || "Impossible d'enregistrer cet interlocuteur.");
     } finally {
       setCreatingPerson(false);
     }
@@ -986,6 +1191,7 @@ export default function PlanActionHubView({
     return (
       <div
         key={item.id}
+        className="pa-action-row"
         style={{
           backgroundColor: '#FFFFFF',
           borderRadius: '13px',
@@ -1237,8 +1443,9 @@ export default function PlanActionHubView({
           </div>
         </div>
 
-        {/* Sélecteur de statut compact unique à droite (fini les 4 gros boutons!) */}
+        {/* Sélecteur de statut compact + archivage rapide sécurisé à droite */}
         <div
+          className="pa-action-controls"
           style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -1263,6 +1470,74 @@ export default function PlanActionHubView({
               }
             />
           </div>
+
+          {!isViewerAccount &&
+            (inlineArchiveId === item.id ? (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '3px 6px',
+                  borderRadius: '8px',
+                  backgroundColor: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                }}
+              >
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleInlineArchiveItem(item)}
+                  style={{
+                    padding: '3px 7px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    backgroundColor: '#DC2626',
+                    color: '#FFFFFF',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Archiver
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInlineArchiveId(null)}
+                  style={{
+                    padding: '3px 5px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: '#64748B',
+                    fontSize: '11px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                title="Archiver ce plan d'action"
+                onClick={() => setInlineArchiveId(item.id)}
+                style={{
+                  width: '30px',
+                  height: '30px',
+                  borderRadius: '8px',
+                  border: '1px solid #E2E8F0',
+                  backgroundColor: '#FFFFFF',
+                  color: '#94A3B8',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <Archive size={13} />
+              </button>
+            ))}
         </div>
       </div>
     );
@@ -1351,6 +1626,17 @@ export default function PlanActionHubView({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <style>{`
+        .pa-split-layout { display: grid; grid-template-columns: 295px minmax(0, 1fr); gap: 14px; align-items: start; }
+        .pa-action-row { flex-wrap: nowrap; }
+        @media (max-width: 860px) {
+          .pa-split-layout { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 640px) {
+          .pa-action-row { flex-wrap: wrap; }
+          .pa-action-controls { width: 100%; justify-content: flex-end; padding-left: 34px; }
+        }
+      `}</style>
       {/* En-tête compact & épuré */}
       <div
         style={{
@@ -1654,20 +1940,12 @@ export default function PlanActionHubView({
       {/* ONGLET 1 : MES POINTS 1-TO-1 (PAR PERSONNE — CŒUR DE LA DEMANDE!)   */}
       {/* =================================================================== */}
       {activeTab === 'one_on_one' && (
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'flex-start',
-            gap: '14px',
-          }}
-        >
-          {/* Colonne gauche : Carnet des interlocuteurs */}
+        <div className="pa-split-layout">
+          {/* Colonne gauche : Carnet des interlocuteurs (100% largeur sur mobile) */}
           <div
             style={{
-              flex: '1 1 265px',
-              maxWidth: '330px',
-              minWidth: '250px',
+              width: '100%',
+              boxSizing: 'border-box',
               backgroundColor: '#FFFFFF',
               borderRadius: '16px',
               border: '1px solid #E2E8F0',
@@ -1680,12 +1958,12 @@ export default function PlanActionHubView({
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 4px 6px', borderBottom: '1px solid #F1F5F9' }}>
               <span style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48' }}>
-                Mes interlocuteurs
+                Mes interlocuteurs ({peopleMeetings.length})
               </span>
               {!isViewerAccount && (
                 <button
                   type="button"
-                  onClick={() => setAddPersonOpen(true)}
+                  onClick={openAddPersonModal}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -1705,20 +1983,64 @@ export default function PlanActionHubView({
               )}
             </div>
 
-            {peopleMeetings.length === 0 ? (
+            {peopleMeetings.length >= 4 && (
+              <div style={{ position: 'relative' }}>
+                <Search size={13} color="#94A3B8" style={{ position: 'absolute', left: '9px', top: '50%', transform: 'translateY(-50%)' }} />
+                <input
+                  type="text"
+                  value={personSearchQuery}
+                  onChange={(e) => setPersonSearchQuery(e.target.value)}
+                  placeholder="Filtrer une personne…"
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '6px 26px 6px 28px',
+                    borderRadius: '9px',
+                    border: '1px solid #E2E8F0',
+                    backgroundColor: '#F8FAFC',
+                    fontSize: '12px',
+                    color: '#0B2D48',
+                  }}
+                />
+                {personSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setPersonSearchQuery('')}
+                    style={{ position: 'absolute', right: '6px', top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'transparent', color: '#94A3B8', cursor: 'pointer' }}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {filteredPeopleMeetings.length === 0 ? (
               <div style={{ padding: '22px 10px', textAlign: 'center', fontSize: '12.5px', color: '#64748B' }}>
-                Ajoutez les personnes avec qui vous faites des points réguliers.
+                {peopleMeetings.length === 0
+                  ? 'Ajoutez les personnes avec qui vous faites des points réguliers.'
+                  : 'Aucun interlocuteur trouvé.'}
               </div>
             ) : (
-              peopleMeetings.map((p) => {
+              filteredPeopleMeetings.map((p) => {
                 const active = selectedPerson?.id === p.id;
                 const counts = personActionCounts.get(p.id) || { open: 0, overdue: 0 };
                 const srv = getServiceMeta(p.service);
+                const isToday = p.daysUntilNext === 0;
+                const isLate = p.daysUntilNext !== null && p.daysUntilNext < 0;
+                const isTomorrow = p.daysUntilNext === 1;
+                const dateBadgeText = isToday
+                  ? "Aujourd'hui"
+                  : isLate
+                    ? `Dépassé (${Math.abs(p.daysUntilNext!)} j)`
+                    : isTomorrow
+                      ? 'Demain'
+                      : formatWeekdayShortFr(p.prochainPoint);
+
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setSelectedPersonId(p.id)}
+                    onClick={() => handleSelectPerson(p.id)}
                     style={{
                       textAlign: 'left',
                       padding: '10px 11px',
@@ -1762,14 +2084,14 @@ export default function PlanActionHubView({
                       >
                         {p.name}
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '3px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '4px', flexWrap: 'wrap' }}>
                         <span
                           style={{
                             fontSize: '10.5px',
                             fontWeight: 700,
                             color: srv.color,
                             backgroundColor: srv.bg,
-                            padding: '1px 6px',
+                            padding: '1.5px 6px',
                             borderRadius: '999px',
                           }}
                         >
@@ -1778,16 +2100,34 @@ export default function PlanActionHubView({
                         <span
                           style={{
                             fontSize: '10.5px',
-                            fontWeight: 700,
-                            color: p.isMeetingDue ? '#B91C1C' : '#64748B',
+                            fontWeight: 800,
+                            padding: '1.5px 6px',
+                            borderRadius: '999px',
+                            backgroundColor: isLate
+                              ? '#FEF2F2'
+                              : isToday
+                                ? '#FFF7ED'
+                                : '#F1F5F9',
+                            color: isLate
+                              ? '#B91C1C'
+                              : isToday
+                                ? '#C2410C'
+                                : '#475569',
+                            border: isLate
+                              ? '1px solid #FECACA'
+                              : isToday
+                                ? '1px solid #FED7AA'
+                                : '1px solid transparent',
                           }}
                         >
-                          📅 {formatWeekdayShortFr(p.prochainPoint)}
+                          {isToday ? '🔥 ' : isLate ? '⚠️ ' : '📅 '}
+                          {dateBadgeText}
                         </span>
                       </div>
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px', flexShrink: 0 }}>
                       <span
+                        title={`${counts.open} action(s) ouverte(s)`}
                         style={{
                           padding: '2px 7px',
                           borderRadius: '999px',
@@ -1807,7 +2147,7 @@ export default function PlanActionHubView({
           </div>
 
           {/* Colonne droite : Espace de point physique de l'interlocuteur sélectionné */}
-          <div style={{ flex: '999 1 480px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {!selectedPerson ? (
               <div
                 style={{
@@ -1883,27 +2223,49 @@ export default function PlanActionHubView({
                     </div>
 
                     {!isViewerAccount && (
-                      <button
-                        type="button"
-                        disabled={savingPersonMeta}
-                        onClick={() => void handleCompleteOneOnOne(selectedPerson)}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          padding: '8px 14px',
-                          borderRadius: '10px',
-                          border: 'none',
-                          backgroundColor: '#059669',
-                          color: '#FFFFFF',
-                          fontSize: '12.5px',
-                          fontWeight: 800,
-                          cursor: savingPersonMeta ? 'wait' : 'pointer',
-                          boxShadow: '0 4px 10px rgba(5, 150, 105, 0.25)',
-                        }}
-                      >
-                        <CalendarCheck2 size={15} /> Clôturer le point d’aujourd’hui
-                      </button>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          onClick={() => openEditPersonModal(selectedPerson)}
+                          title="Modifier ou archiver cet interlocuteur"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '8px 11px',
+                            borderRadius: '10px',
+                            border: '1px solid #CBD5E1',
+                            backgroundColor: '#F8FAFC',
+                            color: '#0B2D48',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Pencil size={13} color="#0097D7" /> Modifier
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingPersonMeta}
+                          onClick={() => void handleCompleteOneOnOne(selectedPerson)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '8px 14px',
+                            borderRadius: '10px',
+                            border: 'none',
+                            backgroundColor: '#059669',
+                            color: '#FFFFFF',
+                            fontSize: '12.5px',
+                            fontWeight: 800,
+                            cursor: savingPersonMeta ? 'wait' : 'pointer',
+                            boxShadow: '0 4px 10px rgba(5, 150, 105, 0.25)',
+                          }}
+                        >
+                          <CalendarCheck2 size={15} /> Clôturer le point d’aujourd’hui
+                        </button>
+                      </div>
                     )}
                   </div>
 
@@ -2042,47 +2404,60 @@ export default function PlanActionHubView({
                     </div>
                   </div>
 
-                  {/* Bloc-notes persistant : ce qu'il avait noté la dernière fois ! */}
+                  {/* Bloc-notes persistant avec sauvegarde automatique ! */}
                   <div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '12.5px', fontWeight: 800, color: '#0B2D48' }}>
                         📝 Ce que j’ai noté pour ce point
                       </span>
-                      {personNotesDirty && !isViewerAccount && (
-                        <button
-                          type="button"
-                          disabled={savingPersonMeta}
-                          onClick={() =>
-                            void handleSavePersonPatch(
-                              selectedPerson,
-                              { notes: personNotesDraft },
-                              'Notes du point enregistrées'
-                            )
-                          }
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            padding: '5px 10px',
-                            borderRadius: '8px',
-                            border: 'none',
-                            backgroundColor: '#0B2D48',
-                            color: '#FFFFFF',
-                            fontSize: '11.5px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <Save size={12} /> Enregistrer les notes
-                        </button>
-                      )}
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                        {notesSaveStatus === 'saving' && (
+                          <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#0097D7' }}>
+                            Enregistrement auto…
+                          </span>
+                        )}
+                        {notesSaveStatus === 'saved' && !personNotesDirty && (
+                          <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#059669', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                            <Check size={12} /> Enregistré sur Monday
+                          </span>
+                        )}
+                        {personNotesDirty && !isViewerAccount && notesSaveStatus !== 'saving' && (
+                          <button
+                            type="button"
+                            disabled={savingPersonMeta}
+                            onClick={() => void flushPersonNotes(selectedPerson, personNotesDraft)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              padding: '4px 9px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              backgroundColor: '#0B2D48',
+                              color: '#FFFFFF',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Save size={11} /> Enregistrer
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <textarea
                       rows={3}
                       disabled={isViewerAccount}
                       value={personNotesDraft}
-                      onChange={(e) => setPersonNotesDraft(e.target.value)}
-                      placeholder={`Notez vos sujets à aborder avec ${selectedPerson.name} (sauvegardé dans Monday)…`}
+                      onChange={(e) => handlePersonNotesChange(e.target.value)}
+                      onBlur={() => {
+                        if (notesDebounceRef.current) {
+                          window.clearTimeout(notesDebounceRef.current);
+                          notesDebounceRef.current = null;
+                        }
+                        void flushPersonNotes(selectedPerson, personNotesDraft);
+                      }}
+                      placeholder={`Notez vos sujets à aborder avec ${selectedPerson.name} (sauvegarde automatique sur Monday)…`}
                       style={{
                         width: '100%',
                         boxSizing: 'border-box',
@@ -2508,13 +2883,28 @@ export default function PlanActionHubView({
                   backgroundColor: 'transparent',
                 }}
               />
+              <FacilitySelect
+                value={quickOwnerKey}
+                options={quickOwnerOptions}
+                searchable
+                onChange={(val) => {
+                  setQuickOwnerKey(val);
+                  if (val.startsWith('p:')) {
+                    const fp = peopleMeetings.find((p) => p.id === val.slice(2));
+                    if (fp && selectedService === 'ALL') setQuickService(fp.service);
+                  }
+                }}
+                compact
+                minWidth="165px"
+                icon={<Users size={13} color="#0097D7" />}
+              />
               {selectedService === 'ALL' && (
                 <FacilitySelect
                   value={quickService}
                   options={serviceSelectOptions}
                   onChange={setQuickService}
                   compact
-                  minWidth="155px"
+                  minWidth="150px"
                 />
               )}
               <input
@@ -2742,11 +3132,17 @@ export default function PlanActionHubView({
               }}
             >
               <div style={{ fontSize: '15.5px', fontWeight: 800 }}>
-                Ajouter une personne à mes points 1-to-1
+                {editingPerson
+                  ? `Modifier — ${editingPerson.name}`
+                  : 'Ajouter une personne à mes points 1-to-1'}
               </div>
               <button
                 type="button"
-                onClick={() => setAddPersonOpen(false)}
+                onClick={() => {
+                  setAddPersonOpen(false);
+                  setEditingPerson(null);
+                  setConfirmArchivePerson(false);
+                }}
                 style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}
               >
                 <X size={18} />
@@ -2765,7 +3161,7 @@ export default function PlanActionHubView({
                   onChange={(uid) => {
                     setNewPersonMondayId(uid);
                     const found = assignableUsers.find((u) => u.id === uid);
-                    if (found) setNewPersonName(found.name);
+                    if (found && !newPersonName.trim()) setNewPersonName(found.name);
                   }}
                 />
               </div>
@@ -2792,9 +3188,20 @@ export default function PlanActionHubView({
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
-                    Service
-                  </label>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                    <label style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>
+                      Service
+                    </label>
+                    {!addingPersonCustomService && (
+                      <button
+                        type="button"
+                        onClick={() => setAddingPersonCustomService(true)}
+                        style={{ border: 'none', background: 'transparent', color: '#0097D7', fontSize: '11px', fontWeight: 700, cursor: 'pointer', padding: 0 }}
+                      >
+                        + Nouveau
+                      </button>
+                    )}
+                  </div>
                   <FacilitySelect
                     value={newPersonService}
                     options={serviceSelectOptions}
@@ -2814,6 +3221,24 @@ export default function PlanActionHubView({
                   />
                 </div>
               </div>
+              {addingPersonCustomService && (
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <input
+                    type="text"
+                    value={personCustomServiceInput}
+                    onChange={(e) => setPersonCustomServiceInput(e.target.value)}
+                    placeholder="Nouveau service (ex : QHSE, Commercial…)"
+                    style={{ flex: 1, padding: '7px 10px', borderRadius: '8px', border: '1.5px solid #0097D7', fontSize: '12.5px', color: '#0B2D48' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCreatePersonCustomService}
+                    style={{ padding: '7px 11px', borderRadius: '8px', border: 'none', backgroundColor: '#0097D7', color: '#FFFFFF', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    OK
+                  </button>
+                </div>
+              )}
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
                   Date du prochain point
@@ -2833,39 +3258,76 @@ export default function PlanActionHubView({
                   }}
                 />
               </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
-                <button
-                  type="button"
-                  onClick={() => setAddPersonOpen(false)}
-                  style={{
-                    padding: '8px 13px',
-                    borderRadius: '9px',
-                    border: '1px solid #CBD5E1',
-                    backgroundColor: '#FFFFFF',
-                    color: '#475569',
-                    fontSize: '12.5px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  disabled={creatingPerson}
-                  style={{
-                    padding: '8px 16px',
-                    borderRadius: '9px',
-                    border: 'none',
-                    backgroundColor: '#0B2D48',
-                    color: '#FFFFFF',
-                    fontSize: '12.5px',
-                    fontWeight: 800,
-                    cursor: creatingPerson ? 'wait' : 'pointer',
-                  }}
-                >
-                  {creatingPerson ? 'Ajout…' : 'Ajouter'}
-                </button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginTop: '6px', flexWrap: 'wrap' }}>
+                <div>
+                  {editingPerson &&
+                    (confirmArchivePerson ? (
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                        <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#B91C1C' }}>Archiver ?</span>
+                        <button
+                          type="button"
+                          disabled={creatingPerson}
+                          onClick={() => void handleArchivePerson()}
+                          style={{ padding: '5px 9px', borderRadius: '7px', border: 'none', backgroundColor: '#DC2626', color: '#FFFFFF', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          Oui
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmArchivePerson(false)}
+                          style={{ padding: '5px 8px', borderRadius: '7px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '11.5px', cursor: 'pointer' }}
+                        >
+                          Non
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmArchivePerson(true)}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#B91C1C', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        <Archive size={13} /> Archiver
+                      </button>
+                    ))}
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddPersonOpen(false);
+                      setEditingPerson(null);
+                      setConfirmArchivePerson(false);
+                    }}
+                    style={{
+                      padding: '8px 13px',
+                      borderRadius: '9px',
+                      border: '1px solid #CBD5E1',
+                      backgroundColor: '#FFFFFF',
+                      color: '#475569',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={creatingPerson}
+                    style={{
+                      padding: '8px 16px',
+                      borderRadius: '9px',
+                      border: 'none',
+                      backgroundColor: '#0B2D48',
+                      color: '#FFFFFF',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: creatingPerson ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {creatingPerson ? 'Enregistrement…' : editingPerson ? 'Enregistrer' : 'Ajouter'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
