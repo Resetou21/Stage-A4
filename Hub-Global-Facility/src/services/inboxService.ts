@@ -183,10 +183,10 @@ export async function fetchMondayUsers(monday: any): Promise<MondayDirectoryUser
     }
   };
 
-  // 1. Requête officielle users(kind: non_guests) — schéma classique puis schéma kind/status
+  // 1. Requête officielle users(kind: non_guests) — schéma actuel (kind / status) puis fallback simple
   for (const q of [
-    `query { users(kind: non_guests) { id name email is_view_only is_admin is_pending } }`,
     `query { users(kind: non_guests) { id name email kind status } }`,
+    `query { users(kind: non_guests) { id name email } }`,
   ]) {
     if (mapById.size > 0) break;
     try {
@@ -202,7 +202,6 @@ export async function fetchMondayUsers(monday: any): Promise<MondayDirectoryUser
   if (mapById.size === 0) {
     const boardIds = '5108553085, 5105479748, 1976599627, 5088996108, 5106585240, 5092005027, 5093424499';
     for (const q of [
-      `query { boards(ids: [${boardIds}]) { owners { id name email is_view_only is_admin is_pending } subscribers { id name email is_view_only is_admin is_pending } } }`,
       `query { boards(ids: [${boardIds}]) { owners { id name email kind status } subscribers { id name email kind status } } }`,
       `query { boards(ids: [${boardIds}]) { owners { id name email } subscribers { id name email } } }`,
     ]) {

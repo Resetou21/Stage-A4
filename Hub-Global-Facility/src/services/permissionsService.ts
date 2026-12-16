@@ -354,10 +354,10 @@ export const fetchMondayAccountUsersDetailed = async (
     }
   };
 
-  // 1. Requête officielle users(kind: non_guests) — schéma classique (is_view_only / is_admin / is_pending)
+  // 1. Requête officielle users(kind: non_guests) — schéma actuel (kind / status)
   try {
     const res: any = await monday.api(
-      `query { users(kind: non_guests) { id name email is_view_only is_admin is_pending } }`
+      `query { users(kind: non_guests) { id name email kind status } }`
     );
     if (res?.errors?.length) inspectScopeError(res.errors[0]);
     const list: any[] = res?.data?.users || [];
@@ -366,11 +366,11 @@ export const fetchMondayAccountUsersDetailed = async (
     inspectScopeError(err);
   }
 
-  // 2. Variante schéma récent (kind / status) si la 1ère n'a rien renvoyé
+  // 2. Fallback léger (id / name / email) si le champ kind/status n'est pas autorisé
   if (mapById.size === 0) {
     try {
       const res: any = await monday.api(
-        `query { users(kind: non_guests) { id name email kind status } }`
+        `query { users(kind: non_guests) { id name email } }`
       );
       if (res?.errors?.length) inspectScopeError(res.errors[0]);
       const list: any[] = res?.data?.users || [];
@@ -384,7 +384,6 @@ export const fetchMondayAccountUsersDetailed = async (
   const fallbackBoardIds = `${PERMISSIONS_BOARD_ID}, 5105479748, 1976599627, 5088996108, 5106585240, 5092005027, 5093424499`;
   if (mapById.size === 0) {
     const boardQueries = [
-      `query { boards(ids: [${fallbackBoardIds}]) { owners { id name email is_view_only is_admin is_pending } subscribers { id name email is_view_only is_admin is_pending } } }`,
       `query { boards(ids: [${fallbackBoardIds}]) { owners { id name email kind status } subscribers { id name email kind status } } }`,
       `query { boards(ids: [${fallbackBoardIds}]) { owners { id name email } subscribers { id name email } } }`,
     ];

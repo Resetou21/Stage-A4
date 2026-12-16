@@ -632,26 +632,27 @@ async function fetchLiveMondayDirectory(monday: any): Promise<PlanActionDirector
       return;
     }
     if (!map.has(id)) {
-      const thumb = String(u.photo_thumb || u.photo_small || '').trim();
-      const isInitialsOnly = thumb.includes('user_photo_initials');
       map.set(id, {
         id,
         name: prettifyMondayUserName(rawName, email),
         rawMondayName: rawName,
         email,
         title: String(u.title || '').trim() || undefined,
-        photoThumb: thumb && !isInitialsOnly ? thumb : undefined,
       });
     }
   };
 
-  try {
-    const res: any = await monday.api(
-      `query { users(kind: non_guests) { id name email title photo_thumb status } }`
-    );
-    (res?.data?.users || []).forEach(add);
-  } catch {
-    // fallback ci-dessous
+  for (const q of [
+    `query { users(kind: non_guests) { id name email title status } }`,
+    `query { users(kind: non_guests) { id name email } }`,
+  ]) {
+    if (map.size > 0) break;
+    try {
+      const res: any = await monday.api(q);
+      (res?.data?.users || []).forEach(add);
+    } catch {
+      // fallback ci-dessous
+    }
   }
 
   if (map.size === 0) {
@@ -673,8 +674,8 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
             id
             settings_str
           }
-          owners { id name email photo_thumb }
-          subscribers { id name email photo_thumb }
+          owners { id name email }
+          subscribers { id name email }
           items_page(limit: 250) {
             cursor
             items {
@@ -779,13 +780,11 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
     const id = String(u.id);
     if (!subMap.has(id)) {
       const email = String(u.email || '').trim();
-      const thumb = String(u.photo_thumb || '').trim();
       subMap.set(id, {
         id,
         name: prettifyMondayUserName(String(u.name || '').trim(), email),
         rawMondayName: String(u.name || '').trim(),
         email,
-        photoThumb: thumb && !thumb.includes('user_photo_initials') ? thumb : undefined,
       });
     }
   }

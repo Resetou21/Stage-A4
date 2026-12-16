@@ -450,7 +450,6 @@ export default function App() {
   // Chargement identité utilisateur EN DIRECT (zéro cache partagé entre comptes sur le même PC)
   const loadUserIdentity = async () => {
     const meQueries = [
-      `query { me { id name email is_view_only is_admin } }`,
       `query { me { id name email kind } }`,
       `query { me { id name email } }`,
     ];
