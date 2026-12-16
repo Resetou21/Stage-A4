@@ -98,6 +98,72 @@ function dotColor(kind: string): string {
   return '#94A3B8';
 }
 
+function formatClickedLinkLabel(rawUrl: string): { label: string; isTracker: boolean } {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return { label: 'Ouvrir le lien', isTracker: false };
+  try {
+    const u = new URL(clean);
+    const host = u.hostname.replace(/^www\./i, '');
+    const isTracker =
+      /sendibt\d*\.com$/i.test(host) ||
+      /sib\.link$/i.test(host) ||
+      (/brevo\.com$/i.test(host) && u.pathname.startsWith('/tr/')) ||
+      u.pathname.startsWith('/tr/mr/') ||
+      u.pathname.startsWith('/tr/cl/');
+    if (isTracker) {
+      return { label: 'Ouvrir le lien cliqué', isTracker: true };
+    }
+    const path = u.pathname && u.pathname !== '/' ? u.pathname.replace(/\/$/, '') : '';
+    const full = `${host}${path}`;
+    return {
+      label: full.length > 42 ? `${full.slice(0, 40)}…` : full,
+      isTracker: false,
+    };
+  } catch {
+    return {
+      label: clean.length > 42 ? `${clean.slice(0, 40)}…` : clean,
+      isTracker: false,
+    };
+  }
+}
+
+function renderClickedLinkButton(rawUrl: string) {
+  const { label, isTracker } = formatClickedLinkLabel(rawUrl);
+  return (
+    <div style={{ marginTop: '5px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+      <a
+        href={rawUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={rawUrl}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '6px',
+          padding: '4px 10px',
+          borderRadius: '8px',
+          backgroundColor: '#EBF6FC',
+          border: '1px solid #BAE6FD',
+          color: '#0B2D48',
+          fontSize: '11.5px',
+          fontWeight: 800,
+          textDecoration: 'none',
+          maxWidth: '100%',
+        }}
+      >
+        <Link2 size={12} color="#0097D7" style={{ flexShrink: 0 }} />
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+        <ExternalLink size={11} color="#0097D7" style={{ flexShrink: 0 }} />
+      </a>
+      {isTracker && (
+        <span style={{ fontSize: '10.5px', color: '#94A3B8', fontWeight: 600 }}>
+          Lien tracké Brevo
+        </span>
+      )}
+    </div>
+  );
+}
+
 export default function BrevoContactHistoryModal({
   contact,
   onClose,
@@ -316,7 +382,7 @@ export default function BrevoContactHistoryModal({
           }}
         >
           {/* COLONNE GAUCHE : PRÉFÉRENCES + INFOS + PERSONNALISATION EMAIL 1 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxWidth: '340px', width: '100%' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxWidth: '340px', width: '100%', position: 'sticky', top: 0, alignSelf: 'start' }}>
             {/* Préférences / Statut */}
             <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '14px', padding: '14px' }}>
               <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', color: '#64748B', marginBottom: '8px' }}>
@@ -737,14 +803,7 @@ export default function BrevoContactHistoryModal({
                                           <Clock size={10} /> {formatDateTimeFr(ev.date)}
                                         </span>
                                       </div>
-                                      {ev.link && (
-                                        <div style={{ fontSize: '11.5px', color: '#0097D7', marginTop: '2px', wordBreak: 'break-all', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                          <Link2 size={11} />
-                                          <a href={ev.link} target="_blank" rel="noreferrer" style={{ color: '#0097D7' }}>
-                                            {ev.link}
-                                          </a>
-                                        </div>
-                                      )}
+                                      {ev.link && renderClickedLinkButton(ev.link)}
                                     </div>
                                   ))}
                                 </div>
@@ -841,14 +900,7 @@ export default function BrevoContactHistoryModal({
                               </span>
                             )}
                           </div>
-                          {ev.link && (
-                            <div style={{ fontSize: '11.5px', color: '#0097D7', marginTop: '3px', wordBreak: 'break-all', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                              <Link2 size={11} />
-                              <a href={ev.link} target="_blank" rel="noreferrer" style={{ color: '#0097D7' }}>
-                                {ev.link}
-                              </a>
-                            </div>
-                          )}
+                          {ev.link && renderClickedLinkButton(ev.link)}
                           <div style={{ fontSize: '11px', color: '#64748B', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                             <Clock size={10} />
                             <span>{formatDateTimeFr(ev.date)}</span>

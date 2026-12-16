@@ -7,6 +7,7 @@ import { prospectionRouter, runDueProspectionSteps } from './routes/prospection'
 import { troussesPublicRouter } from './routes/troussesPublic';
 import { sanitairePublicRouter } from './routes/sanitairePublic';
 import { chantiersNewBadgeRouter } from './routes/chantiersNewBadge';
+import { chantiersEmailSanitizerRouter } from './routes/chantiersEmailSanitizer';
 import { indicateursClientsRouter, triggerAutoMonthlySnapshotIfNeeded } from './routes/indicateursClients';
 import { whatsappWebhookRouter } from './routes/whatsappWebhook';
 import { logger } from './utils/logger';
@@ -67,6 +68,9 @@ export function createApp() {
 
   // Nettoyage automatique du badge 🆕 sur Tableau complet chantier (J+90)
   app.use(chantiersNewBadgeRouter);
+
+  // Auto-découpage des e-mails collés (import Woneet / copier-coller) sur Tableau complet chantier
+  app.use(chantiersEmailSanitizerRouter);
 
   // Snapshot mensuel 100 % automatique Clients 3🌟 / 2🌟 / 1🌟 / 🙁 -> M-suivi données clients (5091671233)
   app.use(indicateursClientsRouter);
