@@ -2243,10 +2243,10 @@ function renderSanitaireHtml(initialCode: string): string {
         <div id="antiDoubleBox" class="callout c-red hidden"></div>
       </div>
 
-      <!-- SUIVI DU DERNIER SCAN & INCIDENTS OUVERTS -->
+      <!-- INCIDENTS OUVERTS À SUIVRE / CLÔTURER -->
       <div id="veilleCard" class="veille-card hidden">
         <div class="veille-head">
-          <div class="veille-title">📌 Suivi du dernier scan &amp; Incidents ouverts</div>
+          <div class="veille-title">⚠️ Incidents ouverts</div>
           <span class="badge b-orange" id="veilleCountBadge">0</span>
         </div>
         <div id="veilleList"></div>
@@ -3016,22 +3016,19 @@ function renderSanitaireHtml(initialCode: string): string {
         }
       });
 
-      const lastPassHasNote =
-        lastPass && ((lastPass.anomalies && lastPass.anomalies !== 'RAS') || lastPass.commentaire);
-
-      const totalEntries = openAnoms.length + (openAnoms.length === 0 && lastPassHasNote ? 1 : 0);
-      if (totalEntries === 0) {
+      // La carte jaune affiche UNIQUEMENT les incidents ouverts (zéro doublon avec "Dernier passage")
+      if (openAnoms.length === 0) {
         $('veilleCard').classList.add('hidden');
         return;
       }
 
-      $('veilleCountBadge').textContent = totalEntries + (totalEntries > 1 ? ' suivis' : ' suivi');
+      $('veilleCountBadge').textContent = openAnoms.length + (openAnoms.length > 1 ? ' incidents' : ' incident');
       const htmlParts = [];
 
       for (const a of openAnoms) {
         const isResolved = state.resolvedAnomalyIds.has(a.id);
         const dayTag = a.isToday
-          ? '<span class="badge b-blue">Dernier scan · Aujourd’hui ' + esc(a.heure) + '</span>'
+          ? '<span class="badge b-blue">Aujourd’hui ' + esc(a.heure) + '</span>'
           : a.isYesterday
             ? '<span class="badge b-orange">Hier · ' + esc(a.displayDate) + '</span>'
             : '<span class="badge b-red">Depuis le ' + esc(a.displayDate) + '</span>';
@@ -3055,20 +3052,6 @@ function renderSanitaireHtml(initialCode: string): string {
                   '</button>'
                 : '<span class="badge b-purple" style="flex-shrink:0;">Voir 🎨 Tag</span>') +
             '</div>' +
-          '</div>'
-        );
-      }
-
-      if (lastPassHasNote && openAnoms.length === 0) {
-        const lbl = lastPass.isToday
-          ? 'Dernier scan (Aujourd’hui · ' + lastPass.heure + ')'
-          : lastPass.isYesterday
-            ? 'Dernier scan (Hier · ' + lastPass.displayDate + ' ' + lastPass.heure + ')'
-            : 'Dernier scan (' + lastPass.displayDate + ' · ' + lastPass.heure + ')';
-        htmlParts.push(
-          '<div class="veille-item">' +
-            '<div style="font-size:11.5px;font-weight:800;color:#B45309;margin-bottom:3px;">🕒 ' + esc(lbl) + ' · ' + esc(lastPass.salarie || '—') + '</div>' +
-            '<div style="font-size:13px;font-weight:700;color:#0B2D48;">' + esc(lastPass.anomalies !== 'RAS' ? lastPass.anomalies : '') + (lastPass.commentaire ? (lastPass.anomalies !== 'RAS' ? ' — ' : '') + esc(lastPass.commentaire) : '') + '</div>' +
           '</div>'
         );
       }
@@ -3137,9 +3120,27 @@ function renderSanitaireHtml(initialCode: string): string {
           $('consigneBox').innerHTML = '<strong>📌 Consigne Émilie :</strong> ' + esc(s.consigne);
           $('consigneBox').classList.remove('hidden');
         }
-        if (s.dernierPassage || s.remarqueDernier) {
-          $('lastPassBox').innerHTML = '<strong>🕒 Dernier passage :</strong> ' + esc(s.dernierPassage || '—') +
-            (s.remarqueDernier ? '<br/><span style="opacity:0.9;">Note : ' + esc(s.remarqueDernier) + '</span>' : '');
+        const hasOpenIncidents = Array.isArray(data.openAnomalies) && data.openAnomalies.length > 0;
+        const lastPass = data.lastPassage || null;
+        if (s.dernierPassage || lastPass) {
+          // Format 1 ligne compacte sans répéter les anomalies déjà listées dans la carte "Incidents ouverts"
+          let summaryText = s.dernierPassage || '—';
+          if (hasOpenIncidents) {
+            summaryText = summaryText
+              .replace(/\s*·\s*(Anomalie|Fermé|Tag)\b/gi, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+          }
+          const freeComment = lastPass && lastPass.commentaire ? String(lastPass.commentaire).trim() : '';
+          const fallbackNote =
+            !hasOpenIncidents && s.remarqueDernier && !/^RAS\b/i.test(s.remarqueDernier.trim())
+              ? s.remarqueDernier.trim()
+              : '';
+          const noteToDisplay = hasOpenIncidents ? freeComment : (freeComment || fallbackNote);
+
+          $('lastPassBox').innerHTML =
+            '<strong>🕒 Dernier passage :</strong> ' + esc(summaryText) +
+            (noteToDisplay ? '<br/><span style="opacity:0.9;">💬 ' + esc(noteToDisplay) + '</span>' : '');
           $('lastPassBox').classList.remove('hidden');
         }
         if (data.recentScanWarning) {
