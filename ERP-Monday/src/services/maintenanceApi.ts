@@ -295,6 +295,43 @@ export function parsePiecesChangees(rawText?: string, fallbackDate?: string): Pi
   return out;
 }
 
+/**
+ * Extrait une date saisie à la main (ex: "05/12/2026", "5/12/26", "2026-12-05")
+ * depuis le texte tapé par le technicien. Si aucune date n'est saisie, utilise fallbackDate.
+ */
+export function extractManualPieceEntry(rawInput: string, fallbackDate: string): PieceChangeeEntry | null {
+  const trimmed = (rawInput || '').trim();
+  if (!trimmed) return null;
+
+  let detectedDate = fallbackDate;
+  let pieceLabel = trimmed;
+
+  const frMatch = trimmed.match(/(?:\(\s*)?(?:le\s+)?(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})(?:\s*\))?/i);
+  const isoMatch = trimmed.match(/(?:\(\s*)?(\d{4})-(\d{2})-(\d{2})(?:\s*\))?/);
+
+  if (isoMatch) {
+    const [, y, m, d] = isoMatch;
+    if (Number(m) >= 1 && Number(m) <= 12 && Number(d) >= 1 && Number(d) <= 31) {
+      detectedDate = `${y}-${m}-${d}`;
+      pieceLabel = trimmed.replace(isoMatch[0], ' ').replace(/^[\s\-|:]+|[\s\-|:]+$/g, '').replace(/\s{2,}/g, ' ').trim();
+    }
+  } else if (frMatch) {
+    const dayNum = Number(frMatch[1]);
+    const monthNum = Number(frMatch[2]);
+    let yearStr = frMatch[3];
+    if (yearStr.length === 2) yearStr = `20${yearStr}`;
+    if (monthNum >= 1 && monthNum <= 12 && dayNum >= 1 && dayNum <= 31 && yearStr.length === 4) {
+      detectedDate = `${yearStr}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+      pieceLabel = trimmed.replace(frMatch[0], ' ').replace(/^[\s\-|:]+|[\s\-|:]+$/g, '').replace(/\s{2,}/g, ' ').trim();
+    }
+  }
+
+  return {
+    piece: pieceLabel || trimmed,
+    date: detectedDate,
+  };
+}
+
 export interface FicheControleSubmission {
   machineId: string;
   machineName: string;

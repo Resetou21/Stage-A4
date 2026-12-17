@@ -35,6 +35,7 @@ import {
   ReferentielPoint,
   RealisedControle,
   PieceChangeeEntry,
+  extractManualPieceEntry,
   SalarieOption,
   filterPointsByMachineType,
   submitFicheControle,
@@ -146,7 +147,7 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
   const [evaluations, setEvaluations] = useState<Record<string, 'OK' | 'Moyen' | 'NC'>>({});
   const [ncActions, setNcActions] = useState<Record<string, string>>({});
   const [heuresCompteur, setHeuresCompteur] = useState<number | undefined>(undefined);
-  // Pièces changées (saisie + curseur de date) au début de la fiche de contrôle
+  // Pièces changées (saisie simple + détection auto si date tapée à la main) au début de la fiche de contrôle
   const getIsoDateDaysAgo = (daysAgo: number): string => {
     const d = new Date();
     d.setDate(d.getDate() - Math.max(0, Math.round(daysAgo)));
@@ -157,7 +158,6 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
   };
   const [piecesChangeesList, setPiecesChangeesList] = useState<PieceChangeeEntry[]>([]);
   const [newPieceInput, setNewPieceInput] = useState<string>('');
-  const [newPieceDate, setNewPieceDate] = useState<string>(() => getIsoDateDaysAgo(0));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -303,21 +303,16 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
     return { pct, color: '#D66927', bg: '#FFF1E8', border: '#F5B084', tag: 'Ancien' };
   };
 
-  const currentPieceDaysAgo = computeDaysSince(newPieceDate);
-  const currentPieceSliderValue = Math.min(90, currentPieceDaysAgo);
-
   const handleAddPieceChangee = () => {
-    const clean = newPieceInput.trim();
-    if (!clean) return;
-    const dateVal = newPieceDate || inspectionDate || getIsoDateDaysAgo(0);
-    setPiecesChangeesList((prev) => [...prev, { piece: clean, date: dateVal }]);
+    const parsed = extractManualPieceEntry(newPieceInput, inspectionDate || getIsoDateDaysAgo(0));
+    if (!parsed) return;
+    setPiecesChangeesList((prev) => [...prev, parsed]);
     setNewPieceInput('');
   };
 
   useEffect(() => {
     setPiecesChangeesList([]);
     setNewPieceInput('');
-    setNewPieceDate(getIsoDateDaysAgo(0));
   }, [selectedMachineId]);
 
   // Type, site, N° de série et descriptif de la machine sélectionnée
@@ -515,11 +510,10 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
     const trimmedNote = remarquesTerrain.trim();
     const shouldNotifySecteur = notifierResponsable || decisionFinale === 'A voir animatrice';
 
+    const pendingManualPiece = extractManualPieceEntry(newPieceInput, inspectionDate || getIsoDateDaysAgo(0));
     const finalPiecesChangees: PieceChangeeEntry[] = [
       ...piecesChangeesList,
-      ...(newPieceInput.trim()
-        ? [{ piece: newPieceInput.trim(), date: newPieceDate || inspectionDate }]
-        : []),
+      ...(pendingManualPiece ? [pendingManualPiece] : []),
     ];
 
     const submission: FicheControleSubmission = {
@@ -593,7 +587,6 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
         setHeuresCompteur(undefined);
         setPiecesChangeesList([]);
         setNewPieceInput('');
-        setNewPieceDate(getIsoDateDaysAgo(0));
         setCategorieIntervention('Contrôle simple');
         setShowAllPoints(false);
         setProprete('Propre');
@@ -1059,7 +1052,7 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
                         Pièces changées sur cette machine
                       </div>
                       <div style={{ fontSize: '11.5px', color: '#4E7694' }}>
-                        Notez les pièces remplacées et la date : elles resteront visibles au prochain contrôle.
+                        Notez la pièce changée (et la date à la main si besoin) : elle restera visible au prochain contrôle.
                       </div>
                     </div>
                   </div>
@@ -1081,16 +1074,16 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
                   )}
                 </div>
 
-                {/* Saisie d'une nouvelle pièce changée */}
+                {/* Saisie simple d'une pièce changée (date tapée à la main ou date du contrôle par défaut) */}
                 <div
                   style={{
                     backgroundColor: '#F4F9FC',
                     border: '1px solid #D9EAF4',
                     borderRadius: '11px',
-                    padding: '11px 12px',
+                    padding: '10px 12px',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: '10px',
+                    gap: '8px',
                   }}
                 >
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -1104,7 +1097,7 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
                           handleAddPieceChangee();
                         }
                       }}
-                      placeholder="Ex : Bavette arrière, Brosse cylindrique, Batterie 24V, Flexible…"
+                      placeholder="Ex : Bavette arrière 05/12/2026, Brosse cylindrique, Batterie 24V…"
                       style={{
                         flex: '1 1 220px',
                         padding: '9px 12px',
@@ -1138,114 +1131,6 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
                     >
                       <Plus size={14} /> Ajouter
                     </button>
-                  </div>
-
-                  {/* Curseur interactif + date exacte pour indiquer quand la pièce a été changée */}
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '6px',
-                      paddingTop: '2px',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        flexWrap: 'wrap',
-                        gap: '6px',
-                      }}
-                    >
-                      <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#3989B7', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                        <Clock size={13} color="#39A9DC" />
-                        Quand a-t-elle été changée ?
-                      </span>
-                      <span
-                        style={{
-                          fontSize: '11.5px',
-                          fontWeight: 800,
-                          color: '#1B4565',
-                          backgroundColor: '#FFFFFF',
-                          border: '1px solid #C6DCEB',
-                          borderRadius: '999px',
-                          padding: '2px 9px',
-                        }}
-                      >
-                        {formatDaysAgoLabel(currentPieceDaysAgo)} · {formatFrDateShort(newPieceDate)}
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                      <div style={{ flex: '1 1 200px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#059669', whiteSpace: 'nowrap' }}>Auj.</span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={90}
-                          step={1}
-                          value={currentPieceSliderValue}
-                          onChange={(e) => setNewPieceDate(getIsoDateDaysAgo(Number(e.target.value)))}
-                          aria-label="Curseur date de changement de pièce"
-                          style={{
-                            flex: 1,
-                            accentColor: '#39A9DC',
-                            cursor: 'pointer',
-                            height: '6px',
-                          }}
-                        />
-                        <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#D66927', whiteSpace: 'nowrap' }}>-90 j</span>
-                      </div>
-
-                      <input
-                        type="date"
-                        value={newPieceDate}
-                        max={getIsoDateDaysAgo(0)}
-                        onChange={(e) => {
-                          if (e.target.value) setNewPieceDate(e.target.value);
-                        }}
-                        style={{
-                          padding: '5px 8px',
-                          borderRadius: '8px',
-                          border: '1px solid #C6DCEB',
-                          backgroundColor: '#FFFFFF',
-                          fontSize: '12px',
-                          fontWeight: 700,
-                          color: '#1B4565',
-                        }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
-                      {[
-                        { label: "Aujourd'hui", days: 0 },
-                        { label: 'Hier', days: 1 },
-                        { label: 'Il y a 7 j', days: 7 },
-                        { label: 'Il y a 1 mois', days: 30 },
-                      ].map((preset) => {
-                        const isActive = currentPieceDaysAgo === preset.days;
-                        return (
-                          <button
-                            key={preset.label}
-                            type="button"
-                            onClick={() => setNewPieceDate(getIsoDateDaysAgo(preset.days))}
-                            style={{
-                              padding: '3px 9px',
-                              borderRadius: '999px',
-                              border: `1px solid ${isActive ? '#39A9DC' : '#C6DCEB'}`,
-                              backgroundColor: isActive ? '#39A9DC' : '#FFFFFF',
-                              color: isActive ? '#FFFFFF' : '#3989B7',
-                              fontSize: '11px',
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {preset.label}
-                          </button>
-                        );
-                      })}
-                    </div>
                   </div>
 
                   {/* Pièces ajoutées sur ce contrôle */}
@@ -1291,13 +1176,9 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
                   )}
                 </div>
 
-                {/* Historique des pièces déjà changées sur cette machine (avec curseur visuel d'ancienneté) */}
-                <div style={{ marginTop: '10px' }}>
-                  {selectedMachineReplacedParts.length === 0 ? (
-                    <div style={{ fontSize: '11.5px', color: '#64748B', fontStyle: 'italic' }}>
-                      Aucune pièce changée enregistrée précédemment sur cette machine.
-                    </div>
-                  ) : (
+                {/* Historique des pièces déjà changées sur cette machine (affiché dès qu'au moins 1 pièce a été enregistrée) */}
+                {selectedMachineReplacedParts.length > 0 && (
+                  <div style={{ marginTop: '10px' }}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '175px', overflowY: 'auto' }}>
                       {selectedMachineReplacedParts.map((item, idx) => {
                         const days = computeDaysSince(item.date);
@@ -1374,8 +1255,8 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
                         );
                       })}
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
 
               {/* Historique des contrôles techniques effectués sur cette machine */}

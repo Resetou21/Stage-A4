@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   serializePiecesChangees,
   parsePiecesChangees,
+  extractManualPieceEntry,
   type PieceChangeeEntry,
 } from '../src/services/maintenanceApi';
 
@@ -45,3 +46,24 @@ test('serializePiecesChangees ignores blank entries and empty arrays', () => {
     'Suceur avant'
   );
 });
+
+test('extractManualPieceEntry extracts manual FR/ISO dates or falls back cleanly', () => {
+  assert.deepEqual(
+    extractManualPieceEntry('Bavette arrière 05/12/2026', '2026-12-17'),
+    { piece: 'Bavette arrière', date: '2026-12-05' }
+  );
+  assert.deepEqual(
+    extractManualPieceEntry('5/11/26 - Batterie 24V', '2026-12-17'),
+    { piece: 'Batterie 24V', date: '2026-11-05' }
+  );
+  assert.deepEqual(
+    extractManualPieceEntry('Brosse cylindrique (le 10/12/2026)', '2026-12-17'),
+    { piece: 'Brosse cylindrique', date: '2026-12-10' }
+  );
+  assert.deepEqual(
+    extractManualPieceEntry('Flexible aspiration', '2026-12-17'),
+    { piece: 'Flexible aspiration', date: '2026-12-17' }
+  );
+  assert.equal(extractManualPieceEntry('   ', '2026-12-17'), null);
+});
+
