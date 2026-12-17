@@ -908,7 +908,7 @@ export default function BrevoCampaignsGroupsPanel({
   const [resultsData, setResultsData] = useState<CampaignResultsPayload | null>(null);
   const [loadingResults, setLoadingResults] = useState(false);
   const [recipientFilter, setRecipientFilter] = useState<
-    'all' | 'clicked' | 'opened' | 'delivered' | 'unsubscribed' | 'soft_bounce' | 'hard_bounce' | 'callback'
+    'all' | 'pending' | 'clicked' | 'opened' | 'delivered' | 'unsubscribed' | 'soft_bounce' | 'hard_bounce' | 'callback'
   >('all');
   const [recipientSearch, setRecipientSearch] = useState('');
 
@@ -1433,10 +1433,64 @@ export default function BrevoCampaignsGroupsPanel({
     });
   }, [campaigns, campStatusFilter, campSearch, parcoursById]);
 
+  // Liste complète de TOUS les contacts de la campagne (envoyés/suivis + encore à envoyer + désabonnés Brevo exclus d'office)
+  const allCampaignRows = useMemo(() => {
+    if (!resultsData) return [] as Array<CampaignRecipientState & { _pending?: boolean; _preExcluded?: boolean }>;
+    const byEmail = new Map<string, CampaignRecipientState & { _pending?: boolean; _preExcluded?: boolean }>();
+
+    for (const r of resultsData.recipients) {
+      const k = String(r.email || '').trim().toLowerCase();
+      if (k) byEmail.set(k, r);
+    }
+
+    const camp = resultsData.campaign;
+    const rawMembers: GroupContactEntry[] = [];
+    for (const gid of camp.groupIds || []) {
+      const grp = groupsById.get(gid);
+      if (grp?.members?.length) rawMembers.push(...grp.members);
+    }
+    if (Array.isArray(camp.manualContacts)) {
+      rawMembers.push(...camp.manualContacts);
+    }
+
+    for (const m of rawMembers) {
+      const k = String(m.email || '').trim().toLowerCase();
+      if (!k || byEmail.has(k)) continue;
+      const isUnsub = Boolean(unsubscribedMap[k]);
+      byEmail.set(k, {
+        email: k,
+        name: m.name,
+        company: m.company,
+        phone: m.phone,
+        ville: m.ville,
+        animateur: m.animateur,
+        sourceBoardId: m.sourceBoardId,
+        sourceItemId: m.sourceItemId,
+        goActive: false,
+        stepStates: {},
+        unsubscribed: isUnsub,
+        _pending: !isUnsub,
+        _preExcluded: isUnsub,
+      });
+    }
+
+    return Array.from(byEmail.values());
+  }, [resultsData, groupsById, unsubscribedMap]);
+
+  const pendingCountInRows = useMemo(
+    () => allCampaignRows.filter((r) => Boolean(r._pending)).length,
+    [allCampaignRows]
+  );
+
+  const unsubCountInRows = useMemo(
+    () => allCampaignRows.filter((r) => Boolean(r.unsubscribed)).length,
+    [allCampaignRows]
+  );
+
   const filteredRecipients = useMemo(() => {
-    if (!resultsData) return [];
     const q = recipientSearch.trim().toLowerCase();
-    return resultsData.recipients.filter((r) => {
+    return allCampaignRows.filter((r) => {
+      if (recipientFilter === 'pending' && !r._pending) return false;
       if (recipientFilter === 'clicked' && !r.clicked) return false;
       if (recipientFilter === 'opened' && !r.opened) return false;
       if (recipientFilter === 'delivered' && !r.delivered) return false;
@@ -1450,7 +1504,7 @@ export default function BrevoCampaignsGroupsPanel({
       }
       return true;
     });
-  }, [resultsData, recipientFilter, recipientSearch]);
+  }, [allCampaignRows, recipientFilter, recipientSearch]);
 
   const jumpToRecipientsWithFilter = useCallback(
     (filter: 'delivered' | 'opened' | 'clicked' | 'unsubscribed' | 'soft_bounce' | 'hard_bounce') => {
@@ -2745,11 +2799,14 @@ export default function BrevoCampaignsGroupsPanel({
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                     {(
                       [
-                        { id: 'all', label: `Tous (${resultsData.recipients.length})` },
+                        { id: 'all', label: `Tous (${allCampaignRows.length})` },
+                        ...(pendingCountInRows > 0
+                          ? [{ id: 'pending' as const, label: `⏳ À envoyer (${pendingCountInRows})` }]
+                          : []),
                         { id: 'delivered', label: `Délivrés (${st.delivered})` },
                         { id: 'opened', label: `Ouverts (${st.opened})` },
                         { id: 'clicked', label: `🔥 Cliqués (${st.clicked})` },
-                        { id: 'unsubscribed', label: `⚠️ Désabonnés (${st.unsubscribed})` },
+                        { id: 'unsubscribed', label: `⚠️ Désabonnés (${Math.max(st.unsubscribed, unsubCountInRows)})` },
                         ...((st.softBounces ?? 0) > 0
                           ? [{ id: 'soft_bounce' as const, label: `Soft bounces (${st.softBounces})` }]
                           : []),
@@ -2793,27 +2850,27 @@ export default function BrevoCampaignsGroupsPanel({
 
                 {filteredRecipients.length === 0 ? (
                   <div style={{ padding: '28px', textAlign: 'center', fontSize: '12.5px', color: '#64748B' }}>
-                    {resultsData.recipients.length === 0
-                      ? 'Aucun envoi encore lancé sur cette campagne. Testez 1 mail ou cliquez sur « Lancer » ci-dessus.'
+                    {allCampaignRows.length === 0
+                      ? 'Aucun destinataire associé à cette campagne.'
                       : 'Aucun contact ne correspond à ce filtre.'}
                   </div>
                 ) : (
-                  <div style={{ overflowX: 'auto', border: '1px solid #E2EEF6', borderRadius: '12px' }}>
+                  <div style={{ maxHeight: '540px', overflowY: 'auto', overflowX: 'auto', border: '1px solid #E2EEF6', borderRadius: '12px' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                      <thead>
+                      <thead style={{ position: 'sticky', top: 0, zIndex: 2 }}>
                         <tr style={{ backgroundColor: '#F4F9FC', color: '#1B4565', textAlign: 'left' }}>
-                          <th style={{ padding: '9px 12px' }}>Contact / Société</th>
+                          <th style={{ padding: '9px 12px' }}>Contact / Société ({filteredRecipients.length})</th>
                           <th style={{ padding: '9px 12px' }}>Statut Brevo</th>
                           <th style={{ padding: '9px 12px' }}>Quand je rappelle (Commercial)</th>
                           <th style={{ padding: '9px 12px', textAlign: 'right' }}>Détail</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredRecipients.slice(0, 250).map((r) => {
+                        {filteredRecipients.map((r) => {
                           const totalOpens = Object.values(r.stepStates || {}).reduce((s, x) => s + (x.openCount || 0), 0);
                           const totalClicks = Object.values(r.stepStates || {}).reduce((s, x) => s + (x.clickCount || 0), 0);
                           return (
-                            <tr key={r.email} style={{ borderTop: '1px solid #EEF5FA' }}>
+                            <tr key={r.email} style={{ borderTop: '1px solid #EEF5FA', backgroundColor: r._preExcluded ? '#FFFBFB' : '#FFFFFF' }}>
                               <td style={{ padding: '9px 12px' }}>
                                 <div style={{ fontWeight: 800, color: '#1B4565' }}>{r.company || r.name || r.email}</div>
                                 <div style={{ fontSize: '11px', color: '#3989B7' }}>
@@ -2827,9 +2884,17 @@ export default function BrevoCampaignsGroupsPanel({
                                   <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#B91C1C' }}>
                                     🚫 Plainte spam
                                   </span>
+                                ) : r._preExcluded ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#B91C1C' }}>
+                                    🔒 Désabonné Brevo (exclu)
+                                  </span>
                                 ) : r.unsubscribed ? (
                                   <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#B91C1C' }}>
                                     ⚠️ Désabonné
+                                  </span>
+                                ) : r._pending ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FEF3DF', color: '#9A4312' }}>
+                                    ⏳ À envoyer
                                   </span>
                                 ) : r.hardBounced ? (
                                   <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#991B1B' }}>
@@ -2858,44 +2923,50 @@ export default function BrevoCampaignsGroupsPanel({
                                 )}
                               </td>
                               <td style={{ padding: '9px 12px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                  <input
-                                    type="date"
-                                    value={r.callbackDate || ''}
-                                    disabled={savingCallbackEmail === r.email}
-                                    onChange={(e) => void handleSaveCallback(r, { callbackDate: e.target.value })}
-                                    style={{
-                                      height: '30px',
-                                      padding: '0 7px',
-                                      borderRadius: '8px',
-                                      border: '1px solid #C6DCEB',
-                                      fontSize: '11.5px',
-                                      fontWeight: 700,
-                                      color: '#1B4565',
-                                    }}
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={savingCallbackEmail === r.email}
-                                    onClick={() => void handleSaveCallback(r, { callbackDone: !r.callbackDone })}
-                                    style={{
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: '4px',
-                                      padding: '4px 9px',
-                                      borderRadius: '8px',
-                                      border: `1px solid ${r.callbackDone ? '#059669' : '#CBD5E1'}`,
-                                      backgroundColor: r.callbackDone ? '#DCFCE7' : '#FFFFFF',
-                                      color: r.callbackDone ? '#047857' : '#475569',
-                                      fontSize: '11px',
-                                      fontWeight: 800,
-                                      cursor: 'pointer',
-                                    }}
-                                  >
-                                    {r.callbackDone ? <Check size={12} /> : <Phone size={11} />}
-                                    {r.callbackDone ? 'Rappelé' : 'À rappeler'}
-                                  </button>
-                                </div>
+                                {r._pending || r._preExcluded ? (
+                                  <span style={{ fontSize: '11px', color: '#94A3B8', fontStyle: 'italic' }}>
+                                    {r._preExcluded ? 'Exclu automatiquement' : 'Disponible après envoi'}
+                                  </span>
+                                ) : (
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                    <input
+                                      type="date"
+                                      value={r.callbackDate || ''}
+                                      disabled={savingCallbackEmail === r.email}
+                                      onChange={(e) => void handleSaveCallback(r, { callbackDate: e.target.value })}
+                                      style={{
+                                        height: '30px',
+                                        padding: '0 7px',
+                                        borderRadius: '8px',
+                                        border: '1px solid #C6DCEB',
+                                        fontSize: '11.5px',
+                                        fontWeight: 700,
+                                        color: '#1B4565',
+                                      }}
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={savingCallbackEmail === r.email}
+                                      onClick={() => void handleSaveCallback(r, { callbackDone: !r.callbackDone })}
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px',
+                                        padding: '4px 9px',
+                                        borderRadius: '8px',
+                                        border: `1px solid ${r.callbackDone ? '#059669' : '#CBD5E1'}`,
+                                        backgroundColor: r.callbackDone ? '#DCFCE7' : '#FFFFFF',
+                                        color: r.callbackDone ? '#047857' : '#475569',
+                                        fontSize: '11px',
+                                        fontWeight: 800,
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      {r.callbackDone ? <Check size={12} /> : <Phone size={11} />}
+                                      {r.callbackDone ? 'Rappelé' : 'À rappeler'}
+                                    </button>
+                                  </div>
+                                )}
                               </td>
                               <td style={{ padding: '9px 12px', textAlign: 'right' }}>
                                 {onOpenContactHistory && (

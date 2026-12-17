@@ -41,6 +41,7 @@ import {
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import HubTabBar, { HubTabItem } from './HubTabBar';
 import ProspectionCampaignsView from './ProspectionCampaignsView';
+import BrevoCampaignsGroupsPanel from './BrevoCampaignsGroupsPanel';
 import {
   CaDonutChart,
   GainsLossesBarChart,
@@ -117,6 +118,8 @@ export default function CommercialHubView({
   const [hubMode, setHubMode] = useState<'portefeuille' | 'prospection'>(() =>
     enableProspectionTab && initialSection === 'prospection' ? 'prospection' : 'portefeuille'
   );
+  const [prospectionSubTab, setProspectionSubTab] = useState<'campaigns' | 'groups' | 'prospects'>('campaigns');
+  const [prospectionToast, setProspectionToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [activeNavTab, setActiveNavTab] = useState<string>(() =>
     enableProspectionTab && initialSection === 'prospection'
       ? 'prospection'
@@ -861,7 +864,74 @@ export default function CommercialHubView({
       />
 
       {enableProspectionTab && hubMode === 'prospection' ? (
-        <ProspectionCampaignsView monday={monday} currentUserName={currentUserName} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+            <div
+              style={{
+                display: 'inline-flex',
+                gap: '4px',
+                padding: '4px',
+                borderRadius: '12px',
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #D7EAF5',
+              }}
+            >
+              {(
+                [
+                  { id: 'campaigns' as const, label: '📊 Campagnes & Suivi Brevo' },
+                  { id: 'groups' as const, label: '👥 Groupes & Clients Live' },
+                  { id: 'prospects' as const, label: '🎯 Prospects 1-à-1 (Go)' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setProspectionSubTab(t.id)}
+                  style={{
+                    padding: '7px 13px',
+                    borderRadius: '9px',
+                    border: 'none',
+                    backgroundColor: prospectionSubTab === t.id ? '#1B4565' : 'transparent',
+                    color: prospectionSubTab === t.id ? '#FFFFFF' : '#3989B7',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            {prospectionToast && (
+              <div
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: '10px',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  backgroundColor: prospectionToast.type === 'ok' ? '#ECFDF5' : '#FEF2F2',
+                  color: prospectionToast.type === 'ok' ? '#047857' : '#B91C1C',
+                  border: `1px solid ${prospectionToast.type === 'ok' ? '#A7F3D0' : '#FECACA'}`,
+                }}
+              >
+                {prospectionToast.text}
+              </div>
+            )}
+          </div>
+
+          {prospectionSubTab === 'prospects' ? (
+            <ProspectionCampaignsView monday={monday} currentUserName={currentUserName} />
+          ) : (
+            <BrevoCampaignsGroupsPanel
+              mode={prospectionSubTab}
+              onNotify={(t) => {
+                setProspectionToast(t);
+                window.setTimeout(() => setProspectionToast(null), 4500);
+              }}
+              onSwitchToCampaigns={() => setProspectionSubTab('campaigns')}
+            />
+          )}
+        </div>
       ) : (
         <>
 
