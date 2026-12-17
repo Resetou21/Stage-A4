@@ -30,6 +30,7 @@ import {
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import BrevoContactImporter, { dedupeGroupContacts } from './BrevoContactImporter';
 import BrevoEmailPreviewModal from './BrevoEmailPreviewModal';
+import { BrevoTemplateInfo, fetchBrevoMeta } from '../services/brevoCampaignService';
 import {
   BrevoNativeEmailCampaign,
   CampaignByGroupStats,
@@ -56,6 +57,7 @@ import {
 
 interface BrevoCampaignsGroupsPanelProps {
   mode: 'campaigns' | 'groups';
+  templates?: BrevoTemplateInfo[];
   onNotify: (toast: { type: 'ok' | 'err'; text: string }) => void;
   onOpenContactHistory?: (contact: {
     id: string;
@@ -877,6 +879,7 @@ function dedupeContacts(list: GroupContactEntry[]): { unique: GroupContactEntry[
 
 export default function BrevoCampaignsGroupsPanel({
   mode,
+  templates,
   onNotify,
   onOpenContactHistory,
   onSwitchToCampaigns,
@@ -932,10 +935,15 @@ export default function BrevoCampaignsGroupsPanel({
   const [quickSendNow, setQuickSendNow] = useState(true);
   const [quickAdding, setQuickAdding] = useState(false);
 
-  // Création d'une nouvelle campagne
+  // Création d'une nouvelle campagne ou Envoi unique (1 seul e-mail sans parcours)
+  const [internalTemplates, setInternalTemplates] = useState<BrevoTemplateInfo[]>(() => templates || []);
   const [showCreateCampModal, setShowCreateCampModal] = useState(false);
   const [campModalFromParcours, setCampModalFromParcours] = useState(false);
   const [showCampChangeParcours, setShowCampChangeParcours] = useState(false);
+  const [newCampMode, setNewCampMode] = useState<'parcours' | 'single_email'>('parcours');
+  const [newCampTemplateId, setNewCampTemplateId] = useState<string>('');
+  const [newCampAdHocContacts, setNewCampAdHocContacts] = useState<GroupContactEntry[]>([]);
+  const [showAdHocPicker, setShowAdHocPicker] = useState(false);
   const [showCampManualBox, setShowCampManualBox] = useState(false);
   const [newCampName, setNewCampName] = useState('');
   const [newCampParcoursId, setNewCampParcoursId] = useState('');
@@ -944,7 +952,13 @@ export default function BrevoCampaignsGroupsPanel({
   const [newCampDesc, setNewCampDesc] = useState('');
   const [savingCamp, setSavingCamp] = useState(false);
 
-  // Groupes de contacts
+  // Sélecteur de chantier existant dans "+ Ajouter 1 contact" (changement d'interlocuteur)
+  const [quickPickChantierKey, setQuickPickChantierKey] = useState('');
+
+  // Groupes de contacts & Modale 21 contacts bloqués (Désabonnés RGPD + Hard bounces)
+  const [showBlockedModal, setShowBlockedModal] = useState(false);
+  const [blockedFilter, setBlockedFilter] = useState<'all' | 'unsubscribed' | 'hard_bounce'>('all');
+  const [blockedSearch, setBlockedSearch] = useState('');
   const [viewingGroupId, setViewingGroupId] = useState<string | null>(null);
   const [groupMemberSearch, setGroupMemberSearch] = useState('');
   const [groupShowOnlyUnsub, setGroupShowOnlyUnsub] = useState(false);
@@ -991,6 +1005,30 @@ export default function BrevoCampaignsGroupsPanel({
   );
 
   useEffect(() => {
+    if (templates && templates.length > 0) {
+      setInternalTemplates(templates);
+      const firstActive = templates.find((t) => t.isActive);
+      if (firstActive && !newCampTemplateId) {
+        setNewCampTemplateId(String(firstActive.id));
+      }
+    }
+  }, [templates, newCampTemplateId]);
+
+  useEffect(() => {
+    if (!templates || templates.length === 0) {
+      void fetchBrevoMeta(false).then((meta) => {
+        if (meta?.templates?.length) {
+          setInternalTemplates(meta.templates);
+          const firstActive = meta.templates.find((t) => t.isActive);
+          if (firstActive) {
+            setNewCampTemplateId((prev) => prev || String(firstActive.id));
+          }
+        }
+      });
+    }
+  }, [templates]);
+
+  useEffect(() => {
     void loadAll(false);
   }, []);
 
@@ -1001,6 +1039,9 @@ export default function BrevoCampaignsGroupsPanel({
       setSelectedBrevoCampaignId(null);
       setCampModalFromParcours(true);
       setShowCampChangeParcours(false);
+      setNewCampMode('parcours');
+      setShowAdHocPicker(false);
+      setNewCampAdHocContacts([]);
       setShowCampManualBox(false);
       setNewCampParcoursId(initialLaunchParcours.id);
       setNewCampName(initialLaunchParcours.name);
@@ -1026,6 +1067,62 @@ export default function BrevoCampaignsGroupsPanel({
     () => groups.find((g) => g.kind === 'dynamic_clients')?.members || [],
     [groups]
   );
+
+  const activeTemplates = useMemo(
+    () => internalTemplates.filter((t) => t.isActive),
+    [internalTemplates]
+  );
+
+  const templateById = useMemo(
+    () => new Map(internalTemplates.map((t) => [t.id, t])),
+    [internalTemplates]
+  );
+
+  const templateSelectOptions: FacilitySelectOption[] = useMemo(
+    () =>
+      activeTemplates.map((t) => ({
+        value: String(t.id),
+        label: `#${t.id} · ${t.name}${t.subject ? ` — ${t.subject}` : ''}`,
+        badge: t.tags && t.tags.length > 0 ? t.tags.map((tg) => `#${tg}`).join(' ') : undefined,
+      })),
+    [activeTemplates]
+  );
+
+  const liveClientByEmail = useMemo(() => {
+    const map = new Map<string, GroupContactEntry>();
+    for (const m of liveClientsMembers) {
+      const k = String(m.email || '').trim().toLowerCase();
+      if (k && !map.has(k)) map.set(k, m);
+    }
+    return map;
+  }, [liveClientsMembers]);
+
+  const liveChantierOptions: FacilitySelectOption[] = useMemo(() => {
+    const seen = new Set<string>();
+    const opts: FacilitySelectOption[] = [{ value: '', label: '— Choisir un chantier existant (optionnel) —' }];
+    for (const m of liveClientsMembers) {
+      const site = (m.company || '').trim();
+      if (!site) continue;
+      const key = site.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      opts.push({
+        value: site,
+        label: site,
+        badge: m.ville || m.animateur || undefined,
+      });
+    }
+    return opts;
+  }, [liveClientsMembers]);
+
+  const blockedSummary = useMemo(() => {
+    const all = Object.values(unsubscribedMap || {}).sort((a, b) =>
+      String(b.at || '').localeCompare(String(a.at || ''))
+    );
+    const bounceCount = all.filter((u) => u.reason === 'hard_bounce').length;
+    const unsubCount = all.length - bounceCount;
+    return { all, unsubCount, bounceCount };
+  }, [unsubscribedMap]);
 
   const loadCampaignResults = useCallback(
     async (campaignId: string, force = false) => {
@@ -1069,12 +1166,15 @@ export default function BrevoCampaignsGroupsPanel({
     [parcoursList]
   );
 
-  // Calcul aperçu destinataires pour la modale Nouvelle Campagne
+  // Calcul aperçu destinataires pour la modale Nouvelle Campagne / Envoi unique
   const newCampPreview = useMemo(() => {
     const combined: GroupContactEntry[] = [];
     for (const gid of newCampGroupIds) {
       const grp = groupsById.get(gid);
       if (grp) combined.push(...(grp.members || []));
+    }
+    if (newCampAdHocContacts.length > 0) {
+      combined.push(...newCampAdHocContacts);
     }
     const manualParsed = parseManualContactsBlock(newCampManualText);
     combined.push(...manualParsed);
@@ -1085,27 +1185,43 @@ export default function BrevoCampaignsGroupsPanel({
       eligible: Math.max(0, unique.length - unsubCount),
       unsubCount,
       duplicatesRemoved,
-      manualCount: manualParsed.length,
+      manualCount: manualParsed.length + newCampAdHocContacts.length,
     };
-  }, [newCampGroupIds, newCampManualText, groupsById, unsubscribedMap]);
+  }, [newCampGroupIds, newCampAdHocContacts, newCampManualText, groupsById, unsubscribedMap]);
 
   const handleCreateCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCampName.trim()) {
-      onNotify({ type: 'err', text: 'Indiquez un nom pour la campagne (ex : Vœux 2026).' });
+    const isSingle = newCampMode === 'single_email';
+    const chosenTplId = Number(newCampTemplateId);
+    const chosenTpl = Number.isFinite(chosenTplId) && chosenTplId > 0 ? templateById.get(chosenTplId) : undefined;
+    const effectiveName =
+      newCampName.trim() ||
+      (isSingle && chosenTpl ? `Envoi unique · ${chosenTpl.name}` : '');
+
+    if (!effectiveName) {
+      onNotify({ type: 'err', text: 'Indiquez un nom pour la campagne ou l’envoi (ex : Vœux 2027).' });
       return;
     }
-    if (!newCampParcoursId) {
+    if (isSingle) {
+      if (!Number.isFinite(chosenTplId) || chosenTplId <= 0) {
+        onNotify({ type: 'err', text: 'Sélectionnez un template e-mail Brevo à envoyer.' });
+        return;
+      }
+    } else if (!newCampParcoursId) {
       onNotify({ type: 'err', text: 'Sélectionnez un parcours à associer.' });
       return;
     }
     setSavingCamp(true);
     try {
-      const manualContacts = parseManualContactsBlock(newCampManualText);
+      const manualContacts = dedupeContacts([
+        ...newCampAdHocContacts,
+        ...parseManualContactsBlock(newCampManualText),
+      ]).unique;
       const created: ProspectionCampaign = {
         id: `camp_${Date.now().toString(36)}`,
-        name: newCampName.trim(),
-        parcoursId: newCampParcoursId,
+        name: effectiveName,
+        parcoursId: isSingle ? '__direct__' : newCampParcoursId,
+        ...(isSingle ? { directTemplateId: chosenTplId } : {}),
         groupIds: newCampGroupIds,
         manualContacts,
         status: 'draft',
@@ -1120,11 +1236,13 @@ export default function BrevoCampaignsGroupsPanel({
       setShowCreateCampModal(false);
       setNewCampName('');
       setNewCampManualText('');
+      setNewCampAdHocContacts([]);
+      setShowAdHocPicker(false);
       setNewCampDesc('');
       setSelectedCampaignId(created.id);
       onNotify({
         type: 'ok',
-        text: `Campagne « ${created.name} » créée (${newCampPreview.eligible} destinataires éligibles). Vous pouvez tester ou lancer !`,
+        text: `${isSingle ? 'Envoi unique' : 'Campagne'} « ${created.name} » prêt(e) (${newCampPreview.eligible} destinataires éligibles). Vous pouvez prévisualiser, tester ou lancer !`,
       });
     } catch (err: any) {
       onNotify({ type: 'err', text: err?.message || 'Erreur création campagne.' });
@@ -1431,9 +1549,16 @@ export default function BrevoCampaignsGroupsPanel({
     }
   };
 
-  const startCampaignForGroup = (groupId: string, suggestedName?: string) => {
+  const startCampaignForGroup = (
+    groupId: string,
+    suggestedName?: string,
+    initialMode: 'parcours' | 'single_email' = 'parcours'
+  ) => {
     setCampModalFromParcours(false);
     setShowCampChangeParcours(true);
+    setNewCampMode(initialMode);
+    setShowAdHocPicker(false);
+    setNewCampAdHocContacts([]);
     setShowCampManualBox(false);
     setNewCampGroupIds([groupId]);
     setNewCampName(suggestedName || '');
@@ -1598,22 +1723,35 @@ export default function BrevoCampaignsGroupsPanel({
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             {totalUnsubGlobal > 0 && (
-              <span
+              <button
+                type="button"
+                onClick={() => {
+                  setBlockedFilter('all');
+                  setBlockedSearch('');
+                  setShowBlockedModal(true);
+                }}
+                title="Cliquer pour voir le détail des contacts bloqués (désabonnés RGPD & hard bounces)"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '5px',
+                  gap: '6px',
                   fontSize: '11.5px',
                   fontWeight: 800,
-                  padding: '6px 11px',
+                  padding: '6px 12px',
                   borderRadius: '999px',
                   backgroundColor: '#FEF2F2',
                   border: '1px solid #FECACA',
                   color: '#B91C1C',
+                  cursor: 'pointer',
                 }}
               >
-                <Ban size={13} /> {totalUnsubGlobal} désabonné{totalUnsubGlobal > 1 ? 's' : ''} bloqué{totalUnsubGlobal > 1 ? 's' : ''}
-              </span>
+                <Ban size={13} />
+                <span>
+                  {totalUnsubGlobal} bloqué{totalUnsubGlobal > 1 ? 's' : ''} ({blockedSummary.unsubCount} désab.
+                  {blockedSummary.bounceCount > 0 ? ` · ${blockedSummary.bounceCount} bounce${blockedSummary.bounceCount > 1 ? 's' : ''}` : ''})
+                </span>
+                <span style={{ textDecoration: 'underline', fontWeight: 900 }}>Voir</span>
+              </button>
             )}
             <button
               type="button"
@@ -1661,8 +1799,10 @@ export default function BrevoCampaignsGroupsPanel({
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '12px' }}>
           {groups.map((grp) => {
             const isDynamic = grp.kind === 'dynamic_clients';
-            const unsubInGroup = (grp.members || []).filter((m) => Boolean(unsubscribedMap[m.email])).length;
-            const activeCount = Math.max(0, (grp.members || []).length - unsubInGroup);
+            const blockedInGroup = (grp.members || []).filter((m) => Boolean(unsubscribedMap[m.email]));
+            const bouncesInGroup = blockedInGroup.filter((m) => unsubscribedMap[m.email]?.reason === 'hard_bounce').length;
+            const realUnsubInGroup = blockedInGroup.length - bouncesInGroup;
+            const activeCount = Math.max(0, (grp.members || []).length - blockedInGroup.length);
             const isSelected = viewingGroupId === grp.id;
 
             return (
@@ -1755,8 +1895,14 @@ export default function BrevoCampaignsGroupsPanel({
                   >
                     {activeCount} contact{activeCount > 1 ? 's' : ''} actif{activeCount > 1 ? 's' : ''}
                   </span>
-                  {unsubInGroup > 0 && (
-                    <span
+                  {realUnsubInGroup > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewingGroupId(grp.id);
+                        setGroupShowOnlyUnsub(true);
+                      }}
+                      title="Afficher les contacts désabonnés de ce groupe"
                       style={{
                         fontSize: '11px',
                         fontWeight: 800,
@@ -1765,10 +1911,34 @@ export default function BrevoCampaignsGroupsPanel({
                         backgroundColor: '#FEF2F2',
                         color: '#B91C1C',
                         border: '1px solid #FECACA',
+                        cursor: 'pointer',
                       }}
                     >
-                      ⚠️ {unsubInGroup} désabonné{unsubInGroup > 1 ? 's' : ''}
-                    </span>
+                      ⚠️ {realUnsubInGroup} désab.
+                    </button>
+                  )}
+                  {bouncesInGroup > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBlockedFilter('hard_bounce');
+                        setBlockedSearch('');
+                        setShowBlockedModal(true);
+                      }}
+                      title="Voir les adresses invalides (Hard bounces)"
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        padding: '4px 9px',
+                        borderRadius: '999px',
+                        backgroundColor: '#FFF7ED',
+                        color: '#C2410C',
+                        border: '1px solid #FED7AA',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      ⚡ {bouncesInGroup} bounce{bouncesInGroup > 1 ? 's' : ''}
+                    </button>
                   )}
                 </div>
 
@@ -1840,7 +2010,29 @@ export default function BrevoCampaignsGroupsPanel({
                   <button
                     type="button"
                     onClick={() =>
-                      startCampaignForGroup(grp.id, isDynamic ? 'Vœux 2026 — Tous clients' : `Campagne ${grp.name}`)
+                      startCampaignForGroup(grp.id, isDynamic ? 'Envoi unique — Clients actifs' : `Envoi ${grp.name}`, 'single_email')
+                    }
+                    title="Envoyer 1 seul e-mail à ce groupe sans créer de parcours"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '8px 11px',
+                      borderRadius: '10px',
+                      border: '1px solid #39A9DC',
+                      backgroundColor: '#EBF6FC',
+                      color: '#1B4565',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Mail size={12} color="#39A9DC" /> 1 mail
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      startCampaignForGroup(grp.id, isDynamic ? 'Vœux 2027 — Tous clients' : `Campagne ${grp.name}`, 'parcours')
                     }
                     style={{
                       display: 'inline-flex',
@@ -2142,7 +2334,11 @@ export default function BrevoCampaignsGroupsPanel({
                 >
                   Annuler
                 </button>
-                <button type="submit" disabled={savingGroup} style={{ padding: '9px 18px', borderRadius: '10px', border: 'none', backgroundColor: '#39A9DC', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: 'pointer' }}>
+                <button
+                  type="submit"
+                  disabled={savingGroup}
+                  style={{ padding: '9px 18px', borderRadius: '10px', border: 'none', backgroundColor: '#39A9DC', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: 'pointer' }}
+                >
                   {savingGroup
                     ? 'Création…'
                     : newGroupStagedContacts.length > 0
@@ -2153,6 +2349,204 @@ export default function BrevoCampaignsGroupsPanel({
             </form>
           </div>
         )}
+
+        {/* Modale Liste complète des contacts bloqués (Désabonnés RGPD + Hard bounces) */}
+        {showBlockedModal && (() => {
+          const q = blockedSearch.trim().toLowerCase();
+          const rows = blockedSummary.all.filter((u) => {
+            if (blockedFilter === 'unsubscribed' && u.reason === 'hard_bounce') return false;
+            if (blockedFilter === 'hard_bounce' && u.reason !== 'hard_bounce') return false;
+            if (!q) return true;
+            const cli = liveClientByEmail.get(u.email.toLowerCase());
+            return `${u.email} ${cli?.company || ''} ${cli?.name || ''} ${u.campaignId || ''}`
+              .toLowerCase()
+              .includes(q);
+          });
+
+          return (
+            <div
+              onClick={() => setShowBlockedModal(false)}
+              style={{
+                position: 'fixed',
+                inset: 0,
+                backgroundColor: 'rgba(15, 23, 42, 0.56)',
+                backdropFilter: 'blur(3px)',
+                zIndex: 9995,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '16px',
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '18px',
+                  width: '100%',
+                  maxWidth: '760px',
+                  maxHeight: '88vh',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                  boxShadow: '0 24px 60px rgba(27, 69, 101, 0.28)',
+                }}
+              >
+                <div
+                  style={{
+                    background: 'linear-gradient(135deg, #1B4565 0%, #3989B7 100%)',
+                    padding: '15px 20px',
+                    color: '#FFFFFF',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16.5px', fontWeight: 900 }}>
+                      Contacts bloqués automatiquement ({blockedSummary.all.length})
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.88)', marginTop: '2px' }}>
+                      Exclus d’office de tous les envois : <strong>{blockedSummary.unsubCount}</strong> désabonné(s) RGPD ·{' '}
+                      <strong>{blockedSummary.bounceCount}</strong> hard bounce(s) (adresse inexistante).
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowBlockedModal(false)}
+                    style={{
+                      width: '30px',
+                      height: '30px',
+                      borderRadius: '999px',
+                      border: 'none',
+                      backgroundColor: 'rgba(255,255,255,0.18)',
+                      color: '#FFFFFF',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                <div style={{ padding: '12px 18px', borderBottom: '1px solid #E2EEF6', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', backgroundColor: '#F8FBFE' }}>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {(
+                      [
+                        { id: 'all', label: `Tous (${blockedSummary.all.length})` },
+                        { id: 'unsubscribed', label: `⚠️ Désabonnés (${blockedSummary.unsubCount})` },
+                        { id: 'hard_bounce', label: `⚡ Hard bounces (${blockedSummary.bounceCount})` },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setBlockedFilter(f.id)}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: '999px',
+                          border: `1px solid ${blockedFilter === f.id ? '#1B4565' : '#D9EAF4'}`,
+                          backgroundColor: blockedFilter === f.id ? '#1B4565' : '#FFFFFF',
+                          color: blockedFilter === f.id ? '#FFFFFF' : '#1B4565',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ position: 'relative' }}>
+                    <Search size={13} color="#64748B" style={{ position: 'absolute', left: '9px', top: '50%', transform: 'translateY(-50%)' }} />
+                    <input
+                      type="text"
+                      value={blockedSearch}
+                      onChange={(e) => setBlockedSearch(e.target.value)}
+                      placeholder="Rechercher e-mail ou client…"
+                      style={{ height: '32px', padding: '0 10px 0 28px', borderRadius: '9px', border: '1px solid #C6DCEB', fontSize: '12px', width: '220px' }}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ overflowY: 'auto', flex: 1 }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                    <thead style={{ position: 'sticky', top: 0, backgroundColor: '#F4F9FC', zIndex: 1 }}>
+                      <tr style={{ color: '#1B4565', textAlign: 'left' }}>
+                        <th style={{ padding: '9px 14px' }}>E-mail & Client</th>
+                        <th style={{ padding: '9px 14px' }}>Motif</th>
+                        <th style={{ padding: '9px 14px' }}>Origine / Date</th>
+                        <th style={{ padding: '9px 14px', textAlign: 'right' }}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((u) => {
+                        const cli = liveClientByEmail.get(u.email.toLowerCase());
+                        const isBounce = u.reason === 'hard_bounce';
+                        const campName = u.campaignId ? campaigns.find((c) => c.id === u.campaignId)?.name || u.campaignId : '';
+                        return (
+                          <tr key={u.email} style={{ borderTop: '1px solid #EEF5FA' }}>
+                            <td style={{ padding: '9px 14px' }}>
+                              <div style={{ fontWeight: 800, color: '#1B4565' }}>{u.email}</div>
+                              <div style={{ fontSize: '11px', color: '#4E7694' }}>
+                                {cli ? `${cli.company || ''}${cli.name ? ` · ${cli.name}` : ''}` : 'Hors chantiers en cours (ancien contact ou test)'}
+                              </div>
+                            </td>
+                            <td style={{ padding: '9px 14px' }}>
+                              {isBounce ? (
+                                <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '3px 8px', borderRadius: '999px', backgroundColor: '#FFF7ED', color: '#C2410C', border: '1px solid #FED7AA' }}>
+                                  ⚡ Hard bounce (adresse invalide)
+                                </span>
+                              ) : (
+                                <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '3px 8px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#B91C1C', border: '1px solid #FECACA' }}>
+                                  ⚠️ Désabonné RGPD
+                                </span>
+                              )}
+                            </td>
+                            <td style={{ padding: '9px 14px', fontSize: '11px', color: '#64748B' }}>
+                              {u.at === 'brevo-blacklist'
+                                ? 'Liste noire Brevo (historique)'
+                                : `${campName ? `${campName} · ` : ''}${formatDateTimeFr(u.at)}`}
+                            </td>
+                            <td style={{ padding: '9px 14px', textAlign: 'right' }}>
+                              {u.at !== 'brevo-blacklist' ? (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const nextU = await clearUnsubscribedEmailRemote(u.email);
+                                    setUnsubscribedMap(nextU);
+                                    onNotify({ type: 'ok', text: `${u.email} ré-autorisé côté Hub.` });
+                                  }}
+                                  style={{
+                                    border: '1px solid #C6DCEB',
+                                    backgroundColor: '#FFFFFF',
+                                    color: '#3989B7',
+                                    borderRadius: '7px',
+                                    padding: '4px 9px',
+                                    fontSize: '11px',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  Ré-autoriser
+                                </button>
+                              ) : (
+                                <span style={{ fontSize: '10.5px', color: '#94A3B8', fontStyle: 'italic' }}>Géré sur Brevo</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   }
@@ -2600,7 +2994,7 @@ export default function BrevoCampaignsGroupsPanel({
                   )}
                 </div>
 
-                {/* Ajout rapide 1 contact (ex : M. Durand dans "Nouvel interlocuteur") */}
+                {/* Ajout rapide 1 contact (ex : changement d'interlocuteur sur un chantier existant) */}
                 {quickAddOpen && (
                   <form
                     onSubmit={handleQuickAddContactToCampaign}
@@ -2610,53 +3004,70 @@ export default function BrevoCampaignsGroupsPanel({
                       borderRadius: '12px',
                       padding: '12px 14px',
                       display: 'flex',
-                      flexWrap: 'wrap',
+                      flexDirection: 'column',
                       gap: '8px',
-                      alignItems: 'center',
                     }}
                   >
-                    <input
-                      type="text"
-                      value={quickName}
-                      onChange={(e) => setQuickName(e.target.value)}
-                      placeholder="Nom (ex : M. Durand)"
-                      style={{ flex: '1 1 150px', height: '34px', padding: '0 10px', borderRadius: '8px', border: '1px solid #C6DCEB', fontSize: '12px' }}
-                    />
-                    <input
-                      type="text"
-                      value={quickCompany}
-                      onChange={(e) => setQuickCompany(e.target.value)}
-                      placeholder="Société / Chantier"
-                      style={{ flex: '1 1 150px', height: '34px', padding: '0 10px', borderRadius: '8px', border: '1px solid #C6DCEB', fontSize: '12px' }}
-                    />
-                    <input
-                      type="email"
-                      required
-                      value={quickEmail}
-                      onChange={(e) => setQuickEmail(e.target.value)}
-                      placeholder="email@client.fr *"
-                      style={{ flex: '1 1 200px', height: '34px', padding: '0 10px', borderRadius: '8px', border: '1px solid #C6DCEB', fontSize: '12px' }}
-                    />
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', fontWeight: 700, color: '#1B4565' }}>
-                      <input type="checkbox" checked={quickSendNow} onChange={(e) => setQuickSendNow(e.target.checked)} />
-                      Envoyer l’étape 1 immédiatement
-                    </label>
-                    <button
-                      type="submit"
-                      disabled={quickAdding}
-                      style={{
-                        padding: '8px 14px',
-                        borderRadius: '9px',
-                        border: 'none',
-                        backgroundColor: '#39A9DC',
-                        color: '#FFFFFF',
-                        fontSize: '12px',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {quickAdding ? 'Envoi…' : 'Ajouter'}
-                    </button>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                      <div style={{ flex: '1 1 240px', minWidth: '220px' }}>
+                        <FacilitySelect
+                          value={quickPickChantierKey}
+                          options={liveChantierOptions}
+                          onChange={(val) => {
+                            setQuickPickChantierKey(val);
+                            if (val) setQuickCompany(val);
+                          }}
+                          searchable
+                          icon={<Building2 size={13} color="#39A9DC" />}
+                          placeholder="Piocher un chantier existant (optionnel)…"
+                          minWidth="100%"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        value={quickCompany}
+                        onChange={(e) => setQuickCompany(e.target.value)}
+                        placeholder="Société / Chantier"
+                        style={{ flex: '1 1 160px', height: '34px', padding: '0 10px', borderRadius: '8px', border: '1px solid #C6DCEB', fontSize: '12px', backgroundColor: '#FFFFFF' }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                      <input
+                        type="text"
+                        value={quickName}
+                        onChange={(e) => setQuickName(e.target.value)}
+                        placeholder="Nom du nouvel interlocuteur (ex : M. Durand)"
+                        style={{ flex: '1 1 180px', height: '34px', padding: '0 10px', borderRadius: '8px', border: '1px solid #C6DCEB', fontSize: '12px', backgroundColor: '#FFFFFF' }}
+                      />
+                      <input
+                        type="email"
+                        required
+                        value={quickEmail}
+                        onChange={(e) => setQuickEmail(e.target.value)}
+                        placeholder="email@client.fr *"
+                        style={{ flex: '1 1 200px', height: '34px', padding: '0 10px', borderRadius: '8px', border: '1px solid #C6DCEB', fontSize: '12px', backgroundColor: '#FFFFFF' }}
+                      />
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', fontWeight: 700, color: '#1B4565' }}>
+                        <input type="checkbox" checked={quickSendNow} onChange={(e) => setQuickSendNow(e.target.checked)} />
+                        Envoyer immédiatement
+                      </label>
+                      <button
+                        type="submit"
+                        disabled={quickAdding}
+                        style={{
+                          padding: '8px 14px',
+                          borderRadius: '9px',
+                          border: 'none',
+                          backgroundColor: '#39A9DC',
+                          color: '#FFFFFF',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {quickAdding ? 'Envoi…' : 'Ajouter'}
+                      </button>
+                    </div>
                   </form>
                 )}
 
@@ -3205,6 +3616,39 @@ export default function BrevoCampaignsGroupsPanel({
                 onClick={() => {
                   setCampModalFromParcours(false);
                   setShowCampChangeParcours(true);
+                  setNewCampMode('single_email');
+                  setShowAdHocPicker(true);
+                  setNewCampAdHocContacts([]);
+                  setShowCampManualBox(false);
+                  setNewCampGroupIds([]);
+                  setNewCampName('');
+                  setNewCampManualText('');
+                  setShowCreateCampModal(true);
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '9px 14px',
+                  borderRadius: '10px',
+                  border: '1px solid #39A9DC',
+                  backgroundColor: '#EBF6FC',
+                  color: '#1B4565',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                <Mail size={14} color="#39A9DC" /> Envoi unique (1 mail)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCampModalFromParcours(false);
+                  setShowCampChangeParcours(true);
+                  setNewCampMode('parcours');
+                  setShowAdHocPicker(false);
+                  setNewCampAdHocContacts([]);
                   setShowCampManualBox(false);
                   setNewCampGroupIds([]);
                   setNewCampName('');
@@ -3337,8 +3781,17 @@ export default function BrevoCampaignsGroupsPanel({
                         </span>
                       </div>
                       <div style={{ fontSize: '12px', color: '#3989B7', marginTop: '4px', display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                        <span>Parcours : <strong>{parcours?.name || c.parcoursId}</strong></span>
+                        {c.directTemplateId ? (
+                          <span>
+                            ✉️ E-mail unique : <strong>#{c.directTemplateId}{templateById.get(c.directTemplateId)?.name ? ` · ${templateById.get(c.directTemplateId)!.name}` : ''}</strong>
+                          </span>
+                        ) : (
+                          <span>Parcours : <strong>{parcours?.name || c.parcoursId}</strong></span>
+                        )}
                         {grpNames.length > 0 && <span>· Groupes : <strong>{grpNames.join(', ')}</strong></span>}
+                        {grpNames.length === 0 && (c.manualContacts?.length || 0) > 0 && (
+                          <span>· Liste dédiée ({c.manualContacts!.length} contact{c.manualContacts!.length > 1 ? 's' : ''})</span>
+                        )}
                         <span style={{ color: '#64748B' }}>· Créée le {formatDateFr(c.createdAt)}</span>
                       </div>
                     </div>
@@ -3515,11 +3968,15 @@ export default function BrevoCampaignsGroupsPanel({
         </>
       )}
 
-      {/* Modale Nouvelle Campagne / Lancer sur un groupe (UI épurée, choix du groupe en premier) */}
+      {/* Modale Nouvelle Campagne / Envoi unique 1 mail (avec liste dédiée sans polluer les groupes) */}
       {showCreateCampModal && (() => {
+        const isSingle = newCampMode === 'single_email';
         const chosenParcours = parcoursById.get(newCampParcoursId);
         const readyStepsCount = chosenParcours ? chosenParcours.steps.filter((s) => s.active && s.templateId).length : 0;
-        const canSubmit = Boolean(newCampName.trim() && newCampParcoursId && newCampPreview.eligible > 0);
+        const chosenTplId = Number(newCampTemplateId);
+        const chosenTpl = Number.isFinite(chosenTplId) && chosenTplId > 0 ? templateById.get(chosenTplId) : undefined;
+        const hasContentReady = isSingle ? Boolean(chosenTplId > 0) : Boolean(newCampParcoursId);
+        const canSubmit = Boolean((newCampName.trim() || (isSingle && chosenTpl)) && hasContentReady && newCampPreview.eligible > 0);
 
         return (
           <div
@@ -3543,7 +4000,7 @@ export default function BrevoCampaignsGroupsPanel({
                 backgroundColor: '#FFFFFF',
                 borderRadius: '20px',
                 width: '100%',
-                maxWidth: '640px',
+                maxWidth: '720px',
                 maxHeight: '92vh',
                 overflow: 'hidden',
                 display: 'flex',
@@ -3565,9 +4022,49 @@ export default function BrevoCampaignsGroupsPanel({
               >
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '18px', fontWeight: 900 }}>
-                    {campModalFromParcours ? 'Lancer ce parcours sur un groupe' : 'Créer une nouvelle campagne'}
+                    {campModalFromParcours
+                      ? 'Lancer ce parcours sur un groupe'
+                      : isSingle
+                        ? 'Envoi unique — 1 seul e-mail (sans parcours)'
+                        : 'Créer une nouvelle campagne'}
                   </div>
-                  {chosenParcours && (
+                  {!campModalFromParcours && (
+                    <div style={{ display: 'inline-flex', backgroundColor: 'rgba(15,23,42,0.24)', padding: '3px', borderRadius: '10px', gap: '4px', width: 'fit-content' }}>
+                      <button
+                        type="button"
+                        onClick={() => setNewCampMode('single_email')}
+                        style={{
+                          padding: '5px 11px',
+                          borderRadius: '7px',
+                          border: 'none',
+                          backgroundColor: isSingle ? '#FFFFFF' : 'transparent',
+                          color: isSingle ? '#1B4565' : 'rgba(255,255,255,0.9)',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        ✉️ 1 seul e-mail (sans parcours)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewCampMode('parcours')}
+                        style={{
+                          padding: '5px 11px',
+                          borderRadius: '7px',
+                          border: 'none',
+                          backgroundColor: !isSingle ? '#FFFFFF' : 'transparent',
+                          color: !isSingle ? '#1B4565' : 'rgba(255,255,255,0.9)',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        🔁 Parcours multi-étapes
+                      </button>
+                    </div>
+                  )}
+                  {campModalFromParcours && chosenParcours && (
                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
                       <span
                         style={{
@@ -3584,7 +4081,7 @@ export default function BrevoCampaignsGroupsPanel({
                       >
                         <Mail size={12} /> {chosenParcours.name} · {readyStepsCount}/{chosenParcours.steps.length} mail{chosenParcours.steps.length > 1 ? 's' : ''} prêt{readyStepsCount > 1 ? 's' : ''}
                       </span>
-                      {campModalFromParcours && !showCampChangeParcours && (
+                      {!showCampChangeParcours && (
                         <button
                           type="button"
                           onClick={() => setShowCampChangeParcours(true)}
@@ -3628,16 +4125,105 @@ export default function BrevoCampaignsGroupsPanel({
 
               {/* Corps défilant */}
               <div style={{ padding: '18px 22px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {/* En mode 1 seul e-mail : choix direct du template Brevo + Aperçu */}
+                {isSingle && (
+                  <div style={{ backgroundColor: '#F4F9FC', border: '1px solid #B4DDF0', borderRadius: '14px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <label style={{ fontFamily: "'Ruda', sans-serif", fontSize: '13px', fontWeight: 900, color: '#1B4565' }}>
+                      ✉️ Template e-mail Brevo à envoyer *
+                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <div style={{ flex: '1 1 260px' }}>
+                        <FacilitySelect
+                          value={newCampTemplateId}
+                          options={templateSelectOptions.length > 0 ? templateSelectOptions : [{ value: '', label: 'Aucun template actif Brevo' }]}
+                          onChange={(val) => {
+                            setNewCampTemplateId(val);
+                            const t = templateById.get(Number(val));
+                            if (t && !newCampName.trim()) {
+                              setNewCampName(t.name);
+                            }
+                          }}
+                          searchable
+                          icon={<Mail size={13} color="#39A9DC" />}
+                          placeholder="Choisir un template Brevo…"
+                          minWidth="100%"
+                        />
+                      </div>
+                      {chosenTplId > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPreviewContextLabel('Aperçu avant envoi unique');
+                            setPreviewTemplateId(chosenTplId);
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            height: '36px',
+                            padding: '0 13px',
+                            borderRadius: '10px',
+                            border: '1px solid #39A9DC',
+                            backgroundColor: '#FFFFFF',
+                            color: '#1B4565',
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          <Eye size={13} color="#39A9DC" /> Aperçu du mail
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* ÉTAPE 1 : CHOIX DIRECT DU OU DES GROUPES (Cartes visuelles cliquables) */}
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
                     <label style={{ fontFamily: "'Ruda', sans-serif", fontSize: '13.5px', fontWeight: 900, color: '#1B4565' }}>
-                      1. À quel(s) groupe(s) envoyer ? *
+                      1. À qui envoyer ? (groupe(s) existant(s) et/ou liste dédiée à ce seul mail) *
                     </label>
-                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748B' }}>
-                      Cliquez pour sélectionner
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAdHocPicker((v) => !v)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '5px 10px',
+                        borderRadius: '999px',
+                        border: `1px solid ${showAdHocPicker || newCampAdHocContacts.length > 0 ? '#39A9DC' : '#C6DCEB'}`,
+                        backgroundColor: showAdHocPicker || newCampAdHocContacts.length > 0 ? '#EBF6FC' : '#FFFFFF',
+                        color: '#1B4565',
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <UserPlus size={12} color="#39A9DC" />
+                      {newCampAdHocContacts.length > 0
+                        ? `Liste ponctuelle (${newCampAdHocContacts.length} contact${newCampAdHocContacts.length > 1 ? 's' : ''})`
+                        : showAdHocPicker
+                          ? 'Masquer la liste ponctuelle'
+                          : '+ Créer une liste uniquement pour ce mail'}
+                    </button>
                   </div>
+
+                  {showAdHocPicker && (
+                    <div style={{ marginBottom: '12px' }}>
+                      <div style={{ fontSize: '11.5px', color: '#3989B7', marginBottom: '6px', fontWeight: 700 }}>
+                        ✨ Sélection réservée uniquement à cet envoi (ne crée aucun groupe permanent dans « Groupes & Clients Live ») :
+                      </div>
+                      <BrevoContactImporter
+                        mode="staging"
+                        liveClients={liveClientsMembers}
+                        onStagedChange={setNewCampAdHocContacts}
+                        onNotify={onNotify}
+                      />
+                    </div>
+                  )}
 
                   <div
                     style={{
@@ -3787,7 +4373,7 @@ export default function BrevoCampaignsGroupsPanel({
                     />
                   </div>
 
-                  {(!campModalFromParcours || showCampChangeParcours) && (
+                  {!isSingle && (!campModalFromParcours || showCampChangeParcours) && (
                     <div>
                       <label style={{ display: 'block', fontFamily: "'Ruda', sans-serif", fontSize: '13px', fontWeight: 900, color: '#1B4565', marginBottom: '5px' }}>
                         3. Parcours à envoyer *

@@ -35,6 +35,7 @@ import HubTabBar from './HubTabBar';
 import ParcoursManagerPanel from './ParcoursManagerPanel';
 import BrevoCampaignsGroupsPanel from './BrevoCampaignsGroupsPanel';
 import BrevoContactHistoryModal from './BrevoContactHistoryModal';
+import BrevoEmailPreviewModal from './BrevoEmailPreviewModal';
 import {
   fetchProspectionState,
   readCachedProspectionState,
@@ -118,6 +119,7 @@ export default function ProspectionBrevoHubView({
   const [sendingPresetId, setSendingPresetId] = useState<string | null>(null);
   const [editingPreset, setEditingPreset] = useState<CampaignMessagePreset | null>(null);
   const [isCreatingPreset, setIsCreatingPreset] = useState<boolean>(false);
+  const [previewTemplateId, setPreviewTemplateId] = useState<number | null>(null);
 
   useEffect(() => {
     loadRemoteCampaignPresets(monday).then((remote) => {
@@ -1201,6 +1203,35 @@ export default function ProspectionBrevoHubView({
                     minWidth="230px"
                   />
 
+                  {(() => {
+                    const tplNum = Number(selectedTemplateId || liveTemplateOptions[0]?.value || 0);
+                    if (!Number.isFinite(tplNum) || tplNum <= 0) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTemplateId(tplNum)}
+                        title="Voir l'aperçu visuel de cet e-mail (Ordinateur / Mobile)"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          height: '34px',
+                          padding: '0 12px',
+                          borderRadius: '10px',
+                          border: '1px solid #39A9DC',
+                          backgroundColor: '#EBF6FC',
+                          color: '#1B4565',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <Eye size={13} color="#39A9DC" /> Aperçu
+                      </button>
+                    );
+                  })()}
+
                   <FacilitySelect
                     value={contactFilter}
                     options={filterSelectOptions}
@@ -1488,6 +1519,7 @@ export default function ProspectionBrevoHubView({
           {(activeTab === 'campaigns' || activeTab === 'groups') && (
             <BrevoCampaignsGroupsPanel
               mode={activeTab}
+              templates={meta?.templates || []}
               onNotify={(t) => setToast(t)}
               onSwitchToCampaigns={() => setActiveTab('campaigns')}
               onCampaignsCountChange={(count) => setCampaignsCount(count)}
@@ -2642,6 +2674,11 @@ export default function ProspectionBrevoHubView({
           }}
         />
       )}
+      <BrevoEmailPreviewModal
+        templateId={previewTemplateId}
+        contextLabel="Contacts & Envois"
+        onClose={() => setPreviewTemplateId(null)}
+      />
     </div>
   );
 }

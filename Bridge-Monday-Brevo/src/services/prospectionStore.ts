@@ -111,6 +111,8 @@ export interface ProspectionCampaign {
   id: string;
   name: string;
   parcoursId: string;
+  /** Optionnel : envoi unique (1 seul template Brevo) sans avoir à créer de parcours */
+  directTemplateId?: number;
   groupIds?: string[];
   manualContacts?: GroupContactEntry[];
   status?: CampaignStatus;
@@ -579,7 +581,10 @@ export async function saveCampaignsList(campaigns: ProspectionCampaign[]): Promi
   const sanitized: ProspectionCampaign[] = campaigns.map((c, idx) => ({
     id: String(c.id || `camp_${Date.now()}_${idx}`).trim(),
     name: String(c.name || 'Campagne').trim(),
-    parcoursId: String(c.parcoursId || 'parcours_pharmacie').trim(),
+    parcoursId: String(c.parcoursId || (c.directTemplateId ? '__direct__' : 'parcours_pharmacie')).trim(),
+    ...(typeof c.directTemplateId === 'number' && Number.isFinite(c.directTemplateId) && c.directTemplateId > 0
+      ? { directTemplateId: Math.floor(c.directTemplateId) }
+      : {}),
     groupIds: Array.isArray(c.groupIds) ? Array.from(new Set(c.groupIds.map((g) => String(g).trim()).filter(Boolean))) : [],
     manualContacts: Array.isArray(c.manualContacts) ? dedupeGroupMembers(c.manualContacts) : [],
     status: c.status === 'running' || c.status === 'completed' || c.status === 'draft' ? c.status : 'draft',

@@ -165,6 +165,8 @@ export interface ProspectionCampaign {
   id: string;
   name: string;
   parcoursId: string;
+  /** Optionnel : envoi unique (1 seul template Brevo) sans parcours */
+  directTemplateId?: number;
   groupIds?: string[];
   manualContacts?: GroupContactEntry[];
   status?: CampaignStatus;

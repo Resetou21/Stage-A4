@@ -1107,6 +1107,39 @@ prospectionRouter.post('/api/prospection/unsubscribed/clear', async (req: Reques
 });
 
 /**
+ * Résout le parcours d'une campagne — ou génère un pseudo-parcours 1 étape lorsqu'il s'agit
+ * d'un « Envoi unique (1 seul e-mail) » basé directement sur `directTemplateId` (zéro parcours à créer).
+ */
+function resolveCampaignParcours(
+  campaign: ProspectionCampaign,
+  parcoursList: ProspectionParcours[]
+): ProspectionParcours | null {
+  if (typeof campaign.directTemplateId === 'number' && campaign.directTemplateId > 0) {
+    return {
+      id: '__direct__',
+      name: `E-mail unique (Template #${campaign.directTemplateId})`,
+      sectorTag: '',
+      description: 'Envoi ponctuel 1 seul e-mail sans parcours',
+      active: true,
+      updatedAt: campaign.updatedAt || campaign.createdAt || new Date().toISOString(),
+      steps: [
+        {
+          id: 'st_direct_1',
+          label: 'E-mail unique',
+          templateId: campaign.directTemplateId,
+          delayValue: 0,
+          delayUnit: 'days',
+          condition: 'always',
+          active: true,
+          retroactive: false,
+        },
+      ],
+    };
+  }
+  return parcoursList.find((p) => p.id === campaign.parcoursId) || null;
+}
+
+/**
  * Helper interne : résout et déduplique tous les destinataires potentiels d'une campagne
  * (groupes sélectionnés dont Clients actifs live + contacts manuels).
  */
@@ -1206,7 +1239,7 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
       return res.status(404).json({ ok: false, error: 'Campagne introuvable.' });
     }
 
-    const parcours = parcoursList.find((p) => p.id === campaign.parcoursId) || null;
+    const parcours = resolveCampaignParcours(campaign, parcoursList);
     const activeSteps = (parcours?.steps || []).filter((s) => s.active && s.templateId);
     const firstActiveStep = activeSteps[0];
 
@@ -1480,9 +1513,9 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
       return res.status(404).json({ ok: false, error: 'Campagne introuvable.' });
     }
     const campaign = campaigns[campIdx];
-    const parcours = parcoursList.find((p) => p.id === campaign.parcoursId);
+    const parcours = resolveCampaignParcours(campaign, parcoursList);
     if (!parcours) {
-      return res.status(400).json({ ok: false, error: 'Aucun parcours valide associé à cette campagne.' });
+      return res.status(400).json({ ok: false, error: 'Aucun parcours ni template Brevo valide associé à cette campagne.' });
     }
     const activeSteps = (parcours.steps || []).filter((s) => s.active && s.templateId);
     if (activeSteps.length === 0) {
