@@ -67,9 +67,15 @@ export interface CampaignStatsSummary {
   sent: number;
   delivered: number;
   opened: number;
+  totalOpens?: number;
+  appleMppOpens?: number;
   clicked: number;
+  totalClicks?: number;
   unsubscribed: number;
+  spamComplaints?: number;
   bounced: number;
+  softBounces?: number;
+  hardBounces?: number;
 }
 
 export interface CampaignRecipientState {
@@ -82,14 +88,19 @@ export interface CampaignRecipientState {
   sourceBoardId?: string;
   sourceItemId?: string;
   sourceGroupId?: string;
+  sourceGroupName?: string;
   goActive: boolean;
   startedAt?: string;
   stepStates: Record<string, ContactStepState>;
   delivered?: boolean;
   opened?: boolean;
+  appleMppOpened?: boolean;
   clicked?: boolean;
   unsubscribed?: boolean;
+  spamComplaint?: boolean;
   bounced?: boolean;
+  softBounced?: boolean;
+  hardBounced?: boolean;
   callbackDate?: string; // Suivi commercial François ("Quand je rappelle" - YYYY-MM-DD)
   callbackDone?: boolean;
   callbackNote?: string;
@@ -402,8 +413,14 @@ export function computeCampaignStats(
   let sent = 0;
   let delivered = 0;
   let opened = 0;
+  let totalOpens = 0;
+  let appleMppOpens = 0;
   let clicked = 0;
+  let totalClicks = 0;
   let unsubscribed = 0;
+  let spamComplaints = 0;
+  let softBounces = 0;
+  let hardBounces = 0;
   let bounced = 0;
 
   for (const r of list) {
@@ -411,15 +428,31 @@ export function computeCampaignStats(
     const hasSent = states.some((s) => s.status === 'sent' || s.status === 'opened' || s.status === 'clicked');
     const isClicked = Boolean(r.clicked || states.some((s) => s.status === 'clicked'));
     const isOpened = Boolean(r.opened || isClicked || states.some((s) => s.status === 'opened'));
-    const isBounced = Boolean(r.bounced || states.some((s) => s.status === 'error'));
+    const isHard = Boolean(r.hardBounced || (r.bounced && !r.softBounced) || states.some((s) => s.status === 'error'));
+    const isSoft = Boolean(r.softBounced && !isHard);
+    const isBounced = isHard || isSoft;
     const isUnsub = Boolean(r.unsubscribed || (unsubMap && unsubMap[normalizeEmailKey(r.email)]?.reason === 'unsubscribed'));
+    const isSpam = Boolean(r.spamComplaint);
     const isDelivered = Boolean(r.delivered || isOpened || isClicked || (hasSent && !isBounced));
+
+    const rOpens = states.reduce((acc, s) => acc + (s.openCount || 0), 0);
+    const rClicks = states.reduce((acc, s) => acc + (s.clickCount || 0), 0);
 
     if (hasSent) sent++;
     if (hasSent && isDelivered && !isBounced) delivered++;
-    if (isOpened) opened++;
-    if (isClicked) clicked++;
+    if (isOpened) {
+      opened++;
+      totalOpens += Math.max(1, rOpens);
+      if (r.appleMppOpened) appleMppOpens++;
+    }
+    if (isClicked) {
+      clicked++;
+      totalClicks += Math.max(1, rClicks);
+    }
     if (isUnsub) unsubscribed++;
+    if (isSpam) spamComplaints++;
+    if (isSoft) softBounces++;
+    if (isHard) hardBounces++;
     if (isBounced) bounced++;
   }
 
@@ -428,9 +461,15 @@ export function computeCampaignStats(
     sent,
     delivered,
     opened,
+    totalOpens,
+    appleMppOpens,
     clicked,
+    totalClicks,
     unsubscribed,
+    spamComplaints,
     bounced,
+    softBounces,
+    hardBounces,
   };
 }
 
@@ -701,14 +740,16 @@ export async function recordCampaignWebhookEvent(input: {
   campaignId?: string;
   email?: string;
   stepId?: string;
-  event: 'delivered' | 'opened' | 'click' | 'unsubscribed' | 'hard_bounce';
+  event: 'delivered' | 'opened' | 'click' | 'unsubscribed' | 'hard_bounce' | 'soft_bounce';
+  isAppleMpp?: boolean;
+  isSpam?: boolean;
   link?: string;
   messageId?: string;
   tsIso: string;
 }): Promise<boolean> {
   const emailKey = normalizeEmailKey(input.email);
 
-  // Toujours enregistrer les désabonnements/bounces au niveau global pour les remonter dans tous les groupes !
+  // Toujours enregistrer les désabonnements/hard bounces au niveau global pour les remonter dans tous les groupes !
   if (emailKey && (input.event === 'unsubscribed' || input.event === 'hard_bounce')) {
     await recordUnsubscribedEmail(emailKey, input.event, input.campaignId);
   }
@@ -739,6 +780,7 @@ export async function recordCampaignWebhookEvent(input: {
     } else if (input.event === 'opened') {
       rec.delivered = true;
       rec.opened = true;
+      if (input.isAppleMpp) rec.appleMppOpened = true;
       changed = true;
     } else if (input.event === 'click') {
       rec.delivered = true;
@@ -747,10 +789,16 @@ export async function recordCampaignWebhookEvent(input: {
       changed = true;
     } else if (input.event === 'unsubscribed') {
       rec.unsubscribed = true;
+      if (input.isSpam) rec.spamComplaint = true;
       rec.goActive = false;
+      changed = true;
+    } else if (input.event === 'soft_bounce') {
+      rec.bounced = true;
+      rec.softBounced = true;
       changed = true;
     } else if (input.event === 'hard_bounce') {
       rec.bounced = true;
+      rec.hardBounced = true;
       rec.goActive = false;
       changed = true;
     }

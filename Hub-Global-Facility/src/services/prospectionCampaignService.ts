@@ -75,9 +75,15 @@ export interface CampaignStatsSummary {
   sent: number;
   delivered: number;
   opened: number;
+  totalOpens?: number;
+  appleMppOpens?: number;
   clicked: number;
+  totalClicks?: number;
   unsubscribed: number;
+  spamComplaints?: number;
   bounced: number;
+  softBounces?: number;
+  hardBounces?: number;
 }
 
 export interface CampaignRecipientState {
@@ -90,18 +96,69 @@ export interface CampaignRecipientState {
   sourceBoardId?: string;
   sourceItemId?: string;
   sourceGroupId?: string;
+  sourceGroupName?: string;
   goActive: boolean;
   startedAt?: string;
   stepStates: Record<string, ContactStepState>;
   delivered?: boolean;
   opened?: boolean;
+  appleMppOpened?: boolean;
   clicked?: boolean;
   unsubscribed?: boolean;
+  spamComplaint?: boolean;
   bounced?: boolean;
+  softBounced?: boolean;
+  hardBounced?: boolean;
   callbackDate?: string;
   callbackDone?: boolean;
   callbackNote?: string;
   updatedAt?: string;
+}
+
+export interface CampaignByGroupStats {
+  name: string;
+  sent: number;
+  delivered: number;
+  opened: number;
+  totalOpens: number;
+  clicked: number;
+  totalClicks: number;
+}
+
+export interface BrevoNativeEmailCampaign {
+  id: number;
+  name: string;
+  subject: string;
+  previewText: string;
+  status: string;
+  sentDate: string;
+  senderName: string;
+  senderEmail: string;
+  tag: string;
+  stats: {
+    sent: number;
+    delivered: number;
+    softBounces: number;
+    hardBounces: number;
+    uniqueViews: number;
+    viewed: number;
+    appleMppOpens: number;
+    uniqueClicks: number;
+    clickers: number;
+    unsubscriptions: number;
+    complaints: number;
+  };
+  lists: Array<{
+    listId: number;
+    name: string;
+    sent: number;
+    delivered: number;
+    uniqueViews: number;
+    viewed: number;
+    uniqueClicks: number;
+    clickers: number;
+    unsubscriptions: number;
+  }>;
 }
 
 export interface ProspectionCampaign {
@@ -439,8 +496,23 @@ export interface CampaignResultsPayload {
   campaign: ProspectionCampaign;
   parcours: ProspectionParcours | null;
   stats: CampaignStatsSummary;
+  byGroup?: CampaignByGroupStats[];
   audienceTotal: number;
   recipients: CampaignRecipientState[];
+}
+
+export async function fetchBrevoNativeCampaignsRemote(
+  forceRefresh = false
+): Promise<BrevoNativeEmailCampaign[]> {
+  try {
+    const url = `${BREVO_BRIDGE_URL}/api/prospection/brevo-campaigns${forceRefresh ? '?refresh=1' : ''}`;
+    const res = await bridgeFetch(url, { method: 'GET', headers: { accept: 'application/json' } });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.campaigns) ? (data.campaigns as BrevoNativeEmailCampaign[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchCampaignResultsRemote(

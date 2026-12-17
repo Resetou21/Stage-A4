@@ -264,6 +264,7 @@ export default function ParcoursManagerPanel({
   }, [initialCache]);
 
   const activeTemplates = useMemo(() => templates.filter((t) => t.isActive), [templates]);
+  const inactiveTemplates = useMemo(() => templates.filter((t) => !t.isActive), [templates]);
   const templateMap = useMemo(() => new Map(templates.map((t) => [t.id, t])), [templates]);
 
   const templateOptions: FacilitySelectOption[] = useMemo(
@@ -780,6 +781,58 @@ export default function ParcoursManagerPanel({
           </button>
         </div>
       </div>
+
+      {/* Alerte douce si des templates Brevo sont encore inactifs (ex: Vœux 2027) */}
+      {inactiveTemplates.length > 0 && (
+        <div
+          style={{
+            backgroundColor: '#FFFBEB',
+            border: '1px solid #F7AC37',
+            borderRadius: '14px',
+            padding: '10px 15px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
+            fontSize: '12px',
+            color: '#9A4312',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <AlertCircle size={15} color="#D66927" style={{ flexShrink: 0 }} />
+            <span>
+              <strong>
+                {inactiveTemplates.length} template{inactiveTemplates.length > 1 ? 's' : ''} Brevo encore inactif{inactiveTemplates.length > 1 ? 's' : ''} :
+              </strong>{' '}
+              {inactiveTemplates.slice(0, 3).map((t) => `#${t.id} « ${t.name} »`).join(', ')}
+              {inactiveTemplates.length > 3 ? ` (+${inactiveTemplates.length - 3})` : ''}. Dans Brevo, cliquez sur{' '}
+              <strong>« Enregistrer et activer »</strong> (cela n’envoie aucun mail) puis sur <strong>Actualiser</strong> pour l’utiliser ici.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void onRefreshTemplates()}
+            disabled={refreshingTemplates}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '6px 11px',
+              borderRadius: '8px',
+              border: '1px solid #F7AC37',
+              backgroundColor: '#FFFFFF',
+              color: '#9A4312',
+              fontSize: '11.5px',
+              fontWeight: 800,
+              cursor: refreshingTemplates ? 'wait' : 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            <RefreshCw size={12} className={refreshingTemplates ? 'animate-spin' : ''} /> Actualiser Brevo
+          </button>
+        </div>
+      )}
 
       {/* Aide contextuelle pliable (masquée par défaut pour garder l'écran ultra propre) */}
       {showHelpTip && (

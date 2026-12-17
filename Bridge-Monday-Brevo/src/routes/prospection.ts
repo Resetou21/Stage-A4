@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import {
   BrevoInsightsResult,
   fetchBrevoInsights,
+  listBrevoEmailCampaigns,
   sendTransactionalTemplateEmail,
 } from '../services/brevo';
 import {
@@ -1180,12 +1181,23 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
         }
         if (track.unsubscribed && !rec.unsubscribed) {
           rec.unsubscribed = true;
+          if (track.spamComplaint) rec.spamComplaint = true;
           rec.goActive = false;
           dirty = true;
           void recordUnsubscribedEmail(ek, 'unsubscribed', campaignId);
         }
-        if (track.bounced && !rec.bounced) {
+        if (track.appleMppOpen && !rec.appleMppOpened) {
+          rec.appleMppOpened = true;
+          dirty = true;
+        }
+        if (track.softBounce && !rec.softBounced) {
           rec.bounced = true;
+          rec.softBounced = true;
+          dirty = true;
+        }
+        if ((track.hardBounce || (track.bounced && !track.softBounce)) && !rec.hardBounced) {
+          rec.bounced = true;
+          rec.hardBounced = true;
           rec.goActive = false;
           dirty = true;
           void recordUnsubscribedEmail(ek, 'hard_bounce', campaignId);
@@ -1211,6 +1223,50 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
       audience: [] as GroupContactEntry[],
       unsubMap,
     }));
+    const groupsAll = await loadGroupsList(false).catch(() => [] as ContactGroup[]);
+    const grpNameById = new Map(groupsAll.map((g) => [g.id, g.name]));
+    const defaultGroupName =
+      (campaign.groupIds || []).map((gid) => grpNameById.get(gid) || gid).join(' + ') || 'Contacts manuels';
+
+    // Répartition par groupe (miroir Brevo : Répartition des ouvertures / clics par liste)
+    const byGroupMap = new Map<
+      string,
+      {
+        name: string;
+        sent: number;
+        delivered: number;
+        opened: number;
+        totalOpens: number;
+        clicked: number;
+        totalClicks: number;
+      }
+    >();
+    for (const r of Object.values(recipients)) {
+      const gName = r.sourceGroupName || defaultGroupName;
+      const cur = byGroupMap.get(gName) || {
+        name: gName,
+        sent: 0,
+        delivered: 0,
+        opened: 0,
+        totalOpens: 0,
+        clicked: 0,
+        totalClicks: 0,
+      };
+      const states = Object.values(r.stepStates || {});
+      const hasSent = states.some((s) => s.status === 'sent' || s.status === 'opened' || s.status === 'clicked');
+      if (hasSent) cur.sent++;
+      if (hasSent && (r.delivered || r.opened || r.clicked || !r.bounced)) cur.delivered++;
+      if (r.opened || r.clicked) {
+        cur.opened++;
+        cur.totalOpens += Math.max(1, states.reduce((acc, s) => acc + (s.openCount || 0), 0));
+      }
+      if (r.clicked) {
+        cur.clicked++;
+        cur.totalClicks += Math.max(1, states.reduce((acc, s) => acc + (s.clickCount || 0), 0));
+      }
+      byGroupMap.set(gName, cur);
+    }
+
     const parcours = parcoursList.find((p) => p.id === campaign.parcoursId) || null;
 
     return res.status(200).json({
@@ -1218,6 +1274,7 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
       campaign: { ...campaign, stats, recipientCount: Object.keys(recipients).length },
       parcours,
       stats,
+      byGroup: Array.from(byGroupMap.values()),
       audienceTotal: audience.length,
       recipients: Object.values(recipients).sort((a, b) =>
         (b.updatedAt || b.startedAt || '').localeCompare(a.updatedAt || a.startedAt || '')
@@ -1539,5 +1596,23 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/status', async (r
     return res.status(200).json({ ok: true, campaign: updated });
   } catch (err) {
     return res.status(500).json({ ok: false, error: 'Failed to update campaign status' });
+  }
+});
+
+/**
+ * GET /api/prospection/brevo-campaigns
+ * Remonte en direct les campagnes e-mail créées / envoyées directement dans Brevo (ex: Calendrier de l'Avent 2026)
+ * avec leurs statistiques exactes (Délivrabilité, Soft/Hard bounces, Ouvertures uniques/totales/Apple MPP, Clics, Désinscriptions, Spam).
+ */
+prospectionRouter.get('/api/prospection/brevo-campaigns', async (req: Request, res: Response) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  try {
+    const campaigns = await listBrevoEmailCampaigns(forceRefresh);
+    return res.status(200).json({ ok: true, campaigns });
+  } catch (err) {
+    logger.error('Erreur GET /api/prospection/brevo-campaigns', {
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return res.status(500).json({ ok: false, error: 'Impossible de charger les campagnes Brevo.' });
   }
 });

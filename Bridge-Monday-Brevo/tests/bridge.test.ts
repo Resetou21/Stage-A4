@@ -191,6 +191,7 @@ test('dedupeGroupMembers merges duplicate emails and computeCampaignStats tracks
         goActive: false,
         delivered: true,
         opened: true,
+        appleMppOpened: true,
         stepStates: { s1: { stepId: 's1', templateId: 9, status: 'opened', openCount: 1, clickCount: 0 } },
       },
       'c@test.fr': {
@@ -207,8 +208,14 @@ test('dedupeGroupMembers merges duplicate emails and computeCampaignStats tracks
     sent: 3,
     delivered: 3,
     opened: 2,
+    totalOpens: 3,
+    appleMppOpens: 1,
     clicked: 1,
+    totalClicks: 1,
     unsubscribed: 1,
+    spamComplaints: 0,
     bounced: 0,
+    softBounces: 0,
+    hardBounces: 0,
   });
 });

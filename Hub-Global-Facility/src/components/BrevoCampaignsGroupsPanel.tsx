@@ -7,8 +7,11 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  Download,
   Eye,
+  FileSpreadsheet,
   Flame,
+  Globe,
   History,
   Loader2,
   Mail,
@@ -21,12 +24,15 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Upload,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import {
+  BrevoNativeEmailCampaign,
+  CampaignByGroupStats,
   CampaignRecipientState,
   CampaignResultsPayload,
   CampaignStatus,
@@ -37,6 +43,7 @@ import {
   ProspectionParcours,
   UnsubscribedRecord,
   clearUnsubscribedEmailRemote,
+  fetchBrevoNativeCampaignsRemote,
   fetchCampaignResultsRemote,
   fetchContactGroupsRemote,
   fetchProspectionState,
@@ -68,11 +75,817 @@ function pct(part: number, total: number): number {
   return Math.round((part / total) * 100);
 }
 
+function pctStr(part: number, total: number, capAt100 = false): string {
+  if (!total || total <= 0 || !part || part <= 0) return '0 %';
+  let ratio = (part / total) * 100;
+  if (capAt100 && ratio > 100) ratio = 100;
+  return `${ratio.toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} %`;
+}
+
 function formatDateFr(iso?: string): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+function formatDateTimeFr(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('fr-FR', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function slugifyFile(name: string): string {
+  return (
+    String(name || 'campagne')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 50) || 'campagne'
+  );
+}
+
+async function parseExcelContactsFile(file: File): Promise<{
+  unique: GroupContactEntry[];
+  duplicatesRemoved: number;
+  rawRowCount: number;
+}> {
+  const XLSX = await import('xlsx');
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array' });
+  const firstSheetName = wb.SheetNames[0];
+  if (!firstSheetName) return { unique: [], duplicatesRemoved: 0, rawRowCount: 0 };
+  const sheet = wb.Sheets[firstSheetName];
+  const rows = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
+  if (!rows.length) return { unique: [], duplicatesRemoved: 0, rawRowCount: 0 };
+
+  const norm = (s: any) =>
+    String(s ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+
+  // Détection de la ligne d'en-tête dans les 5 premières lignes
+  let headerRowIdx = -1;
+  let emailIdx = -1;
+  let nameIdx = -1;
+  let companyIdx = -1;
+  let phoneIdx = -1;
+  let villeIdx = -1;
+
+  for (let r = 0; r < Math.min(5, rows.length); r++) {
+    const row = Array.isArray(rows[r]) ? rows[r] : [];
+    const foundEmail = row.findIndex((c) => /mail|courriel/.test(norm(c)));
+    if (foundEmail >= 0) {
+      headerRowIdx = r;
+      emailIdx = foundEmail;
+      nameIdx = row.findIndex((c, idx) => idx !== foundEmail && /interlocuteur|nom|contact|prenom|dirigeant/.test(norm(c)));
+      companyIdx = row.findIndex(
+        (c, idx) => idx !== foundEmail && idx !== nameIdx && /societe|entreprise|client|chantier|etablissement|raison|officine|site/.test(norm(c))
+      );
+      phoneIdx = row.findIndex((c) => /tel|phone|portable|mobile/.test(norm(c)));
+      villeIdx = row.findIndex((c) => /ville|commune|secteur/.test(norm(c)));
+      break;
+    }
+  }
+
+  const startRow = headerRowIdx >= 0 ? headerRowIdx + 1 : 0;
+  const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+  const extracted: GroupContactEntry[] = [];
+  const nowIso = new Date().toISOString();
+
+  for (let r = startRow; r < rows.length; r++) {
+    const row = Array.isArray(rows[r]) ? rows[r] : [];
+    if (!row.length) continue;
+
+    const emailCell = emailIdx >= 0 ? String(row[emailIdx] ?? '') : row.map((c) => String(c ?? '')).join(' ');
+    const matches = emailCell.match(emailRegex);
+    if (!matches || !matches.length) continue;
+
+    const name = nameIdx >= 0 ? String(row[nameIdx] ?? '').trim() : '';
+    const company = companyIdx >= 0 ? String(row[companyIdx] ?? '').trim() : '';
+    const phone = phoneIdx >= 0 ? String(row[phoneIdx] ?? '').trim() : '';
+    const ville = villeIdx >= 0 ? String(row[villeIdx] ?? '').trim() : '';
+
+    for (const m of matches) {
+      const cleanEmail = m.trim().toLowerCase();
+      if (!cleanEmail) continue;
+      extracted.push({
+        id: cleanEmail,
+        email: cleanEmail,
+        name: name || undefined,
+        company: company || undefined,
+        phone: phone || undefined,
+        ville: ville || undefined,
+        addedAt: nowIso,
+      });
+    }
+  }
+
+  const { unique, duplicatesRemoved } = dedupeContacts(extracted);
+  return { unique, duplicatesRemoved, rawRowCount: Math.max(0, rows.length - startRow) };
+}
+
+async function exportHubCampaignReportExcel(payload: CampaignResultsPayload): Promise<void> {
+  const XLSX = await import('xlsx');
+  const st = payload.stats;
+  const denom = st.delivered > 0 ? st.delivered : st.sent;
+  const softB = st.softBounces ?? 0;
+  const hardB = st.hardBounces ?? Math.max(0, st.bounced - softB);
+  const totalOpens = st.totalOpens ?? st.opened;
+  const appleMpp = st.appleMppOpens ?? 0;
+  const totalClicks = st.totalClicks ?? st.clicked;
+  const spamC = st.spamComplaints ?? 0;
+
+  const summaryRows = [
+    ['RAPPORT DE CAMPAGNE GROUPE FACILITY (BREVO)', ''],
+    ['Campagne', payload.campaign.name],
+    ['Parcours', payload.parcours?.name || payload.campaign.parcoursId],
+    ['Statut', payload.campaign.status || 'draft'],
+    ['Exporté le', new Date().toLocaleString('fr-FR')],
+    ['', ''],
+    ['INDICATEUR', 'VALEUR'],
+    ['Audience totale', payload.audienceTotal],
+    ['Emails envoyés', st.sent],
+    ['Délivrés', st.delivered],
+    ['Taux de livraison', pctStr(st.delivered, st.sent)],
+    ['Soft bounces', `${softB} (${pctStr(softB, st.sent)})`],
+    ['Hard bounces', `${hardB} (${pctStr(hardB, st.sent)})`],
+    ['Ouvertures uniques', st.opened],
+    ["Taux d'ouverture", pctStr(st.opened, denom)],
+    ['Ouvertures totales', totalOpens],
+    ['Ouvertures Apple MPP', appleMpp],
+    ['Clics uniques', st.clicked],
+    ['Click-through rate (CTR)', pctStr(st.clicked, denom)],
+    ['Clics totaux', totalClicks],
+    ['Click-to-open rate (CTOR)', pctStr(Math.min(st.clicked, st.opened), st.opened, true)],
+    ['Désinscriptions', st.unsubscribed],
+    ['Taux de désinscription', pctStr(st.unsubscribed, denom)],
+    ['Plaintes pour spam', spamC],
+    ['Taux de plainte pour spam', pctStr(spamC, denom)],
+  ];
+
+  const recipientRows = payload.recipients.map((r) => ({
+    'Société / Chantier': r.company || '',
+    Interlocuteur: r.name || '',
+    'E-mail': r.email,
+    Téléphone: r.phone || '',
+    Groupe: r.sourceGroupName || '',
+    Délivré: r.delivered ? 'Oui' : 'Non',
+    Ouvert: r.opened ? 'Oui' : 'Non',
+    'Apple MPP': r.appleMppOpened ? 'Oui' : 'Non',
+    Cliqué: r.clicked ? 'Oui' : 'Non',
+    'Soft bounce': r.softBounced ? 'Oui' : 'Non',
+    'Hard bounce': r.hardBounced ? 'Oui' : 'Non',
+    Désabonné: r.unsubscribed ? 'Oui' : 'Non',
+    'Plainte spam': r.spamComplaint ? 'Oui' : 'Non',
+    'Date rappel': r.callbackDate || '',
+    Rappelé: r.callbackDone ? 'Oui' : 'Non',
+  }));
+
+  const wb = XLSX.utils.book_new();
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  wsSummary['!cols'] = [{ wch: 30 }, { wch: 38 }];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Synthèse Brevo');
+
+  const wsRecipients = XLSX.utils.json_to_sheet(
+    recipientRows.length > 0 ? recipientRows : [{ Info: 'Aucun destinataire envoyé pour le moment.' }]
+  );
+  wsRecipients['!cols'] = [
+    { wch: 26 },
+    { wch: 22 },
+    { wch: 30 },
+    { wch: 16 },
+    { wch: 24 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 10 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsRecipients, 'Destinataires');
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  XLSX.writeFile(wb, `rapport-campagne-${slugifyFile(payload.campaign.name)}-${dateTag}.xlsx`);
+}
+
+async function exportBrevoNativeCampaignReportExcel(camp: BrevoNativeEmailCampaign): Promise<void> {
+  const XLSX = await import('xlsx');
+  const s = camp.stats;
+  const denom = s.delivered > 0 ? s.delivered : s.sent;
+
+  const summaryRows = [
+    ['RAPPORT CAMPAGNE BREVO — GROUPE FACILITY', ''],
+    ['Campagne', `#${camp.id} · ${camp.name}`],
+    ['Objet', camp.subject],
+    ['Expéditeur', `${camp.senderName} <${camp.senderEmail}>`],
+    ['Date envoi', formatDateTimeFr(camp.sentDate)],
+    ['Statut', camp.status],
+    ['', ''],
+    ['INDICATEUR', 'VALEUR'],
+    ['Envoyées', s.sent],
+    ['Délivrés', s.delivered],
+    ['Taux de livraison', pctStr(s.delivered, s.sent)],
+    ['Soft bounces', `${s.softBounces} (${pctStr(s.softBounces, s.sent)})`],
+    ['Hard bounces', `${s.hardBounces} (${pctStr(s.hardBounces, s.sent)})`],
+    ['Ouvertures uniques', s.uniqueViews],
+    ["Taux d'ouverture", pctStr(s.uniqueViews, denom)],
+    ['Ouvertures totales', s.viewed],
+    ['Ouvertures Apple MPP', s.appleMppOpens],
+    ['Clics uniques', s.uniqueClicks],
+    ['Click-through rate (CTR)', pctStr(s.uniqueClicks, denom)],
+    ['Clics totaux', s.clickers],
+    ['Click-to-open rate (CTOR)', pctStr(Math.min(s.uniqueClicks, s.uniqueViews), s.uniqueViews, true)],
+    ['Désinscriptions', s.unsubscriptions],
+    ['Taux de désinscription', pctStr(s.unsubscriptions, denom)],
+    ['Plaintes pour spam', s.complaints],
+    ['Taux de plainte pour spam', pctStr(s.complaints, denom)],
+  ];
+
+  const listRows = (camp.lists || []).map((l) => {
+    const ld = l.delivered > 0 ? l.delivered : l.sent;
+    return {
+      'Nom de la liste': l.name,
+      'ID Liste': `#${l.listId}`,
+      Envoyés: l.sent,
+      Délivrés: l.delivered,
+      'Ouvertures uniques': l.uniqueViews,
+      "Taux d'ouverture": pctStr(l.uniqueViews, ld),
+      'Ouvertures totales': l.viewed,
+      'Clics uniques': l.uniqueClicks,
+      'Pourcentage de clics': pctStr(l.uniqueClicks, ld),
+      'Clics totaux': l.clickers,
+      Désinscriptions: l.unsubscriptions,
+    };
+  });
+
+  const wb = XLSX.utils.book_new();
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  wsSummary['!cols'] = [{ wch: 30 }, { wch: 42 }];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Synthèse Brevo');
+
+  if (listRows.length > 0) {
+    const wsLists = XLSX.utils.json_to_sheet(listRows);
+    wsLists['!cols'] = [
+      { wch: 26 },
+      { wch: 10 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 18 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 15 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsLists, 'Répartition par liste');
+  }
+
+  XLSX.writeFile(wb, `rapport-brevo-${camp.id}-${slugifyFile(camp.name)}.xlsx`);
+}
+
+type BrevoReportTabId = 'overview' | 'deliverability' | 'opens' | 'clicks' | 'unsubscribes';
+
+interface BrevoReportTabsViewProps {
+  reportTab: BrevoReportTabId;
+  onChangeTab: (tab: BrevoReportTabId) => void;
+  metrics: {
+    sent: number;
+    delivered: number;
+    softBounces: number;
+    hardBounces: number;
+    uniqueOpens: number;
+    totalOpens: number;
+    appleMppOpens: number;
+    uniqueClicks: number;
+    totalClicks: number;
+    unsubscribed: number;
+    spamComplaints: number;
+  };
+  breakdowns: Array<{
+    name: string;
+    subLabel?: string;
+    sent: number;
+    delivered: number;
+    uniqueOpens: number;
+    totalOpens: number;
+    uniqueClicks: number;
+    totalClicks: number;
+  }>;
+  onShowFilter?: (
+    filter: 'delivered' | 'opened' | 'clicked' | 'unsubscribed' | 'soft_bounce' | 'hard_bounce'
+  ) => void;
+}
+
+function BrevoReportTabsView({
+  reportTab,
+  onChangeTab,
+  metrics,
+  breakdowns,
+  onShowFilter,
+}: BrevoReportTabsViewProps) {
+  const denom = metrics.delivered > 0 ? metrics.delivered : metrics.sent;
+  const tabs: Array<{ id: BrevoReportTabId; label: string }> = [
+    { id: 'overview', label: "Vue d'ensemble" },
+    { id: 'deliverability', label: 'Délivrabilité' },
+    { id: 'opens', label: 'Ouvertures' },
+    { id: 'clicks', label: 'Clics' },
+    { id: 'unsubscribes', label: 'Désinscriptions' },
+  ];
+
+  const renderShowBtn = (
+    filter: 'delivered' | 'opened' | 'clicked' | 'unsubscribed' | 'soft_bounce' | 'hard_bounce',
+    count: number
+  ) => {
+    if (!onShowFilter || count <= 0) return null;
+    return (
+      <button
+        type="button"
+        onClick={() => onShowFilter(filter)}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+          border: 'none',
+          backgroundColor: 'transparent',
+          color: '#39A9DC',
+          fontSize: '12px',
+          fontWeight: 800,
+          cursor: 'pointer',
+          padding: '2px 5px',
+          borderRadius: '6px',
+        }}
+        title="Afficher ces destinataires dans le tableau ci-dessous"
+      >
+        <Users size={13} /> Afficher
+      </button>
+    );
+  };
+
+  return (
+    <div
+      style={{
+        backgroundColor: '#FFFFFF',
+        borderRadius: '16px',
+        border: '1.5px solid #D9EAF4',
+        overflow: 'hidden',
+        boxShadow: '0 2px 10px rgba(27, 69, 101, 0.04)',
+      }}
+    >
+      {/* Barre des 5 onglets identiques à Brevo */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '4px',
+          padding: '0 16px',
+          borderBottom: '1px solid #E2EEF6',
+          backgroundColor: '#FAFDFE',
+          overflowX: 'auto',
+        }}
+      >
+        {tabs.map((t) => {
+          const active = reportTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onChangeTab(t.id)}
+              style={{
+                border: 'none',
+                borderBottom: active ? '2.5px solid #39A9DC' : '2.5px solid transparent',
+                backgroundColor: 'transparent',
+                color: active ? '#1B4565' : '#4E7694',
+                fontSize: '13px',
+                fontWeight: active ? 900 : 700,
+                padding: '13px 14px 11px',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                transition: 'color 0.15s ease',
+              }}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Contenu de l'onglet actif */}
+      <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        {reportTab === 'overview' && (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                Performance de campagne
+              </div>
+              <span style={{ fontSize: '11.5px', color: '#64748B', fontWeight: 600 }}>
+                • Ouvertures automatisées et clics inclus
+              </span>
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))',
+                border: '1px solid #DCEBF5',
+                borderRadius: '14px',
+                overflow: 'hidden',
+                backgroundColor: '#FFFFFF',
+              }}
+            >
+              {[
+                {
+                  title: 'Délivrés',
+                  value: metrics.delivered,
+                  subTitle: 'Taux de livraison',
+                  subVal: pctStr(metrics.delivered, metrics.sent),
+                  color: '#1B4565',
+                  filter: 'delivered' as const,
+                },
+                {
+                  title: 'Ouvertures',
+                  value: metrics.uniqueOpens,
+                  subTitle: "Taux d'ouverture",
+                  subVal: pctStr(metrics.uniqueOpens, denom),
+                  color: '#047857',
+                  filter: 'opened' as const,
+                },
+                {
+                  title: 'Clics',
+                  value: metrics.uniqueClicks,
+                  subTitle: 'Click-through rate',
+                  subVal: pctStr(metrics.uniqueClicks, denom),
+                  color: '#D66927',
+                  filter: 'clicked' as const,
+                },
+                {
+                  title: 'Désinscriptions',
+                  value: metrics.unsubscribed,
+                  subTitle: 'Taux de désinscription',
+                  subVal: pctStr(metrics.unsubscribed, denom),
+                  color: '#B91C1C',
+                  filter: 'unsubscribed' as const,
+                },
+              ].map((cell, idx) => (
+                <div
+                  key={cell.title}
+                  style={{
+                    padding: '16px 18px',
+                    borderLeft: idx > 0 ? '1px solid #E8F2F8' : 'none',
+                    borderTop: 'none',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#4E7694' }}>{cell.title}</div>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
+                      <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '26px', fontWeight: 900, color: cell.color }}>
+                        {cell.value}
+                      </span>
+                      {renderShowBtn(cell.filter, cell.value)}
+                    </div>
+                  </div>
+                  <div style={{ paddingTop: '8px', borderTop: '1px dashed #E8F2F8' }}>
+                    <div style={{ fontSize: '11.5px', fontWeight: 600, color: '#64748B' }}>{cell.subTitle}</div>
+                    <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#1B4565', marginTop: '2px' }}>
+                      {cell.subVal}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {reportTab === 'deliverability' && (
+          <>
+            <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+              Détails sur la délivrabilité
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                border: '1px solid #DCEBF5',
+                borderRadius: '14px',
+                overflow: 'hidden',
+              }}
+            >
+              <div style={{ padding: '16px 18px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Envoyées</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#1B4565', marginTop: '4px' }}>
+                  {metrics.sent}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Délivrés</div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
+                  <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#047857' }}>
+                    {metrics.delivered}
+                  </span>
+                  {renderShowBtn('delivered', metrics.delivered)}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Taux de livraison</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#3989B7', marginTop: '4px' }}>
+                  {pctStr(metrics.delivered, metrics.sent)}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Soft bounces</div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginTop: '4px', flexWrap: 'wrap' }}>
+                  <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#D66927' }}>
+                    {metrics.softBounces}
+                  </span>
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: '#64748B' }}>
+                    ({pctStr(metrics.softBounces, metrics.sent)})
+                  </span>
+                  {renderShowBtn('soft_bounce', metrics.softBounces)}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Hard bounces</div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', marginTop: '4px', flexWrap: 'wrap' }}>
+                  <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#B91C1C' }}>
+                    {metrics.hardBounces}
+                  </span>
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: '#64748B' }}>
+                    ({pctStr(metrics.hardBounces, metrics.sent)})
+                  </span>
+                  {renderShowBtn('hard_bounce', metrics.hardBounces)}
+                </div>
+              </div>
+            </div>
+            <div style={{ fontSize: '11.5px', color: '#4E7694', backgroundColor: '#F4F9FC', borderRadius: '10px', padding: '9px 12px', border: '1px solid #DCEBF5' }}>
+              <strong>Soft bounce</strong> : rejet temporaire (boîte pleine, connexion FAI ou filtre anti-spam). ·{' '}
+              <strong>Hard bounce</strong> : adresse inexistante ou erronée — automatiquement bloquée dans les groupes pour préserver la réputation d’expéditeur Groupe Facility.
+            </div>
+          </>
+        )}
+
+        {reportTab === 'opens' && (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                Détails des ouvertures
+              </div>
+              <span style={{ fontSize: '11.5px', color: '#64748B', fontWeight: 600 }}>
+                • Ouvertures automatisées incluses
+              </span>
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                border: '1px solid #DCEBF5',
+                borderRadius: '14px',
+                overflow: 'hidden',
+              }}
+            >
+              <div style={{ padding: '16px 18px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Ouvertures (uniques)</div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
+                  <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#047857' }}>
+                    {metrics.uniqueOpens}
+                  </span>
+                  {renderShowBtn('opened', metrics.uniqueOpens)}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Taux d'ouverture</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#1B4565', marginTop: '4px' }}>
+                  {pctStr(metrics.uniqueOpens, denom)}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Ouvertures totales</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#3989B7', marginTop: '4px' }}>
+                  {metrics.totalOpens}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Ouvertures Apple MPP</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#64748B', marginTop: '4px' }}>
+                  {metrics.appleMppOpens}
+                </div>
+                <div style={{ fontSize: '10.5px', color: '#64748B' }}>Protection Apple Mail</div>
+              </div>
+            </div>
+
+            {breakdowns.length > 0 && (
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 800, color: '#1B4565', marginBottom: '7px' }}>
+                  Répartition des ouvertures par groupe / liste
+                </div>
+                <div style={{ border: '1px solid #DCEBF5', borderRadius: '12px', overflow: 'hidden' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                    <thead>
+                      <tr style={{ backgroundColor: '#F4F9FC', color: '#4E7694', textAlign: 'left' }}>
+                        <th style={{ padding: '9px 14px' }}>Nom du groupe / liste</th>
+                        <th style={{ padding: '9px 14px', textAlign: 'right' }}>Taux d'ouverture</th>
+                        <th style={{ padding: '9px 14px', textAlign: 'right' }}>Ouvertures totales</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {breakdowns.map((b) => {
+                        const bd = b.delivered > 0 ? b.delivered : b.sent;
+                        return (
+                          <tr key={b.name} style={{ borderTop: '1px solid #EEF5FA' }}>
+                            <td style={{ padding: '10px 14px' }}>
+                              <div style={{ fontWeight: 800, color: '#1B4565' }}>{b.name}</div>
+                              <div style={{ fontSize: '11px', color: '#64748B' }}>
+                                {b.subLabel ? `${b.subLabel} · ` : ''}
+                                {b.sent} contact{b.sent > 1 ? 's' : ''}
+                              </div>
+                            </td>
+                            <td style={{ padding: '10px 14px', textAlign: 'right' }}>
+                              <div style={{ fontWeight: 900, color: '#047857' }}>{pctStr(b.uniqueOpens, bd)}</div>
+                              <div style={{ fontSize: '11px', color: '#64748B' }}>
+                                {b.uniqueOpens} ouverture{b.uniqueOpens > 1 ? 's' : ''}
+                              </div>
+                            </td>
+                            <td style={{ padding: '10px 14px', textAlign: 'right' }}>
+                              <div style={{ fontWeight: 800, color: '#1B4565' }}>{pctStr(b.totalOpens, bd)}</div>
+                              <div style={{ fontSize: '11px', color: '#64748B' }}>
+                                {b.totalOpens} ouverture{b.totalOpens > 1 ? 's' : ''}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {reportTab === 'clicks' && (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                Détails des clics
+              </div>
+              <span style={{ fontSize: '11.5px', color: '#64748B', fontWeight: 600 }}>
+                • Clics suivis en temps réel par Brevo
+              </span>
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                border: '1px solid #DCEBF5',
+                borderRadius: '14px',
+                overflow: 'hidden',
+              }}
+            >
+              <div style={{ padding: '16px 18px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Click-through rate</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#1B4565', marginTop: '4px' }}>
+                  {pctStr(metrics.uniqueClicks, denom)}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Clics totaux</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#3989B7', marginTop: '4px' }}>
+                  {metrics.totalClicks}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Clics (uniques)</div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
+                  <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#D66927' }}>
+                    {metrics.uniqueClicks}
+                  </span>
+                  {renderShowBtn('clicked', metrics.uniqueClicks)}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Click-to-open rate</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#047857', marginTop: '4px' }}>
+                  {pctStr(Math.min(metrics.uniqueClicks, metrics.uniqueOpens), metrics.uniqueOpens, true)}
+                </div>
+              </div>
+            </div>
+
+            {breakdowns.length > 0 && (
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 800, color: '#1B4565', marginBottom: '7px' }}>
+                  Répartition des clics par groupe / liste
+                </div>
+                <div style={{ border: '1px solid #DCEBF5', borderRadius: '12px', overflow: 'hidden' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                    <thead>
+                      <tr style={{ backgroundColor: '#F4F9FC', color: '#4E7694', textAlign: 'left' }}>
+                        <th style={{ padding: '9px 14px' }}>Nom du groupe / liste</th>
+                        <th style={{ padding: '9px 14px', textAlign: 'right' }}>Pourcentage de clics</th>
+                        <th style={{ padding: '9px 14px', textAlign: 'right' }}>Clics totaux</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {breakdowns.map((b) => {
+                        const bd = b.delivered > 0 ? b.delivered : b.sent;
+                        return (
+                          <tr key={b.name} style={{ borderTop: '1px solid #EEF5FA' }}>
+                            <td style={{ padding: '10px 14px' }}>
+                              <div style={{ fontWeight: 800, color: '#1B4565' }}>{b.name}</div>
+                              <div style={{ fontSize: '11px', color: '#64748B' }}>
+                                {b.subLabel ? `${b.subLabel} · ` : ''}
+                                {b.sent} contact{b.sent > 1 ? 's' : ''}
+                              </div>
+                            </td>
+                            <td style={{ padding: '10px 14px', textAlign: 'right' }}>
+                              <div style={{ fontWeight: 900, color: '#D66927' }}>{pctStr(b.uniqueClicks, bd)}</div>
+                              <div style={{ fontSize: '11px', color: '#64748B' }}>
+                                {b.uniqueClicks} clic{b.uniqueClicks > 1 ? 's' : ''}
+                              </div>
+                            </td>
+                            <td style={{ padding: '10px 14px', textAlign: 'right' }}>
+                              <div style={{ fontWeight: 800, color: '#1B4565' }}>{pctStr(b.totalClicks, bd)}</div>
+                              <div style={{ fontSize: '11px', color: '#64748B' }}>
+                                {b.totalClicks} clic{b.totalClicks > 1 ? 's' : ''}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {reportTab === 'unsubscribes' && (
+          <>
+            <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+              Détails des désinscriptions
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                border: '1px solid #DCEBF5',
+                borderRadius: '14px',
+                overflow: 'hidden',
+              }}
+            >
+              <div style={{ padding: '16px 18px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Désinscriptions</div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
+                  <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#B91C1C' }}>
+                    {metrics.unsubscribed}
+                  </span>
+                  {renderShowBtn('unsubscribed', metrics.unsubscribed)}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Taux de désinscription</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#1B4565', marginTop: '4px' }}>
+                  {pctStr(metrics.unsubscribed, denom)}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Plaintes pour spam</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#D66927', marginTop: '4px' }}>
+                  {metrics.spamComplaints}
+                </div>
+              </div>
+              <div style={{ padding: '16px 18px', borderLeft: '1px solid #E8F2F8' }}>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>Taux de plainte pour spam</div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: '#64748B', marginTop: '4px' }}>
+                  {pctStr(metrics.spamComplaints, denom)}
+                </div>
+              </div>
+            </div>
+            <div style={{ fontSize: '11.5px', color: '#991B1B', backgroundColor: '#FEF2F2', borderRadius: '10px', padding: '9px 12px', border: '1px solid #FECACA' }}>
+              🔒 Tous les contacts désinscrits sont automatiquement signalés dans <strong>Groupes & Clients Live</strong> et exclus de toutes les campagnes futures.
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function parseManualContactsBlock(raw: string): GroupContactEntry[] {
@@ -151,6 +964,7 @@ export default function BrevoCampaignsGroupsPanel({
 
   const [parcoursList, setParcoursList] = useState<ProspectionParcours[]>([]);
   const [campaigns, setCampaigns] = useState<ProspectionCampaign[]>([]);
+  const [brevoNativeCampaigns, setBrevoNativeCampaigns] = useState<BrevoNativeEmailCampaign[]>([]);
   const [groups, setGroups] = useState<ContactGroup[]>([]);
   const [unsubscribedMap, setUnsubscribedMap] = useState<Record<string, UnsubscribedRecord>>({});
   const [rawChantierCount, setRawChantierCount] = useState(0);
@@ -159,12 +973,15 @@ export default function BrevoCampaignsGroupsPanel({
   const [campStatusFilter, setCampStatusFilter] = useState<'all' | CampaignStatus>('all');
   const [campSearch, setCampSearch] = useState('');
 
-  // Vue Résultats d'une campagne sélectionnée (façon Brevo)
+  // Vue Résultats d'une campagne sélectionnée (façon Brevo — 5 onglets identiques)
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+  const [selectedBrevoCampaignId, setSelectedBrevoCampaignId] = useState<number | null>(null);
+  const [reportTab, setReportTab] = useState<BrevoReportTabId>('overview');
+  const [exportingReport, setExportingReport] = useState(false);
   const [resultsData, setResultsData] = useState<CampaignResultsPayload | null>(null);
   const [loadingResults, setLoadingResults] = useState(false);
   const [recipientFilter, setRecipientFilter] = useState<
-    'all' | 'clicked' | 'opened' | 'delivered' | 'unsubscribed' | 'callback'
+    'all' | 'clicked' | 'opened' | 'delivered' | 'unsubscribed' | 'soft_bounce' | 'hard_bounce' | 'callback'
   >('all');
   const [recipientSearch, setRecipientSearch] = useState('');
 
@@ -201,6 +1018,9 @@ export default function BrevoCampaignsGroupsPanel({
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupDesc, setNewGroupDesc] = useState('');
   const [newGroupRawContacts, setNewGroupRawContacts] = useState('');
+  const [newGroupImportedContacts, setNewGroupImportedContacts] = useState<GroupContactEntry[]>([]);
+  const [newGroupImportLabel, setNewGroupImportLabel] = useState('');
+  const [importingExcel, setImportingExcel] = useState(false);
   const [savingGroup, setSavingGroup] = useState(false);
   const [addMembersRaw, setAddMembersRaw] = useState('');
 
@@ -212,18 +1032,20 @@ export default function BrevoCampaignsGroupsPanel({
       if (force) setRefreshing(true);
       else setLoading(true);
       try {
-        const [stateRes, groupsRes] = await Promise.all([
+        const [stateRes, groupsRes, nativeCamps] = await Promise.all([
           fetchProspectionState(force),
           fetchContactGroupsRemote(force),
+          fetchBrevoNativeCampaignsRemote(force),
         ]);
         const pList = stateRes.parcours || [];
         const cList = stateRes.campaigns || [];
         setParcoursList(pList);
         setCampaigns(cList);
+        setBrevoNativeCampaigns(nativeCamps || []);
         setGroups(groupsRes.groups || []);
         setUnsubscribedMap(groupsRes.unsubscribed || {});
         setRawChantierCount(groupsRes.rawChantierCount || 0);
-        onCampaignsCountChange?.(cList.length);
+        onCampaignsCountChange?.(cList.length + (nativeCamps?.length || 0));
         onGroupsCountChange?.((groupsRes.groups || []).length);
         if (!newCampParcoursId && pList[0]) {
           setNewCampParcoursId(pList[0].id);
@@ -499,6 +1321,63 @@ export default function BrevoCampaignsGroupsPanel({
   };
 
   // Actions Groupes
+  const handleExcelFileForNewGroup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportingExcel(true);
+    try {
+      const { unique, duplicatesRemoved } = await parseExcelContactsFile(file);
+      if (unique.length === 0) {
+        onNotify({ type: 'err', text: `Aucune adresse e-mail détectée dans « ${file.name} ».` });
+        return;
+      }
+      setNewGroupImportedContacts(unique);
+      setNewGroupImportLabel(
+        `${file.name} · ${unique.length} contacts uniques${duplicatesRemoved > 0 ? ` (${duplicatesRemoved} doublons fusionnés)` : ''}`
+      );
+      if (!newGroupName.trim()) {
+        const cleanBase = file.name.replace(/\.(xlsx|xls|csv)$/i, '').replace(/[_-]+/g, ' ').trim();
+        if (cleanBase) setNewGroupName(cleanBase);
+      }
+      onNotify({ type: 'ok', text: `${unique.length} contact(s) détecté(s) dans « ${file.name} ».` });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Impossible de lire ce fichier Excel / CSV.' });
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
+  const handleExcelImportIntoGroup = async (group: ContactGroup, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || group.kind !== 'static') return;
+    setImportingExcel(true);
+    try {
+      const { unique: imported } = await parseExcelContactsFile(file);
+      if (imported.length === 0) {
+        onNotify({ type: 'err', text: `Aucune adresse e-mail détectée dans « ${file.name} ».` });
+        return;
+      }
+      const before = group.members.length;
+      const { unique, duplicatesRemoved } = dedupeContacts([...group.members, ...imported]);
+      const addedCount = unique.length - before;
+      const nextGroups = groups.map((g) => (g.id === group.id ? { ...g, members: unique } : g));
+      await saveContactGroupsRemote(nextGroups);
+      setGroups(nextGroups);
+      onNotify({
+        type: 'ok',
+        text: `Import Excel terminé : ${addedCount} nouveau(x) contact(s) ajouté(s) à « ${group.name} »${
+          duplicatesRemoved > 0 ? ` (${duplicatesRemoved} doublon(s) ignoré(s))` : ''
+        }.`,
+      });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Erreur lors de l’import Excel.' });
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newGroupName.trim()) {
@@ -508,7 +1387,7 @@ export default function BrevoCampaignsGroupsPanel({
     setSavingGroup(true);
     try {
       const parsed = parseManualContactsBlock(newGroupRawContacts);
-      const { unique, duplicatesRemoved } = dedupeContacts(parsed);
+      const { unique, duplicatesRemoved } = dedupeContacts([...newGroupImportedContacts, ...parsed]);
       const created: ContactGroup = {
         id: `grp_${Date.now().toString(36)}`,
         name: newGroupName.trim(),
@@ -524,6 +1403,8 @@ export default function BrevoCampaignsGroupsPanel({
       setNewGroupName('');
       setNewGroupDesc('');
       setNewGroupRawContacts('');
+      setNewGroupImportedContacts([]);
+      setNewGroupImportLabel('');
       setViewingGroupId(created.id);
       onNotify({
         type: 'ok',
@@ -619,7 +1500,9 @@ export default function BrevoCampaignsGroupsPanel({
       if (recipientFilter === 'clicked' && !r.clicked) return false;
       if (recipientFilter === 'opened' && !r.opened) return false;
       if (recipientFilter === 'delivered' && !r.delivered) return false;
-      if (recipientFilter === 'unsubscribed' && !r.unsubscribed && !r.bounced) return false;
+      if (recipientFilter === 'unsubscribed' && !r.unsubscribed) return false;
+      if (recipientFilter === 'soft_bounce' && !r.softBounced) return false;
+      if (recipientFilter === 'hard_bounce' && !r.hardBounced && !(r.bounced && !r.softBounced)) return false;
       if (recipientFilter === 'callback' && (!r.callbackDate || r.callbackDone)) return false;
       if (q) {
         const hay = `${r.name || ''} ${r.company || ''} ${r.email} ${r.ville || ''} ${r.callbackNote || ''}`.toLowerCase();
@@ -628,6 +1511,16 @@ export default function BrevoCampaignsGroupsPanel({
       return true;
     });
   }, [resultsData, recipientFilter, recipientSearch]);
+
+  const jumpToRecipientsWithFilter = useCallback(
+    (filter: 'delivered' | 'opened' | 'clicked' | 'unsubscribed' | 'soft_bounce' | 'hard_bounce') => {
+      setRecipientFilter(filter);
+      setTimeout(() => {
+        document.getElementById('hub-campaign-recipients-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+    },
+    []
+  );
 
   if (loading) {
     return (
@@ -1004,7 +1897,7 @@ export default function BrevoCampaignsGroupsPanel({
                       boxSizing: 'border-box',
                     }}
                   />
-                  <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     <button
                       type="button"
                       onClick={() => void handleAddMembersToGroup(viewingGroup)}
@@ -1022,6 +1915,31 @@ export default function BrevoCampaignsGroupsPanel({
                     >
                       Ajouter & dédoublonner
                     </button>
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '7px 12px',
+                        borderRadius: '9px',
+                        border: '1px solid #39A9DC',
+                        backgroundColor: '#FFFFFF',
+                        color: '#1B4565',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: importingExcel ? 'wait' : 'pointer',
+                      }}
+                    >
+                      <FileSpreadsheet size={13} color="#39A9DC" />
+                      {importingExcel ? 'Import en cours…' : 'Importer Excel / CSV'}
+                      <input
+                        type="file"
+                        accept=".xlsx,.xls,.csv"
+                        disabled={importingExcel}
+                        onChange={(e) => void handleExcelImportIntoGroup(viewingGroup, e)}
+                        style={{ display: 'none' }}
+                      />
+                    </label>
                   </div>
                 </div>
               )}
@@ -1191,14 +2109,71 @@ export default function BrevoCampaignsGroupsPanel({
                 />
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
-                  Contacts initiaux (optionnel — dédoublonnage auto par e-mail)
-                </label>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', marginBottom: '5px' }}>
+                  <label style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7' }}>
+                    Contacts initiaux (optionnel — dédoublonnage auto par e-mail)
+                  </label>
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #39A9DC',
+                      backgroundColor: '#EBF6FC',
+                      color: '#1B4565',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: importingExcel ? 'wait' : 'pointer',
+                    }}
+                  >
+                    <Upload size={12} color="#39A9DC" />
+                    {importingExcel ? 'Lecture…' : 'Importer Excel / CSV'}
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      disabled={importingExcel}
+                      onChange={(e) => void handleExcelFileForNewGroup(e)}
+                      style={{ display: 'none' }}
+                    />
+                  </label>
+                </div>
+                {newGroupImportLabel && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      marginBottom: '6px',
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      backgroundColor: '#ECFDF5',
+                      border: '1px solid #A7F3D0',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      color: '#047857',
+                    }}
+                  >
+                    <span>✓ {newGroupImportLabel}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewGroupImportedContacts([]);
+                        setNewGroupImportLabel('');
+                      }}
+                      style={{ border: 'none', background: 'transparent', color: '#047857', cursor: 'pointer', padding: '0 2px' }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                )}
                 <textarea
-                  rows={5}
+                  rows={4}
                   value={newGroupRawContacts}
                   onChange={(e) => setNewGroupRawContacts(e.target.value)}
-                  placeholder={'Collez 1 contact par ligne :\nJean Durand ; Pharmacie du Port ; contact@pharmacie.fr\nou simplement une liste d’adresses e-mail'}
+                  placeholder={'Collez 1 contact par ligne :\nJean Durand ; Pharmacie du Port ; contact@pharmacie.fr\nou importez directement un fichier Excel (.xlsx / .csv) ci-dessus'}
                   style={{ width: '100%', padding: '10px 12px', borderRadius: '10px', border: '1px solid #C6DCEB', fontSize: '12px', fontFamily: 'inherit', boxSizing: 'border-box' }}
                 />
               </div>
@@ -1218,11 +2193,204 @@ export default function BrevoCampaignsGroupsPanel({
   }
 
   // =========================================================================
-  // VUE 2 : CAMPAGNES & RÉSULTATS FAÇON BREVO (+ SUIVI FRANÇOIS)
+  // VUE 2 : CAMPAGNES & RÉSULTATS FAÇON BREVO (+ SUIVI FRANÇOIS + SYNCHRO BREVO)
   // =========================================================================
+  const selectedBrevoCampaign = useMemo(
+    () => (selectedBrevoCampaignId != null ? brevoNativeCampaigns.find((c) => c.id === selectedBrevoCampaignId) || null : null),
+    [brevoNativeCampaigns, selectedBrevoCampaignId]
+  );
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      {selectedCampaignId && resultsData ? (
+      {selectedBrevoCampaign ? (
+        // -------------------------------------------------------------------
+        // ÉCRAN RÉSULTATS D'UNE CAMPAGNE BREVO NATIVE (Synchro live — 5 onglets)
+        // -------------------------------------------------------------------
+        (() => {
+          const s = selectedBrevoCampaign.stats;
+          const isSent = selectedBrevoCampaign.status === 'sent';
+          return (
+            <>
+              <div
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '16px',
+                  border: '1.5px solid #D9EAF4',
+                  padding: '16px 18px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBrevoCampaignId(null);
+                        setReportTab('overview');
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '7px 11px',
+                        borderRadius: '9px',
+                        border: '1px solid #C6DCEB',
+                        backgroundColor: '#F4F9FC',
+                        color: '#1B4565',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <ArrowLeft size={13} /> Campagnes
+                    </button>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '18px', fontWeight: 900, color: '#1B4565' }}>
+                          {selectedBrevoCampaign.name}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            padding: '3px 10px',
+                            borderRadius: '999px',
+                            backgroundColor: isSent ? '#DCFCE7' : '#FEF3DF',
+                            color: isSent ? '#047857' : '#9A4312',
+                          }}
+                        >
+                          {isSent ? 'Envoyée (Brevo)' : selectedBrevoCampaign.status === 'draft' ? 'Brouillon Brevo' : selectedBrevoCampaign.status}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
+                        #{selectedBrevoCampaign.id}
+                        {selectedBrevoCampaign.sentDate ? ` · Envoyée le ${formatDateTimeFr(selectedBrevoCampaign.sentDate)}` : ''}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      disabled={exportingReport}
+                      onClick={async () => {
+                        setExportingReport(true);
+                        try {
+                          await exportBrevoNativeCampaignReportExcel(selectedBrevoCampaign);
+                          onNotify({ type: 'ok', text: `Rapport Excel téléchargé pour « ${selectedBrevoCampaign.name} ».` });
+                        } catch (err: any) {
+                          onNotify({ type: 'err', text: err?.message || 'Erreur lors de l’export Excel.' });
+                        } finally {
+                          setExportingReport(false);
+                        }
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '8px 13px',
+                        borderRadius: '10px',
+                        border: '1px solid #39A9DC',
+                        backgroundColor: '#EBF6FC',
+                        color: '#1B4565',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: exportingReport ? 'wait' : 'pointer',
+                      }}
+                    >
+                      <Download size={13} color="#39A9DC" /> Exporter le rapport
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void loadAll(true)}
+                      disabled={refreshing}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '8px 12px',
+                        borderRadius: '10px',
+                        border: '1px solid #C6DCEB',
+                        backgroundColor: '#F4F9FC',
+                        color: '#1B4565',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} /> Actualiser
+                    </button>
+                  </div>
+                </div>
+
+                {/* En-tête Objet / De / Aperçu comme dans Brevo */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                    gap: '12px',
+                    paddingTop: '10px',
+                    borderTop: '1px solid #EBF3F9',
+                    fontSize: '12.5px',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B' }}>Objet</div>
+                    <div style={{ fontWeight: 800, color: '#1B4565', marginTop: '2px' }}>
+                      {selectedBrevoCampaign.subject || '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B' }}>De</div>
+                    <div style={{ fontWeight: 700, color: '#3989B7', marginTop: '2px' }}>
+                      {selectedBrevoCampaign.senderName || 'GROUPE FACILITY'}{' '}
+                      {selectedBrevoCampaign.senderEmail ? `<${selectedBrevoCampaign.senderEmail}>` : ''}
+                    </div>
+                  </div>
+                  {selectedBrevoCampaign.previewText && (
+                    <div>
+                      <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B' }}>Aperçu</div>
+                      <div style={{ fontWeight: 600, color: '#475569', marginTop: '2px' }}>
+                        {selectedBrevoCampaign.previewText}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <BrevoReportTabsView
+                reportTab={reportTab}
+                onChangeTab={setReportTab}
+                metrics={{
+                  sent: s.sent,
+                  delivered: s.delivered,
+                  softBounces: s.softBounces,
+                  hardBounces: s.hardBounces,
+                  uniqueOpens: s.uniqueViews,
+                  totalOpens: s.viewed,
+                  appleMppOpens: s.appleMppOpens,
+                  uniqueClicks: s.uniqueClicks,
+                  totalClicks: s.clickers,
+                  unsubscribed: s.unsubscriptions,
+                  spamComplaints: s.complaints,
+                }}
+                breakdowns={(selectedBrevoCampaign.lists || []).map((l) => ({
+                  name: l.name,
+                  subLabel: `#${l.listId}`,
+                  sent: l.sent,
+                  delivered: l.delivered,
+                  uniqueOpens: l.uniqueViews,
+                  totalOpens: l.viewed,
+                  uniqueClicks: l.uniqueClicks,
+                  totalClicks: l.clickers,
+                }))}
+              />
+            </>
+          );
+        })()
+      ) : selectedCampaignId && resultsData ? (
         // -------------------------------------------------------------------
         // ÉCRAN RÉSULTATS D'UNE CAMPAGNE (Style Brevo)
         // -------------------------------------------------------------------
@@ -1334,6 +2502,36 @@ export default function BrevoCampaignsGroupsPanel({
                       }}
                     >
                       {status === 'completed' ? 'Repasser en cours' : 'Marquer terminée'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingReport}
+                      onClick={async () => {
+                        setExportingReport(true);
+                        try {
+                          await exportHubCampaignReportExcel(resultsData);
+                          onNotify({ type: 'ok', text: `Rapport Excel téléchargé pour « ${camp.name} ».` });
+                        } catch (err: any) {
+                          onNotify({ type: 'err', text: err?.message || 'Erreur lors de l’export Excel.' });
+                        } finally {
+                          setExportingReport(false);
+                        }
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '8px 12px',
+                        borderRadius: '10px',
+                        border: '1px solid #39A9DC',
+                        backgroundColor: '#EBF6FC',
+                        color: '#1B4565',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: exportingReport ? 'wait' : 'pointer',
+                      }}
+                    >
+                      <Download size={13} color="#39A9DC" /> Exporter le rapport
                     </button>
                     <button
                       type="button"
@@ -1580,39 +2778,38 @@ export default function BrevoCampaignsGroupsPanel({
                 )}
               </div>
 
-              {/* 6 CARTES KPI FAÇON BREVO */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
-                {[
-                  { label: 'Envoyés', val: st.sent, sub: `sur ${audTotal}`, color: '#1B4565', bg: '#F4F9FC', border: '#D9EAF4', icon: <Send size={15} /> },
-                  { label: 'Reçus / Délivrés', val: st.delivered, sub: `${pct(st.delivered, st.sent)} %`, color: '#3989B7', bg: '#EBF6FC', border: '#B4DDF0', icon: <CheckCircle2 size={15} /> },
-                  { label: 'Ouverts', val: st.opened, sub: `${pct(st.opened, st.delivered || st.sent)} %`, color: '#047857', bg: '#ECFDF5', border: '#A7F3D0', icon: <Eye size={15} /> },
-                  { label: 'Cliqués', val: st.clicked, sub: `${pct(st.clicked, st.delivered || st.sent)} %`, color: '#D66927', bg: '#FFF7ED', border: '#F7AC37', icon: <MousePointerClick size={15} /> },
-                  { label: 'Désabonnés', val: st.unsubscribed, sub: 'Liés au groupe', color: '#B91C1C', bg: '#FEF2F2', border: '#FECACA', icon: <Ban size={15} /> },
-                  { label: 'Bounces / Err.', val: st.bounced, sub: `${pct(st.bounced, st.sent)} %`, color: '#64748B', bg: '#F8FAFC', border: '#E2E8F0', icon: <AlertCircle size={15} /> },
-                ].map((k) => (
-                  <div
-                    key={k.label}
-                    style={{
-                      backgroundColor: k.bg,
-                      border: `1px solid ${k.border}`,
-                      borderRadius: '14px',
-                      padding: '13px 14px',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: k.color, fontSize: '11px', fontWeight: 800, textTransform: 'uppercase' }}>
-                      <span>{k.label}</span>
-                      {k.icon}
-                    </div>
-                    <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: k.color, marginTop: '4px' }}>
-                      {k.val}
-                    </div>
-                    <div style={{ fontSize: '11px', fontWeight: 700, color: '#4E7694' }}>{k.sub}</div>
-                  </div>
-                ))}
-              </div>
+              {/* 5 ONGLETS DE RAPPORT IDENTIQUES À BREVO */}
+              <BrevoReportTabsView
+                reportTab={reportTab}
+                onChangeTab={setReportTab}
+                metrics={{
+                  sent: st.sent,
+                  delivered: st.delivered,
+                  softBounces: st.softBounces ?? 0,
+                  hardBounces: st.hardBounces ?? Math.max(0, st.bounced - (st.softBounces ?? 0)),
+                  uniqueOpens: st.opened,
+                  totalOpens: st.totalOpens ?? st.opened,
+                  appleMppOpens: st.appleMppOpens ?? 0,
+                  uniqueClicks: st.clicked,
+                  totalClicks: st.totalClicks ?? st.clicked,
+                  unsubscribed: st.unsubscribed,
+                  spamComplaints: st.spamComplaints ?? 0,
+                }}
+                breakdowns={(resultsData.byGroup || []).map((g: CampaignByGroupStats) => ({
+                  name: g.name,
+                  sent: g.sent,
+                  delivered: g.delivered,
+                  uniqueOpens: g.opened,
+                  totalOpens: g.totalOpens,
+                  uniqueClicks: g.clicked,
+                  totalClicks: g.totalClicks,
+                }))}
+                onShowFilter={jumpToRecipientsWithFilter}
+              />
 
               {/* TABLEAU DESTINATAIRES + SUIVI COMMERCIAL FRANÇOIS ("Quand je rappelle") */}
               <div
+                id="hub-campaign-recipients-table"
                 style={{
                   backgroundColor: '#FFFFFF',
                   borderRadius: '16px',
@@ -1628,10 +2825,16 @@ export default function BrevoCampaignsGroupsPanel({
                     {(
                       [
                         { id: 'all', label: `Tous (${resultsData.recipients.length})` },
-                        { id: 'clicked', label: `🔥 Cliqués (${st.clicked})` },
+                        { id: 'delivered', label: `Délivrés (${st.delivered})` },
                         { id: 'opened', label: `Ouverts (${st.opened})` },
-                        { id: 'delivered', label: `Reçus (${st.delivered})` },
-                        { id: 'unsubscribed', label: `⚠️ Désabonnés (${st.unsubscribed + st.bounced})` },
+                        { id: 'clicked', label: `🔥 Cliqués (${st.clicked})` },
+                        { id: 'unsubscribed', label: `⚠️ Désabonnés (${st.unsubscribed})` },
+                        ...((st.softBounces ?? 0) > 0
+                          ? [{ id: 'soft_bounce' as const, label: `Soft bounces (${st.softBounces})` }]
+                          : []),
+                        ...((st.hardBounces ?? 0) > 0
+                          ? [{ id: 'hard_bounce' as const, label: `Hard bounces (${st.hardBounces})` }]
+                          : []),
                         { id: 'callback', label: `📞 À rappeler` },
                       ] as const
                     ).map((f) => (
@@ -1699,13 +2902,21 @@ export default function BrevoCampaignsGroupsPanel({
                                 </div>
                               </td>
                               <td style={{ padding: '9px 12px' }}>
-                                {r.unsubscribed ? (
+                                {r.spamComplaint ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#B91C1C' }}>
+                                    🚫 Plainte spam
+                                  </span>
+                                ) : r.unsubscribed ? (
                                   <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#B91C1C' }}>
                                     ⚠️ Désabonné
                                   </span>
-                                ) : r.bounced ? (
-                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#F1F5F9', color: '#475569' }}>
-                                    Erreur / Bounce
+                                ) : r.hardBounced ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#991B1B' }}>
+                                    Hard bounce
+                                  </span>
+                                ) : r.softBounced || r.bounced ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FFF7ED', color: '#C2410C' }}>
+                                    Soft bounce
                                   </span>
                                 ) : r.clicked ? (
                                   <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FFF7ED', color: '#D66927' }}>
@@ -1713,11 +2924,11 @@ export default function BrevoCampaignsGroupsPanel({
                                   </span>
                                 ) : r.opened ? (
                                   <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#DCFCE7', color: '#047857' }}>
-                                    👁️ Ouvert ({Math.max(1, totalOpens)}x)
+                                    👁️ Ouvert ({Math.max(1, totalOpens)}x{r.appleMppOpened ? ' · Apple MPP' : ''})
                                   </span>
                                 ) : r.delivered ? (
                                   <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#E6F4FB', color: '#1B4565' }}>
-                                    ✓ Reçu / Délivré
+                                    ✓ Délivré
                                   </span>
                                 ) : (
                                   <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#F1F5F9', color: '#64748B' }}>
@@ -2007,7 +3218,10 @@ export default function BrevoCampaignsGroupsPanel({
                 return (
                   <div
                     key={c.id}
-                    onClick={() => setSelectedCampaignId(c.id)}
+                    onClick={() => {
+                      setReportTab('overview');
+                      setSelectedCampaignId(c.id);
+                    }}
                     style={{
                       backgroundColor: '#FFFFFF',
                       borderRadius: '16px',
@@ -2064,13 +3278,13 @@ export default function BrevoCampaignsGroupsPanel({
                       </div>
                       <div style={{ textAlign: 'center', minWidth: '58px' }}>
                         <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#047857' }}>
-                          {st && st.sent > 0 ? `${pct(st.opened, st.delivered || st.sent)}%` : '—'}
+                          {st && st.sent > 0 ? pctStr(st.opened, st.delivered || st.sent) : '—'}
                         </div>
                         <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B' }}>Ouverts</div>
                       </div>
                       <div style={{ textAlign: 'center', minWidth: '58px' }}>
                         <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#D66927' }}>
-                          {st && st.sent > 0 ? `${pct(st.clicked, st.delivered || st.sent)}%` : '—'}
+                          {st && st.sent > 0 ? pctStr(st.clicked, st.delivered || st.sent) : '—'}
                         </div>
                         <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B' }}>Cliqués</div>
                       </div>
@@ -2097,6 +3311,126 @@ export default function BrevoCampaignsGroupsPanel({
               })
             )}
           </div>
+
+          {/* SECTION HISTORIQUE CAMPAGNES BREVO (Synchro live — Calendrier de l'Avent, Vœux, etc.) */}
+          {brevoNativeCampaigns.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', padding: '0 2px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Globe size={16} color="#39A9DC" />
+                  <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                    Historique Campagnes Brevo (synchro directe)
+                  </span>
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 900,
+                      padding: '2px 9px',
+                      borderRadius: '999px',
+                      backgroundColor: '#E6F4FB',
+                      color: '#1B4565',
+                    }}
+                  >
+                    {brevoNativeCampaigns.length}
+                  </span>
+                </div>
+                <span style={{ fontSize: '11.5px', color: '#64748B' }}>
+                  Cliquez sur une campagne Brevo pour ouvrir le rapport 5 onglets identique à Brevo
+                </span>
+              </div>
+
+              {brevoNativeCampaigns
+                .filter((bc) => {
+                  const q = campSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return `${bc.name} ${bc.subject} #${bc.id}`.toLowerCase().includes(q);
+                })
+                .map((bc) => {
+                  const s = bc.stats;
+                  const denom = s.delivered > 0 ? s.delivered : s.sent;
+                  const isSent = bc.status === 'sent';
+                  return (
+                    <div
+                      key={`brevo-${bc.id}`}
+                      onClick={() => {
+                        setReportTab('overview');
+                        setSelectedBrevoCampaignId(bc.id);
+                      }}
+                      style={{
+                        backgroundColor: '#FFFFFF',
+                        borderRadius: '16px',
+                        border: '1.5px solid #DCEBF5',
+                        padding: '14px 18px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '14px',
+                        boxShadow: '0 2px 8px rgba(27, 69, 101, 0.03)',
+                      }}
+                    >
+                      <div style={{ flex: '1 1 280px', minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                            {bc.name}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: '10.5px',
+                              fontWeight: 800,
+                              padding: '2px 9px',
+                              borderRadius: '999px',
+                              backgroundColor: isSent ? '#DCFCE7' : '#FEF3DF',
+                              color: isSent ? '#047857' : '#9A4312',
+                            }}
+                          >
+                            {isSent ? 'Envoyée · Brevo' : bc.status === 'draft' ? 'Brouillon · Brevo' : bc.status}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#3989B7', marginTop: '3px', display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                          <span>#{bc.id}</span>
+                          {bc.subject && <span>· {bc.subject}</span>}
+                          {bc.sentDate && <span style={{ color: '#64748B' }}>· {formatDateTimeFr(bc.sentDate)}</span>}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+                        <div style={{ textAlign: 'center', minWidth: '58px' }}>
+                          <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15.5px', fontWeight: 900, color: '#1B4565' }}>
+                            {s.delivered}
+                          </div>
+                          <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B' }}>
+                            Délivrés{s.sent > 0 ? ` (${pctStr(s.delivered, s.sent)})` : ''}
+                          </div>
+                        </div>
+                        <div style={{ textAlign: 'center', minWidth: '62px' }}>
+                          <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15.5px', fontWeight: 900, color: '#047857' }}>
+                            {s.sent > 0 ? pctStr(s.uniqueViews, denom) : '—'}
+                          </div>
+                          <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B' }}>
+                            Ouvertures ({s.uniqueViews})
+                          </div>
+                        </div>
+                        <div style={{ textAlign: 'center', minWidth: '62px' }}>
+                          <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15.5px', fontWeight: 900, color: '#D66927' }}>
+                            {s.sent > 0 ? pctStr(s.uniqueClicks, denom) : '—'}
+                          </div>
+                          <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B' }}>
+                            Clics ({s.uniqueClicks})
+                          </div>
+                        </div>
+                        {s.unsubscriptions > 0 && (
+                          <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 8px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#B91C1C' }}>
+                            ⚠️ {s.unsubscriptions} désab.
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
         </>
       )}
 

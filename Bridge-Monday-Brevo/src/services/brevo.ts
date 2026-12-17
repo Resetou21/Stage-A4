@@ -269,9 +269,13 @@ export interface BrevoMessageTrackingSummary {
   subject: string;
   delivered?: boolean;
   opened: boolean;
+  appleMppOpen?: boolean;
   clicked: boolean;
   unsubscribed?: boolean;
+  spamComplaint?: boolean;
   bounced?: boolean;
+  softBounce?: boolean;
+  hardBounce?: boolean;
   openCount: number;
   clickCount: number;
   firstOpenedAt?: string;
@@ -389,15 +393,22 @@ export async function fetchBrevoInsights(forceRefresh = false): Promise<BrevoIns
         }
 
         const isDelivered = evType === 'delivered';
-        const isUnsub = evType === 'unsubscribed' || evType === 'unsubscribe' || evType === 'spam' || evType === 'complaint';
-        const isBounce =
+        const isAppleMpp =
+          evType === 'proxy_open' ||
+          evType === 'unique_proxy_open' ||
+          evType === 'unique_proxy_opened' ||
+          evType === 'loaded_by_proxy';
+        const isSpam = evType === 'spam' || evType === 'complaint';
+        const isUnsub = evType === 'unsubscribed' || evType === 'unsubscribe' || isSpam;
+        const isSoftBounce = evType === 'soft_bounce' || evType === 'softbounces' || evType === 'deferred';
+        const isHardBounce =
           evType === 'hard_bounce' ||
           evType === 'hardbounces' ||
           evType === 'hard_bounces' ||
-          evType === 'soft_bounce' ||
           evType === 'invalid_email' ||
           evType === 'blocked' ||
           evType === 'error';
+        const isBounce = isSoftBounce || isHardBounce;
 
         if (msgId) {
           if (!byMessageId[msgId]) {
@@ -407,9 +418,13 @@ export async function fetchBrevoInsights(forceRefresh = false): Promise<BrevoIns
               subject,
               delivered: false,
               opened: false,
+              appleMppOpen: false,
               clicked: false,
               unsubscribed: false,
+              spamComplaint: false,
               bounced: false,
+              softBounce: false,
+              hardBounce: false,
               openCount: 0,
               clickCount: 0,
             };
@@ -421,6 +436,7 @@ export async function fetchBrevoInsights(forceRefresh = false): Promise<BrevoIns
           } else if (isOpen) {
             m.delivered = true;
             m.opened = true;
+            if (isAppleMpp) m.appleMppOpen = true;
             m.openCount += 1;
             if (!m.firstOpenedAt || dateStr < m.firstOpenedAt) m.firstOpenedAt = dateStr;
           } else if (isClick) {
@@ -432,8 +448,11 @@ export async function fetchBrevoInsights(forceRefresh = false): Promise<BrevoIns
             if (linkStr && !m.lastLink) m.lastLink = linkStr;
           } else if (isUnsub) {
             m.unsubscribed = true;
+            if (isSpam) m.spamComplaint = true;
           } else if (isBounce) {
             m.bounced = true;
+            if (isSoftBounce) m.softBounce = true;
+            if (isHardBounce) m.hardBounce = true;
           }
         }
 
@@ -1131,4 +1150,128 @@ export async function fetchContactBrevoHistory(emailRaw: string): Promise<BrevoC
     timeline,
     messages,
   };
+}
+
+export interface BrevoNativeEmailCampaign {
+  id: number;
+  name: string;
+  subject: string;
+  previewText: string;
+  status: string; // 'sent' | 'draft' | 'queued' | 'suspended' | ...
+  sentDate: string;
+  senderName: string;
+  senderEmail: string;
+  tag: string;
+  stats: {
+    sent: number;
+    delivered: number;
+    softBounces: number;
+    hardBounces: number;
+    uniqueViews: number;
+    viewed: number;
+    appleMppOpens: number;
+    uniqueClicks: number;
+    clickers: number;
+    unsubscriptions: number;
+    complaints: number;
+  };
+  lists: Array<{
+    listId: number;
+    name: string;
+    sent: number;
+    delivered: number;
+    uniqueViews: number;
+    viewed: number;
+    uniqueClicks: number;
+    clickers: number;
+    unsubscriptions: number;
+  }>;
+}
+
+let brevoCampaignsCache: { ts: number; data: BrevoNativeEmailCampaign[] } | null = null;
+
+/**
+ * Lit les campagnes e-mail créées / envoyées directement dans Brevo (GET /v3/emailCampaigns)
+ * avec leurs statistiques officielles exactes (Délivrés, Soft/Hard bounces, Ouvertures uniques/totales/Apple MPP, Clics, Désinscriptions, Spam).
+ */
+export async function listBrevoEmailCampaigns(forceRefresh = false): Promise<BrevoNativeEmailCampaign[]> {
+  if (!forceRefresh && brevoCampaignsCache && Date.now() - brevoCampaignsCache.ts < 60_000) {
+    return brevoCampaignsCache.data;
+  }
+  const apiKey = getSecret('BREVO_API_KEY');
+  const [campRes, listsRes] = await Promise.all([
+    fetch(`${BREVO_API_BASE}/emailCampaigns?limit=30&offset=0&sort=desc&statistics=globalStats`, {
+      method: 'GET',
+      headers: { accept: 'application/json', 'api-key': apiKey },
+    }),
+    fetch(`${BREVO_API_BASE}/contacts/lists?limit=50&offset=0`, {
+      method: 'GET',
+      headers: { accept: 'application/json', 'api-key': apiKey },
+    }).catch(() => null),
+  ]);
+
+  if (!campRes.ok) {
+    logger.warn('Impossible de lister /v3/emailCampaigns', { status: campRes.status });
+    return brevoCampaignsCache?.data || [];
+  }
+
+  const listNameById = new Map<number, string>();
+  if (listsRes && listsRes.ok) {
+    try {
+      const ld = (await listsRes.json()) as { lists?: Array<{ id?: number; name?: string }> };
+      for (const l of ld.lists || []) {
+        if (typeof l.id === 'number') listNameById.set(l.id, String(l.name || `Liste #${l.id}`));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const json = (await campRes.json()) as { campaigns?: any[] };
+  const parsed: BrevoNativeEmailCampaign[] = (json.campaigns || []).map((c: any) => {
+    const gs = c.statistics?.globalStats || {};
+    const byListRaw = c.statistics?.campaignStats || [];
+    const lists = Array.isArray(byListRaw)
+      ? byListRaw.map((ls: any) => ({
+          listId: Number(ls.listId || 0),
+          name: listNameById.get(Number(ls.listId || 0)) || `Liste #${ls.listId || '?'}`,
+          sent: Number(ls.sent || 0),
+          delivered: Number(ls.delivered || 0),
+          uniqueViews: Number(ls.uniqueViews || 0),
+          viewed: Number(ls.viewed || 0),
+          uniqueClicks: Number(ls.uniqueClicks || 0),
+          clickers: Number(ls.clickers || 0),
+          unsubscriptions: Number(ls.unsubscriptions || 0),
+        }))
+      : [];
+
+    return {
+      id: Number(c.id || 0),
+      name: String(c.name || `Campagne #${c.id || ''}`),
+      subject: String(c.subject || ''),
+      previewText: String(c.previewText || ''),
+      status: String(c.status || 'draft'),
+      sentDate: String(c.sentDate || c.scheduledAt || c.modifiedAt || c.createdAt || ''),
+      senderName: String(c.sender?.name || 'GROUPE FACILITY'),
+      senderEmail: String(c.sender?.email || ''),
+      tag: String(c.tag || ''),
+      stats: {
+        sent: Number(gs.sent || 0),
+        delivered: Number(gs.delivered || 0),
+        softBounces: Number(gs.softBounces || 0),
+        hardBounces: Number(gs.hardBounces || 0),
+        uniqueViews: Number(gs.uniqueViews || 0),
+        viewed: Number(gs.viewed || 0),
+        appleMppOpens: Number(gs.appleMppOpens ?? 0),
+        uniqueClicks: Number(gs.uniqueClicks || 0),
+        clickers: Number(gs.clickers || 0),
+        unsubscriptions: Number(gs.unsubscriptions || 0),
+        complaints: Number(gs.complaints || 0),
+      },
+      lists,
+    };
+  });
+
+  brevoCampaignsCache = { ts: Date.now(), data: parsed };
+  return parsed;
 }

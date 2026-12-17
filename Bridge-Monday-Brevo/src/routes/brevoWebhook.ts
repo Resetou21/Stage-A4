@@ -149,6 +149,13 @@ brevoWebhookRouter.post('/brevo-webhook', async (req: Request, res: Response) =>
   const payload = (req.body || {}) as BrevoWebhookPayload;
   const rawEvent = String(payload.event || '').trim().toLowerCase();
   const isDeliveredEvent = rawEvent === 'delivered';
+  const isSoftBounceEvent = rawEvent === 'soft_bounce' || rawEvent === 'softbounces' || rawEvent === 'deferred';
+  const isAppleMppEvent =
+    rawEvent === 'proxy_open' ||
+    rawEvent === 'unique_proxy_open' ||
+    rawEvent === 'unique_proxy_opened' ||
+    rawEvent === 'loaded_by_proxy';
+  const isSpamEvent = rawEvent === 'spam' || rawEvent === 'complaint';
   const normalizedEvent = normalizeWebhookEvent(rawEvent);
 
   const { boardId, itemId, subboardId, subitemId, stepId, campaignId } = extractRoutingFromTags(payload);
@@ -160,18 +167,23 @@ brevoWebhookRouter.post('/brevo-webhook', async (req: Request, res: Response) =>
   const messageId = String(payload['message-id'] || payload.messageId || '').trim() || undefined;
   const recipientEmail = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : undefined;
 
-  // Mise à jour en temps réel des campagnes Brevo-like (delivered, opened, click, unsubscribed, hard_bounce)
-  if (isDeliveredEvent || normalizedEvent) {
-    const campEvent: 'delivered' | 'opened' | 'click' | 'unsubscribed' | 'hard_bounce' = isDeliveredEvent
-      ? 'delivered'
-      : normalizedEvent === 'unique_opened'
-        ? 'opened'
-        : normalizedEvent!;
+  // Mise à jour en temps réel des campagnes Brevo-like (delivered, soft_bounce, hard_bounce, opened/Apple MPP, click, unsubscribed/spam)
+  if (isDeliveredEvent || isSoftBounceEvent || normalizedEvent) {
+    const campEvent: 'delivered' | 'opened' | 'click' | 'unsubscribed' | 'hard_bounce' | 'soft_bounce' =
+      isDeliveredEvent
+        ? 'delivered'
+        : isSoftBounceEvent
+          ? 'soft_bounce'
+          : normalizedEvent === 'unique_opened'
+            ? 'opened'
+            : normalizedEvent!;
     await recordCampaignWebhookEvent({
       campaignId,
       email: recipientEmail,
       stepId,
       event: campEvent,
+      isAppleMpp: isAppleMppEvent,
+      isSpam: isSpamEvent,
       link: typeof payload.link === 'string' ? payload.link : undefined,
       messageId,
       tsIso,
@@ -185,9 +197,9 @@ brevoWebhookRouter.post('/brevo-webhook', async (req: Request, res: Response) =>
   }
 
   if (!normalizedEvent) {
-    if (isDeliveredEvent) {
+    if (isDeliveredEvent || isSoftBounceEvent) {
       invalidateBrevoInsightsCache();
-      return res.status(200).json({ ok: true, event: 'delivered', campaignId: campaignId || null });
+      return res.status(200).json({ ok: true, event: rawEvent, campaignId: campaignId || null });
     }
     logger.info('Événement Brevo ignoré (non suivi)', { event: rawEvent || 'unknown' });
     return res.status(200).json({ ok: true, ignored: true, event: rawEvent });
