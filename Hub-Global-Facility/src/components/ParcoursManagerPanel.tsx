@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
@@ -22,7 +22,6 @@ import {
   Play,
   Plus,
   RefreshCw,
-  Save,
   Search,
   ShieldAlert,
   Sparkles,
@@ -138,13 +137,6 @@ function createImmutableStepId(): string {
   return `st_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-const DEFAULT_PARCOURS_FOLDERS = [
-  'Onboarding & Clients',
-  'Prospection Secteurs',
-  'Campagnes Ponctuelles',
-  'Fidélisation & Interlocuteurs',
-];
-
 function inferParcoursFolder(p: ProspectionParcours): string {
   if (p.folder && p.folder.trim()) return p.folder.trim();
   const hay = `${p.name} ${p.sectorTag}`.toLowerCase();
@@ -219,6 +211,7 @@ export default function ParcoursManagerPanel({
   const [loading, setLoading] = useState(() => !initialCache?.parcours?.length);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const editSeqRef = useRef(0);
 
   const applyBrandedPreset = (preset: BrandedTemplatePreset) => {
     setTplName(preset.templateName);
@@ -291,7 +284,6 @@ export default function ParcoursManagerPanel({
   }, [initialCache]);
 
   const activeTemplates = useMemo(() => templates.filter((t) => t.isActive), [templates]);
-  const inactiveTemplates = useMemo(() => templates.filter((t) => !t.isActive), [templates]);
   const templateMap = useMemo(() => new Map(templates.map((t) => [t.id, t])), [templates]);
 
   const templateOptions: FacilitySelectOption[] = useMemo(
@@ -372,34 +364,57 @@ export default function ParcoursManagerPanel({
   }, [templates, templateSearch]);
 
   const persistParcours = async (next: ProspectionParcours[], toastText?: string) => {
+    const seq = ++editSeqRef.current;
     setParcoursList(next);
     onParcoursCountChange?.(next.length);
     setDirty(true);
     setSaving(true);
     try {
       const saved = await saveParcoursRemote(next);
-      setParcoursList(saved);
-      onParcoursCountChange?.(saved.length);
-      setDirty(false);
+      if (seq === editSeqRef.current) {
+        setParcoursList(saved);
+        onParcoursCountChange?.(saved.length);
+        setDirty(false);
+      }
       if (toastText) onNotify({ type: 'ok', text: toastText });
     } catch (err: any) {
       onNotify({ type: 'err', text: err?.message || 'Erreur lors de la synchronisation des parcours.' });
     } finally {
-      setSaving(false);
+      if (seq === editSeqRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const updateLocal = (next: ProspectionParcours[]) => {
+    editSeqRef.current += 1;
     setParcoursList(next);
     setDirty(true);
   };
 
-  const handleSaveManual = async () => {
-    await persistParcours(
-      parcoursList,
-      'Parcours synchronisés avec l’espace Prospection Commerciale.'
-    );
-  };
+  // Sauvegarde automatique (debounce 750ms) sur toute modification d'étape ou de nom — zéro bouton manuel requis !
+  useEffect(() => {
+    if (loading || !dirty || parcoursList.length === 0) return;
+    const seqAtSchedule = editSeqRef.current;
+    const timer = window.setTimeout(async () => {
+      setSaving(true);
+      try {
+        const saved = await saveParcoursRemote(parcoursList);
+        if (editSeqRef.current === seqAtSchedule) {
+          setParcoursList(saved);
+          onParcoursCountChange?.(saved.length);
+          setDirty(false);
+        }
+      } catch (err: any) {
+        onNotify({ type: 'err', text: err?.message || 'Erreur de sauvegarde automatique des parcours.' });
+      } finally {
+        if (editSeqRef.current === seqAtSchedule) {
+          setSaving(false);
+        }
+      }
+    }, 750);
+    return () => window.clearTimeout(timer);
+  }, [dirty, loading, parcoursList, onNotify, onParcoursCountChange]);
 
   const addParcours = (targetFolder?: string) => {
     const firstTpl = activeTemplates[0]?.id ?? null;
@@ -441,90 +456,6 @@ export default function ParcoursManagerPanel({
     setSelectedParcoursId(newId);
     setEditingStepId(firstStepId);
     void persistParcours([...parcoursList, newP], 'Nouveau parcours créé et partagé avec les commerciaux.');
-  };
-
-  const addOnboardingClientPreset = () => {
-    const newId = `parcours_onboarding_${Date.now().toString(36)}`;
-    const s1 = createImmutableStepId();
-    const newP: ProspectionParcours = {
-      id: newId,
-      name: 'Bienvenue Nouveau Client (6 emails · J0→J+45)',
-      sectorTag: 'Onboarding',
-      description: 'Séquence complète d’intégration nouveau client : J0 Bienvenue + PJ Cahier des charges, J+7 Nos salariés d’abord, J+14 Continuité 99,83 %, J+21 Transparence éco, J+30 Environnement, J+45 Bilan 6 semaines.',
-      active: true,
-      updatedAt: new Date().toISOString(),
-      steps: [
-        {
-          id: s1,
-          label: 'Email 1 — Bienvenue : tout pour bien démarrer',
-          templateId: null,
-          delayValue: 0,
-          delayUnit: 'days',
-          condition: 'always',
-          active: true,
-          retroactive: false,
-          note: 'Infos personnalisées ({{ params.ANIMATEUR_NOM }}, {{ params.ANIMATEUR_TEL }}, {{ params.AGENTS_JOURS_HORAIRES }}, {{ params.CONTRAT_RESUME }}) + Cahier des charges PDF joint automatiquement.',
-        },
-        {
-          id: createImmutableStepId(),
-          label: 'Email 2 (J+7) — Notre ADN : nos salariés d’abord',
-          templateId: null,
-          delayValue: 7,
-          delayUnit: 'days',
-          condition: 'always',
-          active: true,
-          retroactive: false,
-          note: 'Lien article : https://www.groupefacility.fr/actualites/nos-salaries-dabord-pourquoi-cest-une-bonne-nouvelle-pour-nos-clients',
-        },
-        {
-          id: createImmutableStepId(),
-          label: 'Email 3 (J+14) — Continuité & qualité (99,83 %)',
-          templateId: null,
-          delayValue: 7,
-          delayUnit: 'days',
-          condition: 'always',
-          active: true,
-          retroactive: false,
-          note: 'Système d’astreinte, 99,83 % de prestations réalisées, proximité et passages du responsable de secteur.',
-        },
-        {
-          id: createImmutableStepId(),
-          label: 'Email 4 (J+21) — La transparence économique',
-          templateId: null,
-          delayValue: 7,
-          delayUnit: 'days',
-          condition: 'always',
-          active: true,
-          retroactive: false,
-          note: 'Revalorisations calées sur indices officiels + avoir pour fermetures annuelles.',
-        },
-        {
-          id: createImmutableStepId(),
-          label: 'Email 5 (J+30) — L’environnement (sacs poubelle)',
-          templateId: null,
-          delayValue: 9,
-          delayUnit: 'days',
-          condition: 'always',
-          active: true,
-          retroactive: false,
-          note: 'Flotte électrique, tournées proches domicile, démarche réduction sacs poubelle sur son site.',
-        },
-        {
-          id: createImmutableStepId(),
-          label: 'Email 6 (J+45) — Territoire & bilan 6 semaines',
-          templateId: null,
-          delayValue: 15,
-          delayUnit: 'days',
-          condition: 'always',
-          active: true,
-          retroactive: false,
-          note: 'Re-Pare, Semaine Positive, collecte ASC + invitation bilan 6 semaines avec le responsable de secteur.',
-        },
-      ],
-    };
-    setSelectedParcoursId(newId);
-    setEditingStepId(s1);
-    void persistParcours([...parcoursList, newP], 'Parcours « Bienvenue Nouveau Client (6 emails J0→J+45) » créé ! Associez vos 6 templates Brevo.');
   };
 
   // Analyse d'impact complète avant toute suppression de parcours (protection contre la casse des séquences en cours)
@@ -698,7 +629,7 @@ export default function ParcoursManagerPanel({
             <Layers size={18} />
           </div>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
               <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#1B4565' }}>
                 Parcours E-mail Brevo
               </h3>
@@ -722,9 +653,14 @@ export default function ParcoursManagerPanel({
               >
                 <HelpCircle size={13} />
               </button>
+              {saving && (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 700, color: '#3989B7' }}>
+                  <Loader2 size={11} className="animate-spin" /> Enregistrement auto…
+                </span>
+              )}
             </div>
             <p style={{ margin: '2px 0 0', fontSize: '12px', color: '#64748B' }}>
-              Créez vos séquences ici — tous les commerciaux peuvent ensuite les lancer en 1 clic sur « Go ».
+              Créez vos séquences ici (enregistrement automatique) puis lancez-les sur vos groupes de contacts.
             </p>
           </div>
         </div>
@@ -738,17 +674,17 @@ export default function ParcoursManagerPanel({
               alignItems: 'center',
               gap: '6px',
               height: '36px',
-              padding: '0 13px',
+              padding: '0 14px',
               borderRadius: '10px',
               border: '1px solid #B7D8EA',
               backgroundColor: '#F8FBFE',
               color: '#1B4565',
-              fontSize: '12px',
+              fontSize: '12.5px',
               fontWeight: 800,
               cursor: 'pointer',
             }}
           >
-            <Mail size={14} color="#0097D7" />
+            <Mail size={14} color="#39A9DC" />
             <span>Templates Brevo</span>
             <span
               style={{
@@ -766,53 +702,7 @@ export default function ParcoursManagerPanel({
 
           <button
             type="button"
-            onClick={addOnboardingClientPreset}
-            title="Créer en 1 clic la séquence 6 emails Nouveaux Clients (J0, J+7, J+14, J+21, J+30, J+45)"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              height: '36px',
-              padding: '0 13px',
-              borderRadius: '10px',
-              border: '1px solid #A7F3D0',
-              backgroundColor: '#ECFDF5',
-              color: '#047857',
-              fontSize: '12px',
-              fontWeight: 800,
-              cursor: 'pointer',
-            }}
-          >
-            <Sparkles size={14} />
-            <span>Modèle 6 emails Client</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => addParcours()}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              height: '36px',
-              padding: '0 13px',
-              borderRadius: '10px',
-              border: '1px solid #BAE6FD',
-              backgroundColor: '#F0F9FF',
-              color: '#0369A1',
-              fontSize: '12px',
-              fontWeight: 800,
-              cursor: 'pointer',
-            }}
-          >
-            <Plus size={14} />
-            <span>Nouveau parcours</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleSaveManual()}
-            disabled={saving}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -821,71 +711,19 @@ export default function ParcoursManagerPanel({
               padding: '0 15px',
               borderRadius: '10px',
               border: 'none',
-              backgroundColor: dirty ? '#059669' : '#1B4565',
+              backgroundColor: '#39A9DC',
               color: '#FFFFFF',
-              fontSize: '12px',
+              fontSize: '12.5px',
               fontWeight: 800,
-              cursor: saving ? 'wait' : 'pointer',
-              boxShadow: dirty ? '0 6px 14px rgba(5, 150, 105, 0.25)' : 'none',
+              cursor: 'pointer',
+              boxShadow: '0 4px 12px rgba(57, 169, 220, 0.25)',
             }}
           >
-            {saving ? <Loader2 size={14} className="animate-spin" /> : dirty ? <Save size={14} /> : <Check size={14} />}
-            <span>{saving ? 'Enregistrement…' : dirty ? 'Enregistrer' : 'Synchronisé'}</span>
+            <Plus size={14} />
+            <span>Nouveau parcours</span>
           </button>
         </div>
       </div>
-
-      {/* Alerte douce si des templates Brevo sont encore inactifs (ex: Vœux 2027) */}
-      {inactiveTemplates.length > 0 && (
-        <div
-          style={{
-            backgroundColor: '#FFFBEB',
-            border: '1px solid #F7AC37',
-            borderRadius: '14px',
-            padding: '10px 15px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '10px',
-            fontSize: '12px',
-            color: '#9A4312',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <AlertCircle size={15} color="#D66927" style={{ flexShrink: 0 }} />
-            <span>
-              <strong>
-                {inactiveTemplates.length} template{inactiveTemplates.length > 1 ? 's' : ''} Brevo encore inactif{inactiveTemplates.length > 1 ? 's' : ''} :
-              </strong>{' '}
-              {inactiveTemplates.slice(0, 3).map((t) => `#${t.id} « ${t.name} »`).join(', ')}
-              {inactiveTemplates.length > 3 ? ` (+${inactiveTemplates.length - 3})` : ''}. Dans Brevo, cliquez sur{' '}
-              <strong>« Enregistrer et activer »</strong> (cela n’envoie aucun mail) puis sur <strong>Actualiser</strong> pour l’utiliser ici.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => void onRefreshTemplates()}
-            disabled={refreshingTemplates}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              padding: '6px 11px',
-              borderRadius: '8px',
-              border: '1px solid #F7AC37',
-              backgroundColor: '#FFFFFF',
-              color: '#9A4312',
-              fontSize: '11.5px',
-              fontWeight: 800,
-              cursor: refreshingTemplates ? 'wait' : 'pointer',
-              flexShrink: 0,
-            }}
-          >
-            <RefreshCw size={12} className={refreshingTemplates ? 'animate-spin' : ''} /> Actualiser Brevo
-          </button>
-        </div>
-      )}
 
       {/* Aide contextuelle pliable (masquée par défaut pour garder l'écran ultra propre) */}
       {showHelpTip && (
