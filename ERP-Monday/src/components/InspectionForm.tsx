@@ -147,9 +147,17 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
   const [ncActions, setNcActions] = useState<Record<string, string>>({});
   const [heuresCompteur, setHeuresCompteur] = useState<number | undefined>(undefined);
   // Pièces changées (saisie + curseur de date) au début de la fiche de contrôle
+  const getIsoDateDaysAgo = (daysAgo: number): string => {
+    const d = new Date();
+    d.setDate(d.getDate() - Math.max(0, Math.round(daysAgo)));
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
   const [piecesChangeesList, setPiecesChangeesList] = useState<PieceChangeeEntry[]>([]);
   const [newPieceInput, setNewPieceInput] = useState<string>('');
-  const [newPieceDate, setNewPieceDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [newPieceDate, setNewPieceDate] = useState<string>(() => getIsoDateDaysAgo(0));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -267,15 +275,6 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
     return Math.max(0, Math.round((today.getTime() - target.getTime()) / 86400000));
   };
 
-  const getIsoDateDaysAgo = (daysAgo: number): string => {
-    const d = new Date();
-    d.setDate(d.getDate() - Math.max(0, Math.round(daysAgo)));
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  };
-
   const formatFrDateShort = (isoDate: string): string => {
     if (!isoDate) return '—';
     const parts = isoDate.split('-');
@@ -318,7 +317,7 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
   useEffect(() => {
     setPiecesChangeesList([]);
     setNewPieceInput('');
-    setNewPieceDate(new Date().toISOString().split('T')[0]);
+    setNewPieceDate(getIsoDateDaysAgo(0));
   }, [selectedMachineId]);
 
   // Type, site, N° de série et descriptif de la machine sélectionnée
@@ -594,7 +593,7 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
         setHeuresCompteur(undefined);
         setPiecesChangeesList([]);
         setNewPieceInput('');
-        setNewPieceDate(new Date().toISOString().split('T')[0]);
+        setNewPieceDate(getIsoDateDaysAgo(0));
         setCategorieIntervention('Contrôle simple');
         setShowAllPoints(false);
         setProprete('Propre');

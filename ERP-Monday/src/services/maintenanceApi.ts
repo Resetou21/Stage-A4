@@ -1083,6 +1083,17 @@ export async function fetchRealisedControles(): Promise<RealisedControle[]> {
     return items
       .map((it: any) => {
         const getCol = (id: string) => it.column_values?.find((c: any) => c.id === id)?.text || '';
+        const getLongText = (id: string) => {
+          const col = it.column_values?.find((c: any) => c.id === id);
+          if (col?.text && String(col.text).trim()) return String(col.text);
+          if (col?.value) {
+            try {
+              const parsed = JSON.parse(col.value);
+              if (parsed?.text) return String(parsed.text);
+            } catch {}
+          }
+          return '';
+        };
         const getDateVal = (id: string) => {
           const col = it.column_values?.find((c: any) => c.id === id);
           if (col?.value) {
@@ -1110,7 +1121,7 @@ export async function fetchRealisedControles(): Promise<RealisedControle[]> {
         }
         const rawNote = ficheCols.noteSurDix ? getCol(ficheCols.noteSurDix) : '';
         const parsedNote = rawNote !== '' && !Number.isNaN(Number(rawNote)) ? Number(rawNote) : undefined;
-        const rawPieces = ficheCols.piecesChangees ? getCol(ficheCols.piecesChangees) : '';
+        const rawPieces = ficheCols.piecesChangees ? getLongText(ficheCols.piecesChangees) : '';
         const parsedPieces = parsePiecesChangees(rawPieces, dateStr);
         const photoUrl = it.assets?.[0]?.public_url || it.assets?.[0]?.url || undefined;
         const photoName = it.assets?.[0]?.name || undefined;
