@@ -1128,7 +1128,17 @@ export default function BrevoCampaignsGroupsPanel({
     async (campaignId: string, force = false) => {
       setLoadingResults(true);
       try {
-        const res = await fetchCampaignResultsRemote(campaignId, force);
+        let res: CampaignResultsPayload;
+        try {
+          res = await fetchCampaignResultsRemote(campaignId, force);
+        } catch (firstErr: any) {
+          if (!force && String(firstErr?.message || '').toLowerCase().includes('introuvable')) {
+            await new Promise((r) => setTimeout(r, 250));
+            res = await fetchCampaignResultsRemote(campaignId, true);
+          } else {
+            throw firstErr;
+          }
+        }
         setResultsData(res);
         setCampaigns((prev) =>
           prev.map((c) => (c.id === campaignId ? { ...c, ...res.campaign, stats: res.stats } : c))

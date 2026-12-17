@@ -1234,12 +1234,20 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
     const mergedByMessageId = { ...(insights.byMessageId || {}), ...(taggedEvents.byMessageId || {}) };
     const taggedByEmail = taggedEvents.byEmail || {};
 
-    const campaign = campaigns.find((c) => c.id === campaignId);
+    let campaign = campaigns.find((c) => c.id === campaignId);
+    if (!campaign && !forceRefresh) {
+      const freshCamps = await loadCampaignsList(true);
+      campaign = freshCamps.find((c) => c.id === campaignId);
+    }
     if (!campaign) {
       return res.status(404).json({ ok: false, error: 'Campagne introuvable.' });
     }
 
-    const parcours = resolveCampaignParcours(campaign, parcoursList);
+    let parcours = resolveCampaignParcours(campaign, parcoursList);
+    if (!parcours && !forceRefresh) {
+      const freshParcours = await loadParcoursList(true);
+      parcours = resolveCampaignParcours(campaign, freshParcours);
+    }
     const activeSteps = (parcours?.steps || []).filter((s) => s.active && s.templateId);
     const firstActiveStep = activeSteps[0];
 
@@ -1509,7 +1517,7 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
     : null;
 
   try {
-    const [campaigns, parcoursList] = await Promise.all([loadCampaignsList(false), loadParcoursList(false)]);
+    const [campaigns, parcoursList] = await Promise.all([loadCampaignsList(true), loadParcoursList(true)]);
     const campIdx = campaigns.findIndex((c) => c.id === campaignId);
     if (campIdx < 0) {
       return res.status(404).json({ ok: false, error: 'Campagne introuvable.' });
@@ -1875,7 +1883,7 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/status', async (r
   }
   try {
     const updated = await withStoreLock(async () => {
-      const allC = await loadCampaignsList(false);
+      const allC = await loadCampaignsList(true);
       const idx = allC.findIndex((c) => c.id === campaignId);
       if (idx < 0) return null;
       allC[idx] = {
