@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   Download,
   Eye,
-  FileSpreadsheet,
   Flame,
   Globe,
   History,
@@ -24,12 +23,12 @@ import {
   Send,
   Sparkles,
   Trash2,
-  Upload,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
+import BrevoContactImporter, { dedupeGroupContacts } from './BrevoContactImporter';
 import {
   BrevoNativeEmailCampaign,
   CampaignByGroupStats,
@@ -68,6 +67,12 @@ interface BrevoCampaignsGroupsPanelProps {
   onSwitchToCampaigns?: () => void;
   onCampaignsCountChange?: (count: number) => void;
   onGroupsCountChange?: (count: number) => void;
+  /** Permet au bouton "Lancer sur un groupe" dans Parcours d'ouvrir directement la modale Campagne pré-remplie */
+  initialLaunchParcours?: { id: string; name: string } | null;
+  onConsumedLaunchParcours?: () => void;
+  /** Permet de sauter directement sur une campagne depuis l'onglet Parcours */
+  initialOpenCampaignId?: string | null;
+  onConsumedOpenCampaignId?: () => void;
 }
 
 function pct(part: number, total: number): number {
@@ -112,88 +117,6 @@ function slugifyFile(name: string): string {
       .replace(/^-+|-+$/g, '')
       .slice(0, 50) || 'campagne'
   );
-}
-
-async function parseExcelContactsFile(file: File): Promise<{
-  unique: GroupContactEntry[];
-  duplicatesRemoved: number;
-  rawRowCount: number;
-}> {
-  const XLSX = await import('xlsx');
-  const buf = await file.arrayBuffer();
-  const wb = XLSX.read(buf, { type: 'array' });
-  const firstSheetName = wb.SheetNames[0];
-  if (!firstSheetName) return { unique: [], duplicatesRemoved: 0, rawRowCount: 0 };
-  const sheet = wb.Sheets[firstSheetName];
-  const rows = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
-  if (!rows.length) return { unique: [], duplicatesRemoved: 0, rawRowCount: 0 };
-
-  const norm = (s: any) =>
-    String(s ?? '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .trim();
-
-  // Détection de la ligne d'en-tête dans les 5 premières lignes
-  let headerRowIdx = -1;
-  let emailIdx = -1;
-  let nameIdx = -1;
-  let companyIdx = -1;
-  let phoneIdx = -1;
-  let villeIdx = -1;
-
-  for (let r = 0; r < Math.min(5, rows.length); r++) {
-    const row = Array.isArray(rows[r]) ? rows[r] : [];
-    const foundEmail = row.findIndex((c) => /mail|courriel/.test(norm(c)));
-    if (foundEmail >= 0) {
-      headerRowIdx = r;
-      emailIdx = foundEmail;
-      nameIdx = row.findIndex((c, idx) => idx !== foundEmail && /interlocuteur|nom|contact|prenom|dirigeant/.test(norm(c)));
-      companyIdx = row.findIndex(
-        (c, idx) => idx !== foundEmail && idx !== nameIdx && /societe|entreprise|client|chantier|etablissement|raison|officine|site/.test(norm(c))
-      );
-      phoneIdx = row.findIndex((c) => /tel|phone|portable|mobile/.test(norm(c)));
-      villeIdx = row.findIndex((c) => /ville|commune|secteur/.test(norm(c)));
-      break;
-    }
-  }
-
-  const startRow = headerRowIdx >= 0 ? headerRowIdx + 1 : 0;
-  const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-  const extracted: GroupContactEntry[] = [];
-  const nowIso = new Date().toISOString();
-
-  for (let r = startRow; r < rows.length; r++) {
-    const row = Array.isArray(rows[r]) ? rows[r] : [];
-    if (!row.length) continue;
-
-    const emailCell = emailIdx >= 0 ? String(row[emailIdx] ?? '') : row.map((c) => String(c ?? '')).join(' ');
-    const matches = emailCell.match(emailRegex);
-    if (!matches || !matches.length) continue;
-
-    const name = nameIdx >= 0 ? String(row[nameIdx] ?? '').trim() : '';
-    const company = companyIdx >= 0 ? String(row[companyIdx] ?? '').trim() : '';
-    const phone = phoneIdx >= 0 ? String(row[phoneIdx] ?? '').trim() : '';
-    const ville = villeIdx >= 0 ? String(row[villeIdx] ?? '').trim() : '';
-
-    for (const m of matches) {
-      const cleanEmail = m.trim().toLowerCase();
-      if (!cleanEmail) continue;
-      extracted.push({
-        id: cleanEmail,
-        email: cleanEmail,
-        name: name || undefined,
-        company: company || undefined,
-        phone: phone || undefined,
-        ville: ville || undefined,
-        addedAt: nowIso,
-      });
-    }
-  }
-
-  const { unique, duplicatesRemoved } = dedupeContacts(extracted);
-  return { unique, duplicatesRemoved, rawRowCount: Math.max(0, rows.length - startRow) };
 }
 
 async function exportHubCampaignReportExcel(payload: CampaignResultsPayload): Promise<void> {
@@ -958,6 +881,10 @@ export default function BrevoCampaignsGroupsPanel({
   onSwitchToCampaigns,
   onCampaignsCountChange,
   onGroupsCountChange,
+  initialLaunchParcours,
+  onConsumedLaunchParcours,
+  initialOpenCampaignId,
+  onConsumedOpenCampaignId,
 }: BrevoCampaignsGroupsPanelProps) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -1017,12 +944,8 @@ export default function BrevoCampaignsGroupsPanel({
   const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupDesc, setNewGroupDesc] = useState('');
-  const [newGroupRawContacts, setNewGroupRawContacts] = useState('');
-  const [newGroupImportedContacts, setNewGroupImportedContacts] = useState<GroupContactEntry[]>([]);
-  const [newGroupImportLabel, setNewGroupImportLabel] = useState('');
-  const [importingExcel, setImportingExcel] = useState(false);
+  const [newGroupStagedContacts, setNewGroupStagedContacts] = useState<GroupContactEntry[]>([]);
   const [savingGroup, setSavingGroup] = useState(false);
-  const [addMembersRaw, setAddMembersRaw] = useState('');
 
   // Suivi commercial François ("Quand je rappelle")
   const [savingCallbackEmail, setSavingCallbackEmail] = useState<string | null>(null);
@@ -1063,6 +986,36 @@ export default function BrevoCampaignsGroupsPanel({
   useEffect(() => {
     void loadAll(false);
   }, []);
+
+  // Ouvrir directement la modale Nouvelle Campagne quand l'utilisateur clique "Lancer sur un groupe" dans Parcours
+  useEffect(() => {
+    if (initialLaunchParcours && mode === 'campaigns') {
+      setSelectedCampaignId(null);
+      setSelectedBrevoCampaignId(null);
+      setNewCampParcoursId(initialLaunchParcours.id);
+      setNewCampName(initialLaunchParcours.name);
+      setNewCampGroupIds([DYNAMIC_CLIENTS_GROUP_ID]);
+      setNewCampManualText('');
+      setNewCampDesc('');
+      setShowCreateCampModal(true);
+      onConsumedLaunchParcours?.();
+    }
+  }, [initialLaunchParcours, mode, onConsumedLaunchParcours]);
+
+  // Ouvrir directement une campagne précise depuis un badge cliquable de Parcours
+  useEffect(() => {
+    if (initialOpenCampaignId && mode === 'campaigns') {
+      setSelectedBrevoCampaignId(null);
+      setReportTab('overview');
+      setSelectedCampaignId(initialOpenCampaignId);
+      onConsumedOpenCampaignId?.();
+    }
+  }, [initialOpenCampaignId, mode, onConsumedOpenCampaignId]);
+
+  const liveClientsMembers = useMemo(
+    () => groups.find((g) => g.kind === 'dynamic_clients')?.members || [],
+    [groups]
+  );
 
   const loadCampaignResults = useCallback(
     async (campaignId: string, force = false) => {
@@ -1321,63 +1274,6 @@ export default function BrevoCampaignsGroupsPanel({
   };
 
   // Actions Groupes
-  const handleExcelFileForNewGroup = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setImportingExcel(true);
-    try {
-      const { unique, duplicatesRemoved } = await parseExcelContactsFile(file);
-      if (unique.length === 0) {
-        onNotify({ type: 'err', text: `Aucune adresse e-mail détectée dans « ${file.name} ».` });
-        return;
-      }
-      setNewGroupImportedContacts(unique);
-      setNewGroupImportLabel(
-        `${file.name} · ${unique.length} contacts uniques${duplicatesRemoved > 0 ? ` (${duplicatesRemoved} doublons fusionnés)` : ''}`
-      );
-      if (!newGroupName.trim()) {
-        const cleanBase = file.name.replace(/\.(xlsx|xls|csv)$/i, '').replace(/[_-]+/g, ' ').trim();
-        if (cleanBase) setNewGroupName(cleanBase);
-      }
-      onNotify({ type: 'ok', text: `${unique.length} contact(s) détecté(s) dans « ${file.name} ».` });
-    } catch (err: any) {
-      onNotify({ type: 'err', text: err?.message || 'Impossible de lire ce fichier Excel / CSV.' });
-    } finally {
-      setImportingExcel(false);
-    }
-  };
-
-  const handleExcelImportIntoGroup = async (group: ContactGroup, e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || group.kind !== 'static') return;
-    setImportingExcel(true);
-    try {
-      const { unique: imported } = await parseExcelContactsFile(file);
-      if (imported.length === 0) {
-        onNotify({ type: 'err', text: `Aucune adresse e-mail détectée dans « ${file.name} ».` });
-        return;
-      }
-      const before = group.members.length;
-      const { unique, duplicatesRemoved } = dedupeContacts([...group.members, ...imported]);
-      const addedCount = unique.length - before;
-      const nextGroups = groups.map((g) => (g.id === group.id ? { ...g, members: unique } : g));
-      await saveContactGroupsRemote(nextGroups);
-      setGroups(nextGroups);
-      onNotify({
-        type: 'ok',
-        text: `Import Excel terminé : ${addedCount} nouveau(x) contact(s) ajouté(s) à « ${group.name} »${
-          duplicatesRemoved > 0 ? ` (${duplicatesRemoved} doublon(s) ignoré(s))` : ''
-        }.`,
-      });
-    } catch (err: any) {
-      onNotify({ type: 'err', text: err?.message || 'Erreur lors de l’import Excel.' });
-    } finally {
-      setImportingExcel(false);
-    }
-  };
-
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newGroupName.trim()) {
@@ -1386,8 +1282,7 @@ export default function BrevoCampaignsGroupsPanel({
     }
     setSavingGroup(true);
     try {
-      const parsed = parseManualContactsBlock(newGroupRawContacts);
-      const { unique, duplicatesRemoved } = dedupeContacts([...newGroupImportedContacts, ...parsed]);
+      const { unique, duplicatesRemoved } = dedupeGroupContacts(newGroupStagedContacts);
       const created: ContactGroup = {
         id: `grp_${Date.now().toString(36)}`,
         name: newGroupName.trim(),
@@ -1402,9 +1297,7 @@ export default function BrevoCampaignsGroupsPanel({
       setShowCreateGroupModal(false);
       setNewGroupName('');
       setNewGroupDesc('');
-      setNewGroupRawContacts('');
-      setNewGroupImportedContacts([]);
-      setNewGroupImportLabel('');
+      setNewGroupStagedContacts([]);
       setViewingGroupId(created.id);
       onNotify({
         type: 'ok',
@@ -1419,23 +1312,18 @@ export default function BrevoCampaignsGroupsPanel({
     }
   };
 
-  const handleAddMembersToGroup = async (group: ContactGroup) => {
-    const parsed = parseManualContactsBlock(addMembersRaw);
-    if (parsed.length === 0) {
-      onNotify({ type: 'err', text: 'Aucune adresse e-mail valide détectée.' });
-      return;
-    }
+  const handleCommitContactsIntoGroup = async (group: ContactGroup, incoming: GroupContactEntry[]) => {
+    if (!incoming.length) return;
     const before = group.members.length;
-    const { unique, duplicatesRemoved } = dedupeContacts([...group.members, ...parsed]);
+    const { unique, duplicatesRemoved } = dedupeGroupContacts([...group.members, ...incoming]);
     const addedCount = unique.length - before;
     try {
       const nextGroups = groups.map((g) => (g.id === group.id ? { ...g, members: unique } : g));
       await saveContactGroupsRemote(nextGroups);
       setGroups(nextGroups);
-      setAddMembersRaw('');
       onNotify({
         type: 'ok',
-        text: `${addedCount} contact(s) ajouté(s) à « ${group.name} »${
+        text: `${addedCount} contact(s) importé(s) dans « ${group.name} »${
           duplicatesRemoved > 0 ? ` (${duplicatesRemoved} doublon(s) ignoré(s))` : ''
         }.`,
       });
@@ -1750,6 +1638,49 @@ export default function BrevoCampaignsGroupsPanel({
                   )}
                 </div>
 
+                {/* Campagnes & parcours actuellement liés à ce groupe */}
+                {(() => {
+                  const groupCamps = campaigns.filter((c) => (c.groupIds || []).includes(grp.id));
+                  if (groupCamps.length === 0) return null;
+                  return (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
+                      <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748B' }}>Parcours liés :</span>
+                      {groupCamps.slice(0, 3).map((gc) => {
+                        const pName = parcoursById.get(gc.parcoursId)?.name || 'Parcours';
+                        return (
+                          <button
+                            key={gc.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedCampaignId(gc.id);
+                              setReportTab('overview');
+                              onSwitchToCampaigns?.();
+                            }}
+                            title={`Ouvrir la campagne « ${gc.name} » (${pName})`}
+                            style={{
+                              fontSize: '10.5px',
+                              fontWeight: 800,
+                              padding: '2px 8px',
+                              borderRadius: '999px',
+                              border: '1px solid #A7F3D0',
+                              backgroundColor: '#ECFDF5',
+                              color: '#047857',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {gc.name} · {pName}
+                          </button>
+                        );
+                      })}
+                      {groupCamps.length > 3 && (
+                        <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 700 }}>
+                          +{groupCamps.length - 3}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div style={{ display: 'flex', gap: '8px', marginTop: 'auto', paddingTop: '4px' }}>
                   <button
                     type="button"
@@ -1868,80 +1799,15 @@ export default function BrevoCampaignsGroupsPanel({
               </div>
 
               {viewingGroup.kind === 'static' && (
-                <div
-                  style={{
-                    backgroundColor: '#F4F9FC',
-                    border: '1px solid #D9EAF4',
-                    borderRadius: '11px',
-                    padding: '10px 12px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '7px',
-                  }}
-                >
-                  <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#1B4565' }}>
-                    + Ajouter des contacts dans ce groupe (dédoublonnage automatique par e-mail)
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={addMembersRaw}
-                    onChange={(e) => setAddMembersRaw(e.target.value)}
-                    placeholder="Collez 1 contact par ligne : Nom ; Société ; email@domaine.fr (ou juste les adresses e-mail)"
-                    style={{
-                      width: '100%',
-                      padding: '8px 10px',
-                      borderRadius: '9px',
-                      border: '1px solid #C6DCEB',
-                      fontSize: '12px',
-                      fontFamily: 'inherit',
-                      boxSizing: 'border-box',
-                    }}
-                  />
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      onClick={() => void handleAddMembersToGroup(viewingGroup)}
-                      disabled={!addMembersRaw.trim()}
-                      style={{
-                        padding: '7px 13px',
-                        borderRadius: '9px',
-                        border: 'none',
-                        backgroundColor: addMembersRaw.trim() ? '#39A9DC' : '#CBD5E1',
-                        color: '#FFFFFF',
-                        fontSize: '12px',
-                        fontWeight: 800,
-                        cursor: addMembersRaw.trim() ? 'pointer' : 'not-allowed',
-                      }}
-                    >
-                      Ajouter & dédoublonner
-                    </button>
-                    <label
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        padding: '7px 12px',
-                        borderRadius: '9px',
-                        border: '1px solid #39A9DC',
-                        backgroundColor: '#FFFFFF',
-                        color: '#1B4565',
-                        fontSize: '12px',
-                        fontWeight: 800,
-                        cursor: importingExcel ? 'wait' : 'pointer',
-                      }}
-                    >
-                      <FileSpreadsheet size={13} color="#39A9DC" />
-                      {importingExcel ? 'Import en cours…' : 'Importer Excel / CSV'}
-                      <input
-                        type="file"
-                        accept=".xlsx,.xls,.csv"
-                        disabled={importingExcel}
-                        onChange={(e) => void handleExcelImportIntoGroup(viewingGroup, e)}
-                        style={{ display: 'none' }}
-                      />
-                    </label>
-                  </div>
-                </div>
+                <BrevoContactImporter
+                  key={`inline-${viewingGroup.id}`}
+                  mode="inline"
+                  groupLabel={viewingGroup.name}
+                  liveClients={liveClientsMembers}
+                  existingEmails={new Set(viewingGroup.members.map((m) => m.email))}
+                  onCommitInline={(incoming) => handleCommitContactsIntoGroup(viewingGroup, incoming)}
+                  onNotify={onNotify}
+                />
               )}
 
               <div style={{ maxHeight: '380px', overflowY: 'auto', border: '1px solid #E2EEF6', borderRadius: '12px' }}>
@@ -2046,7 +1912,7 @@ export default function BrevoCampaignsGroupsPanel({
           );
         })()}
 
-        {/* Modale Nouveau Groupe */}
+        {/* Modale Nouveau Groupe (Import façon Brevo 3 modes) */}
         {showCreateGroupModal && (
           <div
             style={{
@@ -2068,121 +1934,86 @@ export default function BrevoCampaignsGroupsPanel({
                 backgroundColor: '#FFFFFF',
                 borderRadius: '18px',
                 width: '100%',
-                maxWidth: '540px',
+                maxWidth: '720px',
+                maxHeight: '92vh',
+                overflowY: 'auto',
                 padding: '20px 22px',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '12px',
-                boxShadow: '0 24px 60px rgba(27, 69, 101, 0.25)',
+                gap: '13px',
+                boxShadow: '0 24px 60px rgba(27, 69, 101, 0.28)',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 900, color: '#1B4565' }}>
-                  Nouveau groupe de contacts
+                <div>
+                  <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 900, color: '#1B4565' }}>
+                    Nouveau groupe de contacts
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#4E7694', marginTop: '2px' }}>
+                    Importez un fichier Excel/CSV, piochez dans vos clients Monday ou saisissez manuellement.
+                  </div>
                 </div>
                 <button type="button" onClick={() => setShowCreateGroupModal(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B' }}>
                   <X size={18} />
                 </button>
               </div>
-              <div>
-                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
-                  Nom du groupe *
-                </label>
-                <input
-                  type="text"
-                  value={newGroupName}
-                  onChange={(e) => setNewGroupName(e.target.value)}
-                  placeholder="Ex : Pharmacie Sud-Loire, Bureaux St-Nazaire, Nouveaux interlocuteurs…"
-                  style={{ width: '100%', height: '38px', padding: '0 12px', borderRadius: '10px', border: '1.5px solid #C6DCEB', fontSize: '13px', boxSizing: 'border-box' }}
-                />
-              </div>
-              <div>
-                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
-                  Description (optionnelle)
-                </label>
-                <input
-                  type="text"
-                  value={newGroupDesc}
-                  onChange={(e) => setNewGroupDesc(e.target.value)}
-                  placeholder="Ex : Officines ciblées secteur Sud-Loire"
-                  style={{ width: '100%', height: '36px', padding: '0 12px', borderRadius: '10px', border: '1px solid #D9EAF4', fontSize: '12.5px', boxSizing: 'border-box' }}
-                />
-              </div>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', marginBottom: '5px' }}>
-                  <label style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7' }}>
-                    Contacts initiaux (optionnel — dédoublonnage auto par e-mail)
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
+                    1. Nom du groupe *
                   </label>
-                  <label
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '4px 10px',
-                      borderRadius: '8px',
-                      border: '1px solid #39A9DC',
-                      backgroundColor: '#EBF6FC',
-                      color: '#1B4565',
-                      fontSize: '11.5px',
-                      fontWeight: 800,
-                      cursor: importingExcel ? 'wait' : 'pointer',
-                    }}
-                  >
-                    <Upload size={12} color="#39A9DC" />
-                    {importingExcel ? 'Lecture…' : 'Importer Excel / CSV'}
-                    <input
-                      type="file"
-                      accept=".xlsx,.xls,.csv"
-                      disabled={importingExcel}
-                      onChange={(e) => void handleExcelFileForNewGroup(e)}
-                      style={{ display: 'none' }}
-                    />
-                  </label>
+                  <input
+                    type="text"
+                    value={newGroupName}
+                    onChange={(e) => setNewGroupName(e.target.value)}
+                    placeholder="Ex : Pharmacie Sud-Loire, Clients de Natacha…"
+                    style={{ width: '100%', height: '38px', padding: '0 12px', borderRadius: '10px', border: '1.5px solid #C6DCEB', fontSize: '13px', boxSizing: 'border-box' }}
+                  />
                 </div>
-                {newGroupImportLabel && (
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '8px',
-                      marginBottom: '6px',
-                      padding: '6px 10px',
-                      borderRadius: '8px',
-                      backgroundColor: '#ECFDF5',
-                      border: '1px solid #A7F3D0',
-                      fontSize: '11.5px',
-                      fontWeight: 800,
-                      color: '#047857',
-                    }}
-                  >
-                    <span>✓ {newGroupImportLabel}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewGroupImportedContacts([]);
-                        setNewGroupImportLabel('');
-                      }}
-                      style={{ border: 'none', background: 'transparent', color: '#047857', cursor: 'pointer', padding: '0 2px' }}
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                )}
-                <textarea
-                  rows={4}
-                  value={newGroupRawContacts}
-                  onChange={(e) => setNewGroupRawContacts(e.target.value)}
-                  placeholder={'Collez 1 contact par ligne :\nJean Durand ; Pharmacie du Port ; contact@pharmacie.fr\nou importez directement un fichier Excel (.xlsx / .csv) ci-dessus'}
-                  style={{ width: '100%', padding: '10px 12px', borderRadius: '10px', border: '1px solid #C6DCEB', fontSize: '12px', fontFamily: 'inherit', boxSizing: 'border-box' }}
+                <div>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
+                    Description (optionnelle)
+                  </label>
+                  <input
+                    type="text"
+                    value={newGroupDesc}
+                    onChange={(e) => setNewGroupDesc(e.target.value)}
+                    placeholder="Ex : Officines ciblées secteur Sud-Loire"
+                    style={{ width: '100%', height: '38px', padding: '0 12px', borderRadius: '10px', border: '1px solid #D9EAF4', fontSize: '12.5px', boxSizing: 'border-box' }}
+                  />
+                </div>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '6px' }}>
+                  2. Importer ou sélectionner les contacts (optionnel — modifiable ensuite à tout moment)
+                </label>
+                <BrevoContactImporter
+                  mode="staging"
+                  liveClients={liveClientsMembers}
+                  onStagedChange={setNewGroupStagedContacts}
+                  onSuggestGroupName={(suggested) => {
+                    if (!newGroupName.trim()) setNewGroupName(suggested);
+                  }}
+                  onNotify={onNotify}
                 />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
-                <button type="button" onClick={() => setShowCreateGroupModal(false)} style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateGroupModal(false);
+                    setNewGroupStagedContacts([]);
+                  }}
+                  style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
+                >
                   Annuler
                 </button>
-                <button type="submit" disabled={savingGroup} style={{ padding: '9px 16px', borderRadius: '10px', border: 'none', backgroundColor: '#39A9DC', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: 'pointer' }}>
-                  {savingGroup ? 'Création…' : 'Créer le groupe'}
+                <button type="submit" disabled={savingGroup} style={{ padding: '9px 18px', borderRadius: '10px', border: 'none', backgroundColor: '#39A9DC', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: 'pointer' }}>
+                  {savingGroup
+                    ? 'Création…'
+                    : newGroupStagedContacts.length > 0
+                      ? `Créer le groupe (${newGroupStagedContacts.length} contact${newGroupStagedContacts.length > 1 ? 's' : ''})`
+                      : 'Créer le groupe'}
                 </button>
               </div>
             </form>

@@ -206,6 +206,8 @@ export default function ProspectionBrevoHubView({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [pendingLaunchParcours, setPendingLaunchParcours] = useState<{ id: string; name: string } | null>(null);
+  const [pendingOpenCampaignId, setPendingOpenCampaignId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!toast) return;
@@ -1490,6 +1492,10 @@ export default function ProspectionBrevoHubView({
               onSwitchToCampaigns={() => setActiveTab('campaigns')}
               onCampaignsCountChange={(count) => setCampaignsCount(count)}
               onGroupsCountChange={(count) => setGroupsCount(count)}
+              initialLaunchParcours={pendingLaunchParcours}
+              onConsumedLaunchParcours={() => setPendingLaunchParcours(null)}
+              initialOpenCampaignId={pendingOpenCampaignId}
+              onConsumedOpenCampaignId={() => setPendingOpenCampaignId(null)}
               onOpenContactHistory={(c) =>
                 setHistoryContactRow({
                   id: c.id,
@@ -1526,6 +1532,14 @@ export default function ProspectionBrevoHubView({
               onRefreshTemplates={() => loadAll(true)}
               onNotify={(t) => setToast(t)}
               onParcoursCountChange={(n) => setParcoursCount(n)}
+              onLaunchParcours={(parcoursId, parcoursName) => {
+                setPendingLaunchParcours({ id: parcoursId, name: parcoursName });
+                setActiveTab('campaigns');
+              }}
+              onOpenCampaign={(campId) => {
+                setPendingOpenCampaignId(campId);
+                setActiveTab('campaigns');
+              }}
               onTestTemplateInContacts={(tplId) => {
                 setSelectedTemplateId(String(tplId));
                 setActiveTab('contacts');

@@ -36,11 +36,13 @@ import {
 } from '../services/brevoCampaignService';
 import {
   ContactCampaignMeta,
+  ContactGroup,
   ParcoursStep,
   ProspectionCampaign,
   ProspectionParcours,
   StepCondition,
   StepDelayUnit,
+  fetchContactGroupsRemote,
   fetchProspectionState,
   formatStepDelayBadge,
   readCachedProspectionState,
@@ -55,6 +57,8 @@ interface ParcoursManagerPanelProps {
   onNotify: (toast: { type: 'ok' | 'err'; text: string }) => void;
   onTestTemplateInContacts?: (templateId: number) => void;
   onParcoursCountChange?: (count: number) => void;
+  onLaunchParcours?: (parcoursId: string, parcoursName: string) => void;
+  onOpenCampaign?: (campaignId: string) => void;
 }
 
 const DELAY_UNIT_OPTIONS: FacilitySelectOption[] = [
@@ -168,10 +172,13 @@ export default function ParcoursManagerPanel({
   onNotify,
   onTestTemplateInContacts,
   onParcoursCountChange,
+  onLaunchParcours,
+  onOpenCampaign,
 }: ParcoursManagerPanelProps) {
   const initialCache = useMemo(() => readCachedProspectionState(), []);
   const [parcoursList, setParcoursList] = useState<ProspectionParcours[]>(() => initialCache?.parcours || []);
   const [campaigns, setCampaigns] = useState<ProspectionCampaign[]>(() => initialCache?.campaigns || []);
+  const [groups, setGroups] = useState<ContactGroup[]>(() => initialCache?.groups || []);
   const [contactsMeta, setContactsMeta] = useState<Record<string, ContactCampaignMeta>>(
     () => initialCache?.contacts || {}
   );
@@ -244,10 +251,15 @@ export default function ParcoursManagerPanel({
   const loadState = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const state = await fetchProspectionState(false);
+      const [state, grpRes] = await Promise.all([
+        fetchProspectionState(false),
+        fetchContactGroupsRemote(false).catch(() => null),
+      ]);
       const list = state.parcours || [];
       setParcoursList(list);
       setCampaigns(state.campaigns || []);
+      if (grpRes?.groups) setGroups(grpRes.groups);
+      else if (state.groups) setGroups(state.groups);
       setContactsMeta(state.contacts || {});
       onParcoursCountChange?.(list.length);
       setSelectedParcoursId((prev) =>
@@ -1200,34 +1212,39 @@ export default function ParcoursManagerPanel({
                     >
                       <Clock size={11} /> MAJ le {formatDateFrShort(selectedParcours.updatedAt)}
                     </span>
+                  </div>
 
-                    {linkedCampaigns.length > 0 && (
-                      <span
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                    {onLaunchParcours && (
+                      <button
+                        type="button"
+                        onClick={() => onLaunchParcours(selectedParcours.id, selectedParcours.name)}
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
-                          gap: '5px',
-                          fontSize: '11px',
+                          gap: '6px',
+                          height: '34px',
+                          padding: '0 14px',
+                          borderRadius: '10px',
+                          border: 'none',
+                          backgroundColor: '#059669',
+                          color: '#FFFFFF',
+                          fontSize: '12px',
                           fontWeight: 800,
-                          padding: '4px 10px',
-                          borderRadius: '999px',
-                          backgroundColor: '#ECFDF5',
-                          color: '#047857',
+                          cursor: 'pointer',
+                          boxShadow: '0 4px 12px rgba(5, 150, 105, 0.22)',
                         }}
                       >
-                        <Users size={11} />
-                        {linkedCampaigns.map((c) => c.name).join(', ')}
-                      </span>
+                        <Play size={12} fill="#FFFFFF" /> Lancer sur un groupe
+                      </button>
                     )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => requestDeleteParcours(selectedParcours.id)}
-                    title="Supprimer ce parcours (vérification de sécurité)"
-                    style={{
-                      width: '32px',
-                      height: '32px',
+                    <button
+                      type="button"
+                      onClick={() => requestDeleteParcours(selectedParcours.id)}
+                      title="Supprimer ce parcours (vérification de sécurité)"
+                      style={{
+                        width: '32px',
+                        height: '32px',
                       borderRadius: '9px',
                       border: '1px solid #FEE2E2',
                       backgroundColor: '#FEF2F2',
@@ -1239,8 +1256,93 @@ export default function ParcoursManagerPanel({
                       flexShrink: 0,
                     }}
                   >
-                    <Trash2 size={14} />
-                  </button>
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Bandeau visuel : Groupes & Campagnes liés à ce parcours */}
+                <div
+                  style={{
+                    backgroundColor: '#F4F9FC',
+                    border: '1px solid #DCEBF5',
+                    borderRadius: '12px',
+                    padding: '10px 13px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: 1, minWidth: '220px' }}>
+                    <span style={{ fontSize: '11.5px', fontWeight: 900, color: '#1B4565', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <Users size={13} color="#39A9DC" /> Groupes &amp; Campagnes liés :
+                    </span>
+                    {linkedCampaigns.length === 0 ? (
+                      <span style={{ fontSize: '11.5px', color: '#4E7694' }}>
+                        Modèle réutilisable (non encore lancé) — cliquez sur <strong>« Lancer sur un groupe »</strong> pour associer un groupe de contacts et suivre ses stats.
+                      </span>
+                    ) : (
+                      linkedCampaigns.map((camp) => {
+                        const groupNames = (camp.groupIds || [])
+                          .map((gid) => groups.find((g) => g.id === gid)?.name || gid)
+                          .filter(Boolean);
+                        const stLabel =
+                          camp.status === 'completed' ? 'Terminée' : camp.status === 'running' ? 'En cours' : 'Brouillon';
+                        return (
+                          <button
+                            key={camp.id}
+                            type="button"
+                            onClick={() => onOpenCampaign?.(camp.id)}
+                            title="Ouvrir le rapport 5 onglets de cette campagne"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '5px 10px',
+                              borderRadius: '999px',
+                              border: '1px solid #B4DDF0',
+                              backgroundColor: '#FFFFFF',
+                              color: '#1B4565',
+                              fontSize: '11.5px',
+                              fontWeight: 800,
+                              cursor: onOpenCampaign ? 'pointer' : 'default',
+                            }}
+                          >
+                            <span>{camp.name}</span>
+                            {groupNames.length > 0 && (
+                              <span style={{ color: '#3989B7', fontWeight: 700 }}>
+                                → {groupNames.join(', ')}
+                              </span>
+                            )}
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 800,
+                                padding: '1px 7px',
+                                borderRadius: '999px',
+                                backgroundColor:
+                                  camp.status === 'completed'
+                                    ? '#DCFCE7'
+                                    : camp.status === 'running'
+                                      ? '#E6F4FB'
+                                      : '#FEF3DF',
+                                color:
+                                  camp.status === 'completed'
+                                    ? '#047857'
+                                    : camp.status === 'running'
+                                      ? '#1B4565'
+                                      : '#9A4312',
+                              }}
+                            >
+                              {stLabel}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
 
                 {/* Point de départ visuel : Clic "Go" par un commercial */}
