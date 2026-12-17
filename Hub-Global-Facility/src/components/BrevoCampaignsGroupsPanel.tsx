@@ -1410,6 +1410,11 @@ export default function BrevoCampaignsGroupsPanel({
     []
   );
 
+  const selectedBrevoCampaign = useMemo(
+    () => (selectedBrevoCampaignId != null ? brevoNativeCampaigns.find((c) => c.id === selectedBrevoCampaignId) || null : null),
+    [brevoNativeCampaigns, selectedBrevoCampaignId]
+  );
+
   if (loading) {
     return (
       <div
@@ -2026,11 +2031,6 @@ export default function BrevoCampaignsGroupsPanel({
   // =========================================================================
   // VUE 2 : CAMPAGNES & RÉSULTATS FAÇON BREVO (+ SUIVI FRANÇOIS + SYNCHRO BREVO)
   // =========================================================================
-  const selectedBrevoCampaign = useMemo(
-    () => (selectedBrevoCampaignId != null ? brevoNativeCampaigns.find((c) => c.id === selectedBrevoCampaignId) || null : null),
-    [brevoNativeCampaigns, selectedBrevoCampaignId]
-  );
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
       {selectedBrevoCampaign ? (
