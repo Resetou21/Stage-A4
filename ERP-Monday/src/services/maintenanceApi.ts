@@ -1260,6 +1260,48 @@ export async function uploadFileToMonday(
   return false;
 }
 
+// 2b. Mettre à jour la colonne "Pièces changées" sur une fiche de contrôle existante (suppression d'une erreur saisie)
+export async function updateFicheControlePiecesChangees(
+  controleId: string,
+  remainingPieces: PieceChangeeEntry[]
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const ficheCols = await ensureHubBoardColumns(MAINTENANCE_BOARD_IDS.FICHE_CONTROLE, FICHE_HUB_SPECS);
+    if (!ficheCols.piecesChangees) {
+      return { success: false, error: 'Colonne Pièces changées introuvable sur Fiche de Contrôle.' };
+    }
+    const serialized = serializePiecesChangees(remainingPieces);
+    const colValues = {
+      [ficheCols.piecesChangees]: { text: serialized },
+    };
+    const mutation = `
+      mutation UpdateFichePieces($boardId: ID!, $itemId: ID!, $columnValues: JSON!) {
+        change_multiple_column_values(
+          board_id: $boardId,
+          item_id: $itemId,
+          column_values: $columnValues
+        ) {
+          id
+        }
+      }
+    `;
+    const res: any = await (monday as any).api(mutation, {
+      variables: {
+        boardId: MAINTENANCE_BOARD_IDS.FICHE_CONTROLE,
+        itemId: controleId,
+        columnValues: JSON.stringify(colValues),
+      },
+    });
+    if (res?.errors?.length) {
+      return { success: false, error: res.errors[0]?.message || 'Erreur API Monday' };
+    }
+    return { success: true };
+  } catch (err: any) {
+    console.error('Erreur mise à jour pièces changées:', err);
+    return { success: false, error: err?.message || 'Erreur inconnue' };
+  }
+}
+
 // 3. Soumettre une Fiche de Contrôle (créer un item dans 5107262948)
 export async function submitFicheControle(submission: FicheControleSubmission): Promise<{
   success: boolean;

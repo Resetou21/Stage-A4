@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { toast } from 'sonner';
 import {
   Wrench,
   CheckCircle,
@@ -36,6 +37,7 @@ import {
   RealisedControle,
   PieceChangeeEntry,
   extractManualPieceEntry,
+  updateFicheControlePiecesChangees,
   SalarieOption,
   filterPointsByMachineType,
   submitFicheControle,
@@ -158,6 +160,9 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
   };
   const [piecesChangeesList, setPiecesChangeesList] = useState<PieceChangeeEntry[]>([]);
   const [newPieceInput, setNewPieceInput] = useState<string>('');
+  const [confirmDeletePieceKey, setConfirmDeletePieceKey] = useState<string | null>(null);
+  const [deletingPieceKey, setDeletingPieceKey] = useState<string | null>(null);
+  const [deletedPieceKeys, setDeletedPieceKeys] = useState<Record<string, boolean>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -250,21 +255,54 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
 
   // Historique agrégé des pièces changées sur cette machine (du plus récent au plus ancien)
   const selectedMachineReplacedParts = useMemo(() => {
-    const entries: Array<PieceChangeeEntry & { technicien?: string; controleId: string }> = [];
+    const entries: Array<
+      PieceChangeeEntry & {
+        technicien?: string;
+        controleId: string;
+        pieceIdx: number;
+        entryKey: string;
+      }
+    > = [];
     for (const ctrl of selectedMachineHistory) {
       if (!Array.isArray(ctrl.piecesChangees) || ctrl.piecesChangees.length === 0) continue;
-      for (const p of ctrl.piecesChangees) {
-        if (!p.piece?.trim()) continue;
+      ctrl.piecesChangees.forEach((p, idx) => {
+        if (!p.piece?.trim()) return;
+        const entryKey = `${ctrl.id}::${idx}::${p.piece.trim()}::${p.date || ''}`;
+        if (deletedPieceKeys[entryKey]) return;
         entries.push({
           piece: p.piece.trim(),
           date: p.date || ctrl.date || '',
           technicien: ctrl.technicienName,
           controleId: ctrl.id,
+          pieceIdx: idx,
+          entryKey,
         });
-      }
+      });
     }
     return entries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  }, [selectedMachineHistory]);
+  }, [selectedMachineHistory, deletedPieceKeys]);
+
+  const handleDeleteSavedPiece = async (item: {
+    controleId: string;
+    pieceIdx: number;
+    entryKey: string;
+    piece: string;
+  }) => {
+    const ctrl = selectedMachineHistory.find((c) => c.id === item.controleId);
+    if (!ctrl || !Array.isArray(ctrl.piecesChangees)) return;
+    setDeletingPieceKey(item.entryKey);
+    const remaining = ctrl.piecesChangees.filter((_, idx) => idx !== item.pieceIdx);
+    const res = await updateFicheControlePiecesChangees(item.controleId, remaining);
+    setDeletingPieceKey(null);
+    setConfirmDeletePieceKey(null);
+    if (res.success) {
+      setDeletedPieceKeys((prev) => ({ ...prev, [item.entryKey]: true }));
+      toast.success(`Pièce « ${item.piece} » supprimée de l'historique`);
+      onReferentielChanged?.();
+    } else {
+      toast.error(res.error || 'Impossible de supprimer cette pièce sur Monday.');
+    }
+  };
 
   const computeDaysSince = (isoDate: string): number => {
     if (!isoDate) return 0;
@@ -313,6 +351,7 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
   useEffect(() => {
     setPiecesChangeesList([]);
     setNewPieceInput('');
+    setConfirmDeletePieceKey(null);
   }, [selectedMachineId]);
 
   // Type, site, N° de série et descriptif de la machine sélectionnée
@@ -1218,6 +1257,60 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
                                 >
                                   {formatDaysAgoLabel(days)}
                                 </span>
+                                {confirmDeletePieceKey === item.entryKey ? (
+                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                    <button
+                                      type="button"
+                                      disabled={deletingPieceKey === item.entryKey}
+                                      onClick={() => handleDeleteSavedPiece(item)}
+                                      style={{
+                                        border: 'none',
+                                        borderRadius: '6px',
+                                        padding: '2px 7px',
+                                        backgroundColor: '#DC2626',
+                                        color: '#FFFFFF',
+                                        fontSize: '10.5px',
+                                        fontWeight: 800,
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      {deletingPieceKey === item.entryKey ? '…' : 'Supprimer'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeletePieceKey(null)}
+                                      style={{
+                                        border: '1px solid #CBD5E1',
+                                        borderRadius: '6px',
+                                        padding: '2px 6px',
+                                        backgroundColor: '#FFFFFF',
+                                        color: '#475569',
+                                        fontSize: '10.5px',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      Annuler
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeletePieceKey(item.entryKey)}
+                                    title="Supprimer cette pièce de l'historique"
+                                    style={{
+                                      border: 'none',
+                                      background: 'transparent',
+                                      color: '#94A3B8',
+                                      cursor: 'pointer',
+                                      padding: '2px',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                    }}
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
                               </div>
                             </div>
                             {/* Curseur visuel d'ancienneté (0 j -> 12 mois) */}
