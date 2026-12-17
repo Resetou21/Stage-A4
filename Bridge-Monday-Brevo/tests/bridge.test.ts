@@ -200,11 +200,21 @@ test('dedupeGroupMembers merges duplicate emails and computeCampaignStats tracks
         unsubscribed: true,
         stepStates: { s1: { stepId: 's1', templateId: 9, status: 'sent', openCount: 0, clickCount: 0 } },
       },
+      // Contact déjà blacklisté avant l'envoi (jamais envoyé sur cette campagne) => ne doit PAS gonfler les désinscriptions !
+      'd@test.fr': {
+        email: 'd@test.fr',
+        goActive: false,
+        unsubscribed: true,
+        stepStates: {},
+      },
     },
-    { 'c@test.fr': { email: 'c@test.fr', reason: 'unsubscribed', at: '2026-12-17T00:00:00Z' } }
+    {
+      'c@test.fr': { email: 'c@test.fr', reason: 'unsubscribed', at: '2026-12-17T00:00:00Z' },
+      'd@test.fr': { email: 'd@test.fr', reason: 'unsubscribed', at: 'brevo-blacklist' },
+    }
   );
   assert.deepEqual(stats, {
-    total: 3,
+    total: 4,
     sent: 3,
     delivered: 3,
     opened: 2,

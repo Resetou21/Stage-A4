@@ -451,11 +451,11 @@ export function computeCampaignStats(
       clicked++;
       totalClicks += Math.max(1, rClicks);
     }
-    if (isUnsub) unsubscribed++;
-    if (isSpam) spamComplaints++;
-    if (isSoft) softBounces++;
-    if (isHard) hardBounces++;
-    if (isBounced) bounced++;
+    if (hasSent && isUnsub) unsubscribed++;
+    if (hasSent && isSpam) spamComplaints++;
+    if (hasSent && isSoft) softBounces++;
+    if (hasSent && isHard) hardBounces++;
+    if (hasSent && isBounced) bounced++;
   }
 
   return {

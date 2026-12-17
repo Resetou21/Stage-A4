@@ -1376,20 +1376,22 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
       }
     }
 
-    // Calcul exact des destinataires réellement éligibles restants et des désabonnés Brevo déjà exclus
+    // Calcul exact des destinataires réellement éligibles restants et des pré-exclus avant envoi
+    // (un contact déjà envoyé sur cette campagne qui fait ensuite un hard bounce n'est PAS un "pré-exclu avant envoi")
     let excludedUnsubscribedCount = 0;
     let eligibleRemaining = 0;
     for (const member of audience) {
       const ek = normalizeEmailKey(member.email);
-      if (unsubMap[ek]) {
-        excludedUnsubscribedCount++;
-        continue;
-      }
       const existing = recipients[ek];
-      if (
+      const wasSent = Boolean(
         (firstActiveStep && existing?.stepStates?.[firstActiveStep.id]?.sentAt) ||
         taggedEvents.sentEmails.has(ek)
-      ) {
+      );
+      if (wasSent) {
+        continue;
+      }
+      if (unsubMap[ek]) {
+        excludedUnsubscribedCount++;
         continue;
       }
       eligibleRemaining++;

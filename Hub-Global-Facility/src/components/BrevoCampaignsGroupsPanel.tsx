@@ -912,7 +912,7 @@ export default function BrevoCampaignsGroupsPanel({
   const [resultsData, setResultsData] = useState<CampaignResultsPayload | null>(null);
   const [loadingResults, setLoadingResults] = useState(false);
   const [recipientFilter, setRecipientFilter] = useState<
-    'all' | 'pending' | 'clicked' | 'opened' | 'delivered' | 'unsubscribed' | 'soft_bounce' | 'hard_bounce' | 'callback'
+    'all' | 'pending' | 'pre_excluded' | 'clicked' | 'opened' | 'delivered' | 'unsubscribed' | 'soft_bounce' | 'hard_bounce' | 'callback'
   >('all');
   const [recipientSearch, setRecipientSearch] = useState('');
 
@@ -1588,7 +1588,12 @@ export default function BrevoCampaignsGroupsPanel({
 
     for (const r of resultsData.recipients) {
       const k = String(r.email || '').trim().toLowerCase();
-      if (k) byEmail.set(k, r);
+      if (!k) continue;
+      const hasAnySent = Object.values(r.stepStates || {}).some(
+        (st) => st.status === 'sent' || st.status === 'opened' || st.status === 'clicked' || Boolean(st.sentAt)
+      );
+      const isPreExcluded = !hasAnySent && Boolean(r.unsubscribed || r.hardBounced || unsubscribedMap[k]);
+      byEmail.set(k, isPreExcluded ? { ...r, _preExcluded: true } : r);
     }
 
     const camp = resultsData.campaign;
@@ -1630,8 +1635,13 @@ export default function BrevoCampaignsGroupsPanel({
     [allCampaignRows]
   );
 
+  const preExcludedCountInRows = useMemo(
+    () => allCampaignRows.filter((r) => Boolean(r._preExcluded)).length,
+    [allCampaignRows]
+  );
+
   const unsubCountInRows = useMemo(
-    () => allCampaignRows.filter((r) => Boolean(r.unsubscribed)).length,
+    () => allCampaignRows.filter((r) => Boolean(r.unsubscribed && !r._preExcluded)).length,
     [allCampaignRows]
   );
 
@@ -1639,10 +1649,11 @@ export default function BrevoCampaignsGroupsPanel({
     const q = recipientSearch.trim().toLowerCase();
     return allCampaignRows.filter((r) => {
       if (recipientFilter === 'pending' && !r._pending) return false;
+      if (recipientFilter === 'pre_excluded' && !r._preExcluded) return false;
       if (recipientFilter === 'clicked' && !r.clicked) return false;
       if (recipientFilter === 'opened' && !r.opened) return false;
       if (recipientFilter === 'delivered' && !r.delivered) return false;
-      if (recipientFilter === 'unsubscribed' && !r.unsubscribed) return false;
+      if (recipientFilter === 'unsubscribed' && (!r.unsubscribed || r._preExcluded)) return false;
       if (recipientFilter === 'soft_bounce' && !r.softBounced) return false;
       if (recipientFilter === 'hard_bounce' && !r.hardBounced && !(r.bounced && !r.softBounced)) return false;
       if (recipientFilter === 'callback' && (!r.callbackDate || r.callbackDone)) return false;
@@ -2946,9 +2957,29 @@ export default function BrevoCampaignsGroupsPanel({
                     <span>
                       Avancement de l’envoi sur le groupe
                       {excludedUnsub > 0 && (
-                        <span style={{ marginLeft: '8px', fontSize: '11px', fontWeight: 800, color: '#B91C1C', backgroundColor: '#FEF2F2', padding: '2px 8px', borderRadius: '999px', border: '1px solid #FECACA' }}>
-                          🔒 {excludedUnsub} désabonné{excludedUnsub > 1 ? 's' : ''} Brevo exclu{excludedUnsub > 1 ? 's' : ''} auto
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecipientFilter('pre_excluded');
+                            setTimeout(() => {
+                              document.getElementById('hub-campaign-recipients-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }, 40);
+                          }}
+                          title="Afficher les contacts déjà désabonnés avant l'envoi (exclus automatiquement RGPD)"
+                          style={{
+                            marginLeft: '8px',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            color: '#B91C1C',
+                            backgroundColor: '#FEF2F2',
+                            padding: '2px 9px',
+                            borderRadius: '999px',
+                            border: '1px solid #FECACA',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          🔒 {excludedUnsub} exclu{excludedUnsub > 1 ? 's' : ''} avant envoi (déjà désabonnés)
+                        </button>
                       )}
                     </span>
                     <span>
@@ -3266,6 +3297,9 @@ export default function BrevoCampaignsGroupsPanel({
                         { id: 'opened', label: `Ouverts (${st.opened})` },
                         { id: 'clicked', label: `🔥 Cliqués (${st.clicked})` },
                         { id: 'unsubscribed', label: `⚠️ Désabonnés (${Math.max(st.unsubscribed, unsubCountInRows)})` },
+                        ...(preExcludedCountInRows > 0
+                          ? [{ id: 'pre_excluded' as const, label: `🔒 Exclus avant envoi (${preExcludedCountInRows})` }]
+                          : []),
                         ...((st.softBounces ?? 0) > 0
                           ? [{ id: 'soft_bounce' as const, label: `Soft bounces (${st.softBounces})` }]
                           : []),
