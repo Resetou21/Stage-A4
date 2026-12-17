@@ -33,6 +33,7 @@ import {
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import HubTabBar from './HubTabBar';
 import ParcoursManagerPanel from './ParcoursManagerPanel';
+import BrevoCampaignsGroupsPanel from './BrevoCampaignsGroupsPanel';
 import BrevoContactHistoryModal from './BrevoContactHistoryModal';
 import {
   fetchProspectionState,
@@ -70,7 +71,7 @@ interface ProspectionBrevoHubViewProps {
   sectionNonce?: number;
 }
 
-type MainTab = 'kpi' | 'contacts' | 'sequences' | 'presets';
+type MainTab = 'campaigns' | 'groups' | 'sequences' | 'contacts' | 'kpi' | 'presets';
 type ContactFilter = 'all' | 'hot' | 'warm' | 'ready' | 'sent' | 'error' | 'stopped';
 
 function normStr(s: string): string {
@@ -87,13 +88,20 @@ export default function ProspectionBrevoHubView({
   sectionNonce,
 }: ProspectionBrevoHubViewProps) {
   const [activeTab, setActiveTab] = useState<MainTab>(() =>
-    initialSection === 'contacts' || initialSection === 'sequences' || initialSection === 'presets'
+    initialSection === 'contacts' ||
+    initialSection === 'sequences' ||
+    initialSection === 'presets' ||
+    initialSection === 'kpi' ||
+    initialSection === 'groups' ||
+    initialSection === 'campaigns'
       ? initialSection
-      : 'kpi'
+      : 'campaigns'
   );
 
   useEffect(() => {
     if (
+      initialSection === 'campaigns' ||
+      initialSection === 'groups' ||
       initialSection === 'kpi' ||
       initialSection === 'contacts' ||
       initialSection === 'sequences' ||
@@ -235,6 +243,12 @@ export default function ProspectionBrevoHubView({
   const [parcoursCount, setParcoursCount] = useState<number>(
     () => readCachedProspectionState()?.parcours?.length || 0
   );
+  const [campaignsCount, setCampaignsCount] = useState<number>(
+    () => readCachedProspectionState()?.campaigns?.length || 0
+  );
+  const [groupsCount, setGroupsCount] = useState<number>(
+    () => readCachedProspectionState()?.groups?.length || 1
+  );
 
   const loadAll = async (silent = false) => {
     if (silent) setRefreshing(true);
@@ -250,6 +264,12 @@ export default function ProspectionBrevoHubView({
       setMeta(metaRes);
       if (prospRes && Array.isArray(prospRes.parcours)) {
         setParcoursCount(prospRes.parcours.length);
+      }
+      if (prospRes && Array.isArray(prospRes.campaigns)) {
+        setCampaignsCount(prospRes.campaigns.length);
+      }
+      if (prospRes && Array.isArray(prospRes.groups)) {
+        setGroupsCount(prospRes.groups.length);
       }
 
       if (metaRes.templates.length > 0 && !selectedTemplateId) {
@@ -779,13 +799,22 @@ export default function ProspectionBrevoHubView({
         activeId={activeTab}
         tabs={[
           {
-            id: 'kpi',
-            label: 'KPI & Graphiques',
-            shortLabel: 'KPI',
-            badge: kpis.hot > 0 ? kpis.hot : undefined,
-            badgeBg: '#FEF3C7',
-            badgeColor: '#B45309',
-            badgeBorder: '#FDE68A',
+            id: 'campaigns',
+            label: 'Campagnes & Résultats',
+            shortLabel: 'Campagnes',
+            badge: campaignsCount || undefined,
+            badgeBg: '#E6F4FB',
+            badgeColor: '#1B4565',
+            badgeBorder: '#B4DDF0',
+          },
+          {
+            id: 'groups',
+            label: 'Groupes & Clients Live',
+            shortLabel: 'Groupes',
+            badge: groupsCount || undefined,
+            badgeBg: '#DCFCE7',
+            badgeColor: '#047857',
+            badgeBorder: '#A7F3D0',
           },
           {
             id: 'sequences',
@@ -801,6 +830,15 @@ export default function ProspectionBrevoHubView({
             label: 'Contacts & Envois',
             shortLabel: 'Contacts',
             badge: rows.length || undefined,
+          },
+          {
+            id: 'kpi',
+            label: 'KPI & Graphiques',
+            shortLabel: 'KPI',
+            badge: kpis.hot > 0 ? kpis.hot : undefined,
+            badgeBg: '#FEF3C7',
+            badgeColor: '#B45309',
+            badgeBorder: '#FDE68A',
           },
           {
             id: 'presets',
@@ -1440,6 +1478,42 @@ export default function ProspectionBrevoHubView({
                 </div>
               )}
             </div>
+          )}
+
+          {/* ============================================================== */}
+          {/* ONGLET 0 : CAMPAGNES & RÉSULTATS FAÇON BREVO / GROUPES LIVE    */}
+          {/* ============================================================== */}
+          {(activeTab === 'campaigns' || activeTab === 'groups') && (
+            <BrevoCampaignsGroupsPanel
+              mode={activeTab}
+              onNotify={(t) => setToast(t)}
+              onSwitchToCampaigns={() => setActiveTab('campaigns')}
+              onCampaignsCountChange={(count) => setCampaignsCount(count)}
+              onGroupsCountChange={(count) => setGroupsCount(count)}
+              onOpenContactHistory={(c) =>
+                setHistoryContactRow({
+                  id: c.id,
+                  name: c.companyName,
+                  interlocuteur: c.interlocuteur,
+                  email: c.email,
+                  templateId: null,
+                  go: false,
+                  statutEnvoi: '',
+                  statutTracking: '',
+                  dateEnvoi: '',
+                  derniereInteraction: '',
+                  nbClics: c.isHot ? 1 : 0,
+                  dernierLien: '',
+                  optOut: c.optOut,
+                  heat: c.isHot ? 'hot' : 'cold',
+                  openCount: 0,
+                  distinctOpenedCount: 0,
+                  clickCount: c.isHot ? 1 : 0,
+                  brevoTags: [],
+                  brevoHistory: [],
+                } as any)
+              }
+            />
           )}
 
           {/* ============================================================== */}

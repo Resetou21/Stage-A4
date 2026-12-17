@@ -9,22 +9,37 @@ import {
   createEmailTrackingSubitem,
   createItemUpdate,
   getItemContext,
+  mondayGraphQL,
   reconcileBoardOpensFromInsights,
   recordSubitemSendResult,
   setSendStatus,
   updateItemColumns,
 } from '../services/monday';
 import {
+  CampaignRecipientState,
   ContactCampaignMeta,
+  ContactGroup,
   ContactStepState,
+  DYNAMIC_CLIENTS_GROUP_ID,
+  GroupContactEntry,
   ParcoursStep,
   ProspectionCampaign,
   ProspectionParcours,
+  clearUnsubscribedEmail,
+  computeCampaignStats,
+  dedupeGroupMembers,
+  loadCampaignRecipients,
   loadCampaignsList,
   loadContactsMap,
+  loadGroupsList,
   loadParcoursList,
+  loadUnsubscribedMap,
+  normalizeEmailKey,
+  recordUnsubscribedEmail,
+  saveCampaignRecipients,
   saveCampaignsList,
   saveContactsMap,
+  saveGroupsList,
   saveParcoursList,
   stepDelayToMs,
   upsertContactMeta,
@@ -34,6 +49,127 @@ import {
 import { logger } from '../utils/logger';
 
 export const prospectionRouter = Router();
+
+const BOARD_TABLEAU_COMPLET_CHANTIER = '1976599627';
+const CLIENTS_BOARD_CACHE_TTL_MS = 60_000;
+let clientsBoardCache: { ts: number; data: GroupContactEntry[]; rawChantierCount: number } | null = null;
+
+function extractEmailsFromRaw(raw: string): string[] {
+  if (!raw) return [];
+  const matches = String(raw).match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+  return Array.from(new Set(matches.map((m) => m.trim().toLowerCase())));
+}
+
+/**
+ * Lit en direct tous les clients actifs du Tableau complet chantier (1976599627 · groupe "topics"),
+ * dédoublonnés par adresse e-mail, zéro import manuel nécessaire !
+ */
+export async function fetchTableauCompletChantierContacts(
+  forceRefresh = false
+): Promise<{ contacts: GroupContactEntry[]; rawChantierCount: number }> {
+  if (!forceRefresh && clientsBoardCache && Date.now() - clientsBoardCache.ts < CLIENTS_BOARD_CACHE_TTL_MS) {
+    return { contacts: clientsBoardCache.data, rawChantierCount: clientsBoardCache.rawChantierCount };
+  }
+
+  const colIds = [
+    'dropdown_mkrb9ma', // Interlocuteur
+    'dropdown_mkrbwbya', // Email
+    'dropdown_mkrbfhrg', // Téléphone
+    'color_mkrb1yqe', // Ville
+    'color_mkrbk3jy', // Animateur
+    'color_mm0v1k6a', // Activité
+  ];
+
+  const collected: GroupContactEntry[] = [];
+  let rawChantierCount = 0;
+  let cursor: string | null = null;
+
+  do {
+    const query: string = cursor
+      ? `query ($cursor: String!, $colIds: [String!]) {
+          next_items_page(limit: 500, cursor: $cursor) {
+            cursor
+            items {
+              id
+              name
+              group { id title }
+              column_values(ids: $colIds) { id text }
+            }
+          }
+        }`
+      : `query ($boardId: [ID!]!, $colIds: [String!]) {
+          boards(ids: $boardId) {
+            items_page(limit: 500) {
+              cursor
+              items {
+                id
+                name
+                group { id title }
+                column_values(ids: $colIds) { id text }
+              }
+            }
+          }
+        }`;
+
+    const vars: Record<string, unknown> = cursor
+      ? { cursor, colIds }
+      : { boardId: [BOARD_TABLEAU_COMPLET_CHANTIER], colIds };
+
+    const data: {
+      boards?: Array<{ items_page?: { cursor?: string | null; items?: any[] } }>;
+      next_items_page?: { cursor?: string | null; items?: any[] };
+    } = await mondayGraphQL(query, vars);
+
+    const page: { cursor?: string | null; items?: any[] } | undefined = cursor
+      ? data.next_items_page
+      : data.boards?.[0]?.items_page;
+    const items = page?.items || [];
+
+    for (const it of items) {
+      const grpId = String(it.group?.id || '');
+      const grpTitle = String(it.group?.title || '').toLowerCase();
+      const isEnCours = grpId === 'topics' || grpTitle.includes('en cours');
+      if (!isEnCours) continue;
+      rawChantierCount++;
+
+      const colText = (cid: string) =>
+        String((it.column_values || []).find((c: any) => c.id === cid)?.text || '').trim();
+
+      const rawEmails = colText('dropdown_mkrbwbya');
+      const emails = extractEmailsFromRaw(rawEmails);
+      if (emails.length === 0) continue;
+
+      const interlocuteur = colText('dropdown_mkrb9ma');
+      const phone = colText('dropdown_mkrbfhrg');
+      const ville = colText('color_mkrb1yqe');
+      const animateur = colText('color_mkrbk3jy');
+      const activite = colText('color_mm0v1k6a');
+
+      for (const email of emails) {
+        collected.push({
+          id: `${it.id}:${email}`,
+          email,
+          name: interlocuteur || undefined,
+          company: String(it.name || '').trim() || undefined,
+          phone: phone || undefined,
+          ville: ville || undefined,
+          animateur: animateur || undefined,
+          activite: activite || undefined,
+          sourceBoardId: BOARD_TABLEAU_COMPLET_CHANTIER,
+          sourceItemId: String(it.id),
+        });
+      }
+    }
+
+    cursor = page?.cursor || null;
+  } while (cursor);
+
+  const deduped = dedupeGroupMembers(collected).sort((a, b) =>
+    (a.company || a.email).localeCompare(b.company || b.email, 'fr')
+  );
+  clientsBoardCache = { ts: Date.now(), data: deduped, rawChantierCount };
+  return { contacts: deduped, rawChantierCount };
+}
 
 /**
  * Détermine la prochaine étape à envoyer pour un contact sur son parcours,
@@ -365,6 +501,105 @@ export async function runDueProspectionSteps(): Promise<{
     if (sent > 0 || skipped > 0) {
       logger.info('Exécution automatique étapes prospection dues', { checked, sent, skipped, errors: errors.length });
     }
+
+    // Avancement automatique des étapes suivantes (J+7, J+14...) sur les campagnes Brevo-like en cours
+    const unsubMap = await loadUnsubscribedMap(false);
+    for (const camp of campaigns) {
+      if (camp.status !== 'running') continue;
+      const parcours = parcoursList.find((p) => p.id === camp.parcoursId && p.active);
+      if (!parcours) continue;
+      const recips = await loadCampaignRecipients(camp.id, false);
+      let campDirty = false;
+      let anyRemaining = false;
+
+      for (const rec of Object.values(recips)) {
+        if (!rec.goActive || rec.unsubscribed || rec.bounced || unsubMap[normalizeEmailKey(rec.email)]) continue;
+        const syntheticContact: ContactCampaignMeta = {
+          itemId: rec.sourceItemId || rec.email,
+          boardId: rec.sourceBoardId || 'campaign',
+          campaignId: camp.id,
+          parcoursId: parcours.id,
+          company: rec.company,
+          contactName: rec.name,
+          email: rec.email,
+          phone: rec.phone,
+          goActive: rec.goActive,
+          goStartedAt: rec.startedAt,
+          contactedCommercial: Boolean(rec.callbackDone),
+          stepStates: rec.stepStates || {},
+          updatedAt: rec.updatedAt || new Date().toISOString(),
+        };
+        const plan = findNextEligibleStep(syntheticContact, parcours, nowMs);
+        for (const skipId of plan.skippedStepIds) {
+          const s = parcours.steps.find((x) => x.id === skipId);
+          rec.stepStates[skipId] = {
+            stepId: skipId,
+            templateId: s?.templateId || 0,
+            status: 'skipped',
+            openCount: 0,
+            clickCount: 0,
+          };
+          skipped++;
+          campDirty = true;
+        }
+        if (plan.action === 'wait') {
+          anyRemaining = true;
+        } else if (plan.action === 'send' && plan.step && plan.step.templateId) {
+          anyRemaining = true;
+          try {
+            const firstWord = (rec.name || '').trim().split(/\s+/)[0] || '';
+            const extraTags = [`step:${plan.step.id}`, `parcours:${parcours.id}`, `camp:${camp.id}`];
+            if (parcours.sectorTag) extraTags.push(parcours.sectorTag);
+            const sendRes = await sendTransactionalTemplateEmail({
+              toEmail: rec.email,
+              toName: rec.name || undefined,
+              templateId: plan.step.templateId,
+              params: {
+                PRENOM: firstWord || rec.name || 'Madame, Monsieur',
+                INTERLOCUTEUR: rec.name || 'Madame, Monsieur',
+                SITE: rec.company || '',
+                ENTREPRISE: rec.company || '',
+              },
+              boardId: rec.sourceBoardId || '0',
+              itemId: rec.sourceItemId || '0',
+              extraTags,
+            });
+            rec.stepStates[plan.step.id] = {
+              stepId: plan.step.id,
+              templateId: plan.step.templateId,
+              status: 'sent',
+              sentAt: new Date().toISOString(),
+              openCount: 0,
+              clickCount: 0,
+              messageId: sendRes.messageId || undefined,
+            };
+            rec.updatedAt = new Date().toISOString();
+            sent++;
+            campDirty = true;
+          } catch (err) {
+            errors.push({ itemId: rec.email, error: err instanceof Error ? err.message : 'send_failed' });
+          }
+        }
+      }
+
+      if (campDirty) {
+        await withStoreLock(async () => {
+          await saveCampaignRecipients(camp.id, recips);
+          const allC = await loadCampaignsList(false);
+          const idx = allC.findIndex((c) => c.id === camp.id);
+          if (idx >= 0) {
+            allC[idx] = {
+              ...allC[idx],
+              recipientCount: Object.keys(recips).length,
+              stats: computeCampaignStats(recips, unsubMap),
+              ...(!anyRemaining ? { status: 'completed', completedAt: new Date().toISOString() } : {}),
+            };
+            await saveCampaignsList(allC);
+          }
+        });
+      }
+    }
+
     return { checked, sent, skipped, errors };
   } finally {
     autoDueRunning = false;
@@ -378,10 +613,12 @@ export async function runDueProspectionSteps(): Promise<{
 prospectionRouter.get('/api/prospection/state', async (req: Request, res: Response) => {
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
   try {
-    const [parcours, campaigns, contacts, insights] = await Promise.all([
+    const [parcours, campaigns, contacts, groups, unsubscribed, insights] = await Promise.all([
       loadParcoursList(forceRefresh),
       loadCampaignsList(forceRefresh),
       loadContactsMap(forceRefresh),
+      loadGroupsList(forceRefresh),
+      loadUnsubscribedMap(forceRefresh),
       fetchBrevoInsights(forceRefresh).catch(
         (): BrevoInsightsResult => ({
           tags: [],
@@ -460,6 +697,8 @@ prospectionRouter.get('/api/prospection/state', async (req: Request, res: Respon
       ok: true,
       parcours,
       campaigns,
+      groups,
+      unsubscribed,
       contacts,
       insights,
     });
@@ -732,5 +971,573 @@ prospectionRouter.post('/api/prospection/run-due', async (_req: Request, res: Re
       error: err instanceof Error ? err.message : 'unknown',
     });
     return res.status(500).json({ ok: false, error: 'Failed to run due steps' });
+  }
+});
+
+// ============================================================================
+// NOUVEAU MOTEUR BREVO-LIKE : CLIENTS LIVE (1976599627), GROUPES & CAMPAGNES
+// ============================================================================
+
+/**
+ * GET /api/prospection/clients-board
+ * Retourne en direct les clients actifs du Tableau complet chantier (1976599627 · Chantiers en cours),
+ * dédoublonnés par e-mail, croisés avec le registre des Désabonnés.
+ */
+prospectionRouter.get('/api/prospection/clients-board', async (req: Request, res: Response) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  try {
+    const [{ contacts, rawChantierCount }, unsubMap] = await Promise.all([
+      fetchTableauCompletChantierContacts(forceRefresh),
+      loadUnsubscribedMap(forceRefresh),
+    ]);
+    const unsubscribedCount = contacts.filter((c) => Boolean(unsubMap[normalizeEmailKey(c.email)])).length;
+    return res.status(200).json({
+      ok: true,
+      boardId: BOARD_TABLEAU_COMPLET_CHANTIER,
+      rawChantierCount,
+      uniqueEmailCount: contacts.length,
+      unsubscribedCount,
+      contacts,
+      unsubscribed: unsubMap,
+    });
+  } catch (err) {
+    logger.error('Erreur GET /api/prospection/clients-board', {
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return res.status(500).json({ ok: false, error: 'Impossible de charger Tableau complet chantier' });
+  }
+});
+
+/**
+ * GET /api/prospection/groups
+ * Liste tous les groupes de contacts (inclut le groupe dynamique Clients actifs + groupes personnalisés).
+ */
+prospectionRouter.get('/api/prospection/groups', async (req: Request, res: Response) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  try {
+    const [groups, unsubMap, clientsRes] = await Promise.all([
+      loadGroupsList(forceRefresh),
+      loadUnsubscribedMap(forceRefresh),
+      fetchTableauCompletChantierContacts(forceRefresh).catch(() => ({
+        contacts: [] as GroupContactEntry[],
+        rawChantierCount: 0,
+      })),
+    ]);
+    const enriched = groups.map((g) =>
+      g.id === DYNAMIC_CLIENTS_GROUP_ID
+        ? { ...g, members: clientsRes.contacts, updatedAt: new Date().toISOString() }
+        : g
+    );
+    return res.status(200).json({
+      ok: true,
+      groups: enriched,
+      unsubscribed: unsubMap,
+      rawChantierCount: clientsRes.rawChantierCount,
+    });
+  } catch (err) {
+    logger.error('Erreur GET /api/prospection/groups', {
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return res.status(500).json({ ok: false, error: 'Failed to load groups' });
+  }
+});
+
+/**
+ * POST /api/prospection/groups
+ * Sauvegarde les groupes de contacts personnalisés (dédoublonnage automatique par e-mail).
+ */
+prospectionRouter.post('/api/prospection/groups', async (req: Request, res: Response) => {
+  try {
+    const incoming = req.body?.groups;
+    if (!Array.isArray(incoming)) {
+      return res.status(400).json({ ok: false, error: 'groups array required' });
+    }
+    const saved = await withStoreLock(() => saveGroupsList(incoming as ContactGroup[]));
+    return res.status(200).json({ ok: true, groups: saved });
+  } catch (err) {
+    logger.error('Erreur POST /api/prospection/groups', {
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return res.status(500).json({ ok: false, error: 'Failed to save groups' });
+  }
+});
+
+/**
+ * POST /api/prospection/unsubscribed/clear
+ * Permet de ré-autoriser un contact si désabonnement accidentel (avec traçabilité).
+ */
+prospectionRouter.post('/api/prospection/unsubscribed/clear', async (req: Request, res: Response) => {
+  const email = normalizeEmailKey(req.body?.email);
+  if (!email) return res.status(400).json({ ok: false, error: 'email required' });
+  try {
+    const unsubscribed = await clearUnsubscribedEmail(email);
+    return res.status(200).json({ ok: true, unsubscribed });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: 'Failed to clear unsubscribed email' });
+  }
+});
+
+/**
+ * Helper interne : résout et déduplique tous les destinataires potentiels d'une campagne
+ * (groupes sélectionnés dont Clients actifs live + contacts manuels).
+ */
+async function resolveCampaignAudience(
+  campaign: ProspectionCampaign,
+  forceRefresh = false
+): Promise<{ audience: GroupContactEntry[]; unsubMap: Record<string, any> }> {
+  const [groups, unsubMap] = await Promise.all([
+    loadGroupsList(forceRefresh),
+    loadUnsubscribedMap(forceRefresh),
+  ]);
+  const selectedIds = new Set(campaign.groupIds || []);
+  const combined: GroupContactEntry[] = [];
+
+  if (selectedIds.has(DYNAMIC_CLIENTS_GROUP_ID)) {
+    const clientsRes = await fetchTableauCompletChantierContacts(forceRefresh);
+    combined.push(...clientsRes.contacts);
+  }
+  for (const g of groups) {
+    if (g.id === DYNAMIC_CLIENTS_GROUP_ID) continue;
+    if (selectedIds.has(g.id)) {
+      combined.push(...(g.members || []));
+    }
+  }
+  if (Array.isArray(campaign.manualContacts)) {
+    combined.push(...campaign.manualContacts);
+  }
+
+  return { audience: dedupeGroupMembers(combined), unsubMap };
+}
+
+/**
+ * GET /api/prospection/campaigns/:campaignId/results
+ * Retourne les résultats détaillés d'une campagne (façon Brevo : Envoyés, Reçus, Ouverts, Cliqués, Désabonnés, Bounces)
+ * avec réconciliation live des événements Brevo par messageId.
+ */
+prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (req: Request, res: Response) => {
+  const campaignId = String(req.params.campaignId || '').trim();
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  try {
+    const [campaigns, parcoursList, unsubMap, insights] = await Promise.all([
+      loadCampaignsList(forceRefresh),
+      loadParcoursList(forceRefresh),
+      loadUnsubscribedMap(forceRefresh),
+      fetchBrevoInsights(forceRefresh).catch(
+        (): BrevoInsightsResult => ({
+          tags: [],
+          templateTags: [],
+          templateTagsById: {},
+          lists: [],
+          byEmail: {},
+          byMessageId: {},
+        })
+      ),
+    ]);
+
+    const campaign = campaigns.find((c) => c.id === campaignId);
+    if (!campaign) {
+      return res.status(404).json({ ok: false, error: 'Campagne introuvable.' });
+    }
+
+    const recipients = await loadCampaignRecipients(campaignId, forceRefresh);
+    let dirty = false;
+
+    // Réconciliation live par messageId (filet de sécurité en plus des webhooks Brevo)
+    for (const rec of Object.values(recipients)) {
+      const ek = normalizeEmailKey(rec.email);
+      if (unsubMap[ek]?.reason === 'unsubscribed' && !rec.unsubscribed) {
+        rec.unsubscribed = true;
+        rec.goActive = false;
+        dirty = true;
+      }
+      for (const st of Object.values(rec.stepStates || {})) {
+        if (!st.messageId) continue;
+        const track = insights.byMessageId?.[st.messageId];
+        if (!track) continue;
+
+        if (track.delivered && !rec.delivered) {
+          rec.delivered = true;
+          dirty = true;
+        }
+        if (track.clicked && (!rec.clicked || st.status !== 'clicked')) {
+          rec.delivered = true;
+          rec.opened = true;
+          rec.clicked = true;
+          st.status = 'clicked';
+          st.clickCount = Math.max(st.clickCount || 0, track.clickCount || 1);
+          st.openCount = Math.max(st.openCount || 0, track.openCount || 1);
+          if (track.lastClickedAt) st.clickedAt = track.lastClickedAt;
+          if (track.firstOpenedAt && !st.openedAt) st.openedAt = track.firstOpenedAt;
+          if (track.lastLink) st.lastLink = track.lastLink;
+          dirty = true;
+        } else if (track.opened && (!rec.opened || st.status === 'sent')) {
+          rec.delivered = true;
+          rec.opened = true;
+          st.status = 'opened';
+          st.openCount = Math.max(st.openCount || 0, track.openCount || 1);
+          if (track.firstOpenedAt && !st.openedAt) st.openedAt = track.firstOpenedAt;
+          dirty = true;
+        }
+        if (track.unsubscribed && !rec.unsubscribed) {
+          rec.unsubscribed = true;
+          rec.goActive = false;
+          dirty = true;
+          void recordUnsubscribedEmail(ek, 'unsubscribed', campaignId);
+        }
+        if (track.bounced && !rec.bounced) {
+          rec.bounced = true;
+          rec.goActive = false;
+          dirty = true;
+          void recordUnsubscribedEmail(ek, 'hard_bounce', campaignId);
+        }
+      }
+    }
+
+    const stats = computeCampaignStats(recipients, unsubMap);
+
+    if (dirty) {
+      await withStoreLock(async () => {
+        await saveCampaignRecipients(campaignId, recipients);
+        const allC = await loadCampaignsList(false);
+        const idx = allC.findIndex((c) => c.id === campaignId);
+        if (idx >= 0) {
+          allC[idx] = { ...allC[idx], recipientCount: Object.keys(recipients).length, stats };
+          await saveCampaignsList(allC);
+        }
+      });
+    }
+
+    const { audience } = await resolveCampaignAudience(campaign, false).catch(() => ({
+      audience: [] as GroupContactEntry[],
+      unsubMap,
+    }));
+    const parcours = parcoursList.find((p) => p.id === campaign.parcoursId) || null;
+
+    return res.status(200).json({
+      ok: true,
+      campaign: { ...campaign, stats, recipientCount: Object.keys(recipients).length },
+      parcours,
+      stats,
+      audienceTotal: audience.length,
+      recipients: Object.values(recipients).sort((a, b) =>
+        (b.updatedAt || b.startedAt || '').localeCompare(a.updatedAt || a.startedAt || '')
+      ),
+    });
+  } catch (err) {
+    logger.error('Erreur GET /api/prospection/campaigns/:id/results', {
+      campaignId,
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return res.status(500).json({ ok: false, error: 'Failed to load campaign results' });
+  }
+});
+
+/**
+ * POST /api/prospection/campaigns/:campaignId/launch
+ * Lance une campagne (ou un lot partiel ex: 40/130, ou un test sur 1 e-mail via testEmail).
+ * Déduplique automatiquement, exclut les Désabonnés et les contacts déjà envoyés sur cette campagne.
+ */
+prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (req: Request, res: Response) => {
+  const campaignId = String(req.params.campaignId || '').trim();
+  const testEmail = normalizeEmailKey(req.body?.testEmail);
+  const batchLimitRaw = Number(req.body?.batchLimit);
+  const batchLimit = Number.isFinite(batchLimitRaw) && batchLimitRaw > 0 ? Math.floor(batchLimitRaw) : 0;
+  const selectedEmailsFilter = Array.isArray(req.body?.selectedEmails)
+    ? new Set((req.body.selectedEmails as string[]).map((e) => normalizeEmailKey(e)).filter(Boolean))
+    : null;
+
+  try {
+    const [campaigns, parcoursList] = await Promise.all([loadCampaignsList(false), loadParcoursList(false)]);
+    const campIdx = campaigns.findIndex((c) => c.id === campaignId);
+    if (campIdx < 0) {
+      return res.status(404).json({ ok: false, error: 'Campagne introuvable.' });
+    }
+    const campaign = campaigns[campIdx];
+    const parcours = parcoursList.find((p) => p.id === campaign.parcoursId);
+    if (!parcours) {
+      return res.status(400).json({ ok: false, error: 'Aucun parcours valide associé à cette campagne.' });
+    }
+    const activeSteps = (parcours.steps || []).filter((s) => s.active && s.templateId);
+    if (activeSteps.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        error: `Le parcours « ${parcours.name} » n'a aucun template Brevo rattaché.`,
+      });
+    }
+    const firstStep = activeSteps[0];
+
+    // Mode TEST 1 e-mail (sans modifier les stats ni envoyer aux clients)
+    if (testEmail) {
+      if (!testEmail.includes('@')) {
+        return res.status(400).json({ ok: false, error: 'Adresse e-mail de test invalide.' });
+      }
+      const extraTags = [`test:true`, `camp:${campaign.id}`, `parcours:${parcours.id}`, `step:${firstStep.id}`];
+      if (parcours.sectorTag) extraTags.push(parcours.sectorTag);
+      const sendRes = await sendTransactionalTemplateEmail({
+        toEmail: testEmail,
+        toName: String(req.body?.testName || 'Test Groupe Facility'),
+        templateId: firstStep.templateId!,
+        params: {
+          PRENOM: String(req.body?.testName || 'Test'),
+          INTERLOCUTEUR: String(req.body?.testName || 'Test Groupe Facility'),
+          SITE: 'Site de démonstration',
+          ENTREPRISE: 'Groupe Facility (TEST)',
+        },
+        boardId: '0',
+        itemId: '0',
+        extraTags,
+      });
+      return res.status(200).json({
+        ok: true,
+        testMode: true,
+        toEmail: testEmail,
+        templateId: firstStep.templateId,
+        messageId: sendRes.messageId,
+      });
+    }
+
+    // Mode LANCEMENT RÉEL (tout le groupe ou lot partiel ex: 40/130)
+    const { audience, unsubMap } = await resolveCampaignAudience(campaign, false);
+    const recipients = await loadCampaignRecipients(campaignId, false);
+
+    // Ajoute aussi d'éventuels contacts passés directement dans le body
+    const extraContacts = Array.isArray(req.body?.extraContacts)
+      ? dedupeGroupMembers(req.body.extraContacts as GroupContactEntry[])
+      : [];
+    const mergedAudience = dedupeGroupMembers([...audience, ...extraContacts]);
+
+    const skippedUnsubscribed: string[] = [];
+    const skippedAlreadySent: string[] = [];
+    const toSend: GroupContactEntry[] = [];
+
+    for (const member of mergedAudience) {
+      const ek = normalizeEmailKey(member.email);
+      if (selectedEmailsFilter && !selectedEmailsFilter.has(ek)) continue;
+
+      if (unsubMap[ek]) {
+        skippedUnsubscribed.push(ek);
+        // Garde trace dans la campagne qu'il est désabonné
+        if (!recipients[ek]) {
+          recipients[ek] = {
+            email: ek,
+            name: member.name,
+            company: member.company,
+            phone: member.phone,
+            ville: member.ville,
+            animateur: member.animateur,
+            sourceBoardId: member.sourceBoardId,
+            sourceItemId: member.sourceItemId,
+            goActive: false,
+            stepStates: {},
+            unsubscribed: unsubMap[ek].reason === 'unsubscribed',
+            bounced: unsubMap[ek].reason === 'hard_bounce',
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        continue;
+      }
+
+      const existing = recipients[ek];
+      if (existing?.stepStates?.[firstStep.id]?.sentAt) {
+        skippedAlreadySent.push(ek);
+        continue;
+      }
+
+      toSend.push(member);
+    }
+
+    const batch = batchLimit > 0 ? toSend.slice(0, batchLimit) : toSend;
+    const nowIso = new Date().toISOString();
+    let sentCount = 0;
+    const errors: Array<{ email: string; error: string }> = [];
+
+    // Envoi par petits paquets parallèles de 5 (rapide : ~260 mails en ~12-18s sans saturer Brevo)
+    const CONCURRENCY = 5;
+    for (let i = 0; i < batch.length; i += CONCURRENCY) {
+      const slice = batch.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        slice.map(async (member) => {
+          const ek = normalizeEmailKey(member.email);
+          const firstWord = (member.name || '').trim().split(/\s+/)[0] || '';
+          const extraTags = [`camp:${campaign.id}`, `parcours:${parcours.id}`, `step:${firstStep.id}`];
+          if (parcours.sectorTag) extraTags.push(parcours.sectorTag);
+
+          try {
+            const sendRes = await sendTransactionalTemplateEmail({
+              toEmail: ek,
+              toName: member.name || undefined,
+              templateId: firstStep.templateId!,
+              params: {
+                PRENOM: firstWord || member.name || 'Madame, Monsieur',
+                INTERLOCUTEUR: member.name || 'Madame, Monsieur',
+                SITE: member.company || '',
+                ENTREPRISE: member.company || '',
+              },
+              boardId: member.sourceBoardId || '0',
+              itemId: member.sourceItemId || '0',
+              extraTags,
+            });
+            const prev = recipients[ek];
+            recipients[ek] = {
+              ...(prev || {}),
+              email: ek,
+              name: member.name || prev?.name,
+              company: member.company || prev?.company,
+              phone: member.phone || prev?.phone,
+              ville: member.ville || prev?.ville,
+              animateur: member.animateur || prev?.animateur,
+              sourceBoardId: member.sourceBoardId || prev?.sourceBoardId,
+              sourceItemId: member.sourceItemId || prev?.sourceItemId,
+              goActive: activeSteps.length > 1,
+              startedAt: prev?.startedAt || nowIso,
+              stepStates: {
+                ...(prev?.stepStates || {}),
+                [firstStep.id]: {
+                  stepId: firstStep.id,
+                  templateId: firstStep.templateId!,
+                  status: 'sent',
+                  sentAt: new Date().toISOString(),
+                  openCount: 0,
+                  clickCount: 0,
+                  messageId: sendRes.messageId || undefined,
+                },
+              },
+              updatedAt: new Date().toISOString(),
+            };
+            sentCount++;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Erreur envoi Brevo';
+            errors.push({ email: ek, error: msg });
+            const prev = recipients[ek];
+            recipients[ek] = {
+              ...(prev || {}),
+              email: ek,
+              name: member.name || prev?.name,
+              company: member.company || prev?.company,
+              phone: member.phone || prev?.phone,
+              goActive: false,
+              startedAt: prev?.startedAt || nowIso,
+              stepStates: {
+                ...(prev?.stepStates || {}),
+                [firstStep.id]: {
+                  stepId: firstStep.id,
+                  templateId: firstStep.templateId!,
+                  status: 'error',
+                  openCount: 0,
+                  clickCount: 0,
+                  error: msg,
+                },
+              },
+              bounced: true,
+              updatedAt: new Date().toISOString(),
+            };
+          }
+        })
+      );
+      if (i + CONCURRENCY < batch.length) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+
+    const stats = computeCampaignStats(recipients, unsubMap);
+    const remainingUnsent = toSend.length - batch.length;
+    const isSingleStepAllSent = activeSteps.length === 1 && remainingUnsent <= 0;
+
+    await withStoreLock(async () => {
+      await saveCampaignRecipients(campaignId, recipients);
+      const allC = await loadCampaignsList(false);
+      const idx = allC.findIndex((c) => c.id === campaignId);
+      if (idx >= 0) {
+        allC[idx] = {
+          ...allC[idx],
+          status: isSingleStepAllSent ? 'completed' : 'running',
+          launchedAt: allC[idx].launchedAt || nowIso,
+          ...(isSingleStepAllSent ? { completedAt: nowIso } : {}),
+          recipientCount: Object.keys(recipients).length,
+          stats,
+        };
+        await saveCampaignsList(allC);
+      }
+    });
+
+    return res.status(200).json({
+      ok: true,
+      campaignId,
+      sentCount,
+      remainingInAudience: remainingUnsent,
+      skippedUnsubscribed: skippedUnsubscribed.length,
+      skippedAlreadySent: skippedAlreadySent.length,
+      errors,
+      stats,
+    });
+  } catch (err) {
+    logger.error('Erreur POST /api/prospection/campaigns/:id/launch', {
+      campaignId,
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Impossible de lancer la campagne.',
+    });
+  }
+});
+
+/**
+ * POST /api/prospection/campaigns/:campaignId/recipients/callback
+ * Enregistre la date de rappel ("Quand je rappelle") et la note commerciale (suivi François).
+ */
+prospectionRouter.post('/api/prospection/campaigns/:campaignId/recipients/callback', async (req: Request, res: Response) => {
+  const campaignId = String(req.params.campaignId || '').trim();
+  const email = normalizeEmailKey(req.body?.email);
+  if (!campaignId || !email) {
+    return res.status(400).json({ ok: false, error: 'campaignId and email required' });
+  }
+  try {
+    const updated = await withStoreLock(async () => {
+      const recips = await loadCampaignRecipients(campaignId, false);
+      const cur = recips[email];
+      if (!cur) return null;
+      cur.callbackDate = req.body?.callbackDate !== undefined ? String(req.body.callbackDate || '') : cur.callbackDate;
+      cur.callbackDone = req.body?.callbackDone !== undefined ? Boolean(req.body.callbackDone) : cur.callbackDone;
+      cur.callbackNote = req.body?.callbackNote !== undefined ? String(req.body.callbackNote || '') : cur.callbackNote;
+      cur.updatedAt = new Date().toISOString();
+      recips[email] = cur;
+      await saveCampaignRecipients(campaignId, recips);
+      return cur;
+    });
+    if (!updated) return res.status(404).json({ ok: false, error: 'Destinataire introuvable dans cette campagne.' });
+    return res.status(200).json({ ok: true, recipient: updated });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: 'Failed to save callback' });
+  }
+});
+
+/**
+ * POST /api/prospection/campaigns/:campaignId/status
+ * Permet de basculer le statut d'une campagne ('draft' | 'running' | 'completed').
+ */
+prospectionRouter.post('/api/prospection/campaigns/:campaignId/status', async (req: Request, res: Response) => {
+  const campaignId = String(req.params.campaignId || '').trim();
+  const status = req.body?.status;
+  if (!['draft', 'running', 'completed'].includes(status)) {
+    return res.status(400).json({ ok: false, error: 'Invalid status' });
+  }
+  try {
+    const updated = await withStoreLock(async () => {
+      const allC = await loadCampaignsList(false);
+      const idx = allC.findIndex((c) => c.id === campaignId);
+      if (idx < 0) return null;
+      allC[idx] = {
+        ...allC[idx],
+        status,
+        ...(status === 'completed' ? { completedAt: new Date().toISOString() } : {}),
+      };
+      await saveCampaignsList(allC);
+      return allC[idx];
+    });
+    if (!updated) return res.status(404).json({ ok: false, error: 'Campagne introuvable.' });
+    return res.status(200).json({ ok: true, campaign: updated });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: 'Failed to update campaign status' });
   }
 });

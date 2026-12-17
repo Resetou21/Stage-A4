@@ -3,13 +3,14 @@ import { Router, Request, Response } from 'express';
 import { getSecret } from '../config/secrets';
 import { invalidateBrevoInsightsCache } from '../services/brevo';
 import { applyBrevoTrackingEvent, BrevoTrackingUpdate } from '../services/monday';
-import { recordWebhookStepEvent } from '../services/prospectionStore';
+import { recordCampaignWebhookEvent, recordWebhookStepEvent } from '../services/prospectionStore';
 import { logger } from '../utils/logger';
 
 export const brevoWebhookRouter = Router();
 
 interface BrevoWebhookPayload {
   event?: string;
+  email?: string;
   tags?: string[];
   tag?: string;
   link?: string;
@@ -92,6 +93,7 @@ function extractRoutingFromTags(payload: BrevoWebhookPayload): {
   subboardId?: string;
   subitemId?: string;
   stepId?: string;
+  campaignId?: string;
 } {
   const tags: string[] = [];
   if (Array.isArray(payload.tags)) {
@@ -106,6 +108,7 @@ function extractRoutingFromTags(payload: BrevoWebhookPayload): {
   let subboardId: string | undefined;
   let subitemId: string | undefined;
   let stepId: string | undefined;
+  let campaignId: string | undefined;
 
   for (const tag of tags) {
     if (tag.startsWith('board:')) {
@@ -123,10 +126,13 @@ function extractRoutingFromTags(payload: BrevoWebhookPayload): {
     } else if (tag.startsWith('step:')) {
       const val = tag.slice('step:'.length).trim();
       if (val) stepId = val;
+    } else if (tag.startsWith('camp:')) {
+      const val = tag.slice('camp:'.length).trim();
+      if (val) campaignId = val;
     }
   }
 
-  return { boardId, itemId, subboardId, subitemId, stepId };
+  return { boardId, itemId, subboardId, subitemId, stepId, campaignId };
 }
 
 /**
@@ -142,26 +148,57 @@ brevoWebhookRouter.post('/brevo-webhook', async (req: Request, res: Response) =>
 
   const payload = (req.body || {}) as BrevoWebhookPayload;
   const rawEvent = String(payload.event || '').trim().toLowerCase();
+  const isDeliveredEvent = rawEvent === 'delivered';
   const normalizedEvent = normalizeWebhookEvent(rawEvent);
 
+  const { boardId, itemId, subboardId, subitemId, stepId, campaignId } = extractRoutingFromTags(payload);
+  const tsNum = typeof payload.ts_event === 'number' ? payload.ts_event : payload.ts;
+  const tsIso =
+    typeof tsNum === 'number' && Number.isFinite(tsNum)
+      ? new Date(tsNum > 1e12 ? tsNum : tsNum * 1000).toISOString()
+      : new Date().toISOString();
+  const messageId = String(payload['message-id'] || payload.messageId || '').trim() || undefined;
+  const recipientEmail = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : undefined;
+
+  // Mise à jour en temps réel des campagnes Brevo-like (delivered, opened, click, unsubscribed, hard_bounce)
+  if (isDeliveredEvent || normalizedEvent) {
+    const campEvent: 'delivered' | 'opened' | 'click' | 'unsubscribed' | 'hard_bounce' = isDeliveredEvent
+      ? 'delivered'
+      : normalizedEvent === 'unique_opened'
+        ? 'opened'
+        : normalizedEvent!;
+    await recordCampaignWebhookEvent({
+      campaignId,
+      email: recipientEmail,
+      stepId,
+      event: campEvent,
+      link: typeof payload.link === 'string' ? payload.link : undefined,
+      messageId,
+      tsIso,
+    }).catch((e) => {
+      logger.warn('Échec mise à jour campagne sur webhook Brevo', {
+        campaignId,
+        email: recipientEmail,
+        error: e instanceof Error ? e.message : 'unknown',
+      });
+    });
+  }
+
   if (!normalizedEvent) {
+    if (isDeliveredEvent) {
+      invalidateBrevoInsightsCache();
+      return res.status(200).json({ ok: true, event: 'delivered', campaignId: campaignId || null });
+    }
     logger.info('Événement Brevo ignoré (non suivi)', { event: rawEvent || 'unknown' });
     return res.status(200).json({ ok: true, ignored: true, event: rawEvent });
   }
 
-  const { boardId, itemId, subboardId, subitemId, stepId } = extractRoutingFromTags(payload);
   if (!boardId || !itemId) {
-    logger.info('Webhook Brevo sans tags board:/item: — ignoré', { event: rawEvent });
-    return res.status(200).json({ ok: true, ignored: true, reason: 'missing_routing_tags' });
+    logger.info('Webhook Brevo sans tags board:/item: — traité côté campagne uniquement', { event: rawEvent, campaignId });
+    return res.status(200).json({ ok: true, campaignId: campaignId || null, event: rawEvent });
   }
 
   try {
-    const tsNum = typeof payload.ts_event === 'number' ? payload.ts_event : payload.ts;
-    const tsIso =
-      typeof tsNum === 'number' && Number.isFinite(tsNum)
-        ? new Date(tsNum > 1e12 ? tsNum : tsNum * 1000).toISOString()
-        : new Date().toISOString();
-    const messageId = String(payload['message-id'] || payload.messageId || '').trim() || undefined;
     const trackingPayload: BrevoTrackingUpdate = {
       event: normalizedEvent,
       link: typeof payload.link === 'string' ? payload.link : undefined,

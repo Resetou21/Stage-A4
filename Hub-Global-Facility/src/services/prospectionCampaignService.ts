@@ -21,11 +21,13 @@ export interface ParcoursStep {
   active: boolean;
   retroactive?: boolean;
   note?: string;
+  updatedAt?: string;
 }
 
 export interface ProspectionParcours {
   id: string;
   name: string;
+  folder?: string;
   sectorTag: string;
   description?: string;
   active: boolean;
@@ -33,13 +35,90 @@ export interface ProspectionParcours {
   updatedAt: string;
 }
 
+export type CampaignStatus = 'draft' | 'running' | 'completed';
+
+export const DYNAMIC_CLIENTS_GROUP_ID = 'grp_clients_actifs';
+
+export interface GroupContactEntry {
+  id: string;
+  email: string;
+  name?: string;
+  company?: string;
+  phone?: string;
+  ville?: string;
+  animateur?: string;
+  activite?: string;
+  sourceBoardId?: string;
+  sourceItemId?: string;
+  addedAt?: string;
+}
+
+export interface ContactGroup {
+  id: string;
+  name: string;
+  description?: string;
+  kind: 'dynamic_clients' | 'static';
+  members: GroupContactEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UnsubscribedRecord {
+  email: string;
+  reason: 'unsubscribed' | 'hard_bounce';
+  at: string;
+  campaignId?: string;
+}
+
+export interface CampaignStatsSummary {
+  total: number;
+  sent: number;
+  delivered: number;
+  opened: number;
+  clicked: number;
+  unsubscribed: number;
+  bounced: number;
+}
+
+export interface CampaignRecipientState {
+  email: string;
+  name?: string;
+  company?: string;
+  phone?: string;
+  ville?: string;
+  animateur?: string;
+  sourceBoardId?: string;
+  sourceItemId?: string;
+  sourceGroupId?: string;
+  goActive: boolean;
+  startedAt?: string;
+  stepStates: Record<string, ContactStepState>;
+  delivered?: boolean;
+  opened?: boolean;
+  clicked?: boolean;
+  unsubscribed?: boolean;
+  bounced?: boolean;
+  callbackDate?: string;
+  callbackDone?: boolean;
+  callbackNote?: string;
+  updatedAt?: string;
+}
+
 export interface ProspectionCampaign {
   id: string;
   name: string;
   parcoursId: string;
+  groupIds?: string[];
+  manualContacts?: GroupContactEntry[];
+  status?: CampaignStatus;
   description?: string;
   active: boolean;
+  launchedAt?: string;
+  completedAt?: string;
   createdAt: string;
+  updatedAt?: string;
+  recipientCount?: number;
+  stats?: CampaignStatsSummary;
 }
 
 export interface ContactStepState {
@@ -145,6 +224,8 @@ export interface ProspectionStatePayload {
   ok: boolean;
   parcours: ProspectionParcours[];
   campaigns: ProspectionCampaign[];
+  groups?: ContactGroup[];
+  unsubscribed?: Record<string, UnsubscribedRecord>;
   contacts: Record<string, ContactCampaignMeta>;
   insights: {
     tags: string[];
@@ -214,6 +295,8 @@ export async function fetchProspectionState(forceRefresh = false): Promise<Prosp
       ok: Boolean(data?.ok),
       parcours: Array.isArray(data?.parcours) ? data.parcours : [],
       campaigns: Array.isArray(data?.campaigns) ? data.campaigns : [],
+      groups: Array.isArray(data?.groups) ? data.groups : undefined,
+      unsubscribed: data?.unsubscribed && typeof data.unsubscribed === 'object' ? data.unsubscribed : {},
       contacts: data?.contacts && typeof data.contacts === 'object' ? data.contacts : {},
       insights: {
         tags: Array.isArray(data?.insights?.tags) ? data.insights.tags : [],
@@ -303,6 +386,141 @@ export async function saveCampaignsRemote(campaigns: ProspectionCampaign[]): Pro
     throw new Error(data?.error || `Impossible d'enregistrer les campagnes (HTTP ${res.status}).`);
   }
   return data.campaigns as ProspectionCampaign[];
+}
+
+export async function fetchContactGroupsRemote(forceRefresh = false): Promise<{
+  groups: ContactGroup[];
+  unsubscribed: Record<string, UnsubscribedRecord>;
+  rawChantierCount: number;
+}> {
+  const url = forceRefresh
+    ? `${BREVO_BRIDGE_URL}/api/prospection/groups?refresh=1`
+    : `${BREVO_BRIDGE_URL}/api/prospection/groups`;
+  const res = await bridgeFetch(url, { method: 'GET', headers: { accept: 'application/json' } });
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `Impossible de charger les groupes de contacts (HTTP ${res.status}).`);
+  }
+  return {
+    groups: Array.isArray(data.groups) ? (data.groups as ContactGroup[]) : [],
+    unsubscribed: data.unsubscribed && typeof data.unsubscribed === 'object' ? data.unsubscribed : {},
+    rawChantierCount: Number(data.rawChantierCount || 0),
+  };
+}
+
+export async function saveContactGroupsRemote(groups: ContactGroup[]): Promise<ContactGroup[]> {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/prospection/groups`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ groups }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `Impossible d'enregistrer les groupes (HTTP ${res.status}).`);
+  }
+  return data.groups as ContactGroup[];
+}
+
+export async function clearUnsubscribedEmailRemote(email: string): Promise<Record<string, UnsubscribedRecord>> {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/prospection/unsubscribed/clear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `Impossible de ré-autoriser ${email}`);
+  }
+  return data.unsubscribed || {};
+}
+
+export interface CampaignResultsPayload {
+  ok: boolean;
+  campaign: ProspectionCampaign;
+  parcours: ProspectionParcours | null;
+  stats: CampaignStatsSummary;
+  audienceTotal: number;
+  recipients: CampaignRecipientState[];
+}
+
+export async function fetchCampaignResultsRemote(
+  campaignId: string,
+  forceRefresh = false
+): Promise<CampaignResultsPayload> {
+  const url = `${BREVO_BRIDGE_URL}/api/prospection/campaigns/${encodeURIComponent(campaignId)}/results${forceRefresh ? '?refresh=1' : ''}`;
+  const res = await bridgeFetch(url, { method: 'GET', headers: { accept: 'application/json' } });
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `Impossible de charger les résultats (HTTP ${res.status}).`);
+  }
+  return data as CampaignResultsPayload;
+}
+
+export async function launchCampaignRemote(
+  campaignId: string,
+  options?: {
+    testEmail?: string;
+    testName?: string;
+    batchLimit?: number;
+    selectedEmails?: string[];
+    extraContacts?: GroupContactEntry[];
+  }
+): Promise<{
+  ok: boolean;
+  testMode?: boolean;
+  sentCount?: number;
+  remainingInAudience?: number;
+  skippedUnsubscribed?: number;
+  skippedAlreadySent?: number;
+  errors?: Array<{ email: string; error: string }>;
+  stats?: CampaignStatsSummary;
+  error?: string;
+}> {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/prospection/campaigns/${encodeURIComponent(campaignId)}/launch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(options || {}),
+  });
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || `Impossible de lancer la campagne (HTTP ${res.status}).`);
+  }
+  return data;
+}
+
+export async function saveRecipientCallbackRemote(
+  campaignId: string,
+  payload: { email: string; callbackDate?: string; callbackDone?: boolean; callbackNote?: string }
+): Promise<CampaignRecipientState> {
+  const res = await bridgeFetch(
+    `${BREVO_BRIDGE_URL}/api/prospection/campaigns/${encodeURIComponent(campaignId)}/recipients/callback`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || 'Impossible de sauvegarder le suivi rappel.');
+  }
+  return data.recipient as CampaignRecipientState;
+}
+
+export async function updateCampaignStatusRemote(
+  campaignId: string,
+  status: CampaignStatus
+): Promise<ProspectionCampaign> {
+  const res = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/prospection/campaigns/${encodeURIComponent(campaignId)}/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ status }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.error || 'Impossible de modifier le statut de la campagne.');
+  }
+  return data.campaign as ProspectionCampaign;
 }
 
 export async function upsertContactsMetaRemote(

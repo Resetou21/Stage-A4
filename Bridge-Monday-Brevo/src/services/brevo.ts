@@ -267,8 +267,11 @@ export interface BrevoMessageTrackingSummary {
   messageId: string;
   email: string;
   subject: string;
+  delivered?: boolean;
   opened: boolean;
   clicked: boolean;
+  unsubscribed?: boolean;
+  bounced?: boolean;
   openCount: number;
   clickCount: number;
   firstOpenedAt?: string;
@@ -385,30 +388,52 @@ export async function fetchBrevoInsights(forceRefresh = false): Promise<BrevoIns
           distinctOpenKeysByEmail.get(email)!.add(msgId || `subj:${subject.toLowerCase()}` || dateStr.slice(0, 10));
         }
 
+        const isDelivered = evType === 'delivered';
+        const isUnsub = evType === 'unsubscribed' || evType === 'unsubscribe' || evType === 'spam' || evType === 'complaint';
+        const isBounce =
+          evType === 'hard_bounce' ||
+          evType === 'hardbounces' ||
+          evType === 'hard_bounces' ||
+          evType === 'soft_bounce' ||
+          evType === 'invalid_email' ||
+          evType === 'blocked' ||
+          evType === 'error';
+
         if (msgId) {
           if (!byMessageId[msgId]) {
             byMessageId[msgId] = {
               messageId: msgId,
               email,
               subject,
+              delivered: false,
               opened: false,
               clicked: false,
+              unsubscribed: false,
+              bounced: false,
               openCount: 0,
               clickCount: 0,
             };
           }
           const m = byMessageId[msgId];
           if (subject && !m.subject) m.subject = subject;
-          if (isOpen) {
+          if (isDelivered) {
+            m.delivered = true;
+          } else if (isOpen) {
+            m.delivered = true;
             m.opened = true;
             m.openCount += 1;
             if (!m.firstOpenedAt || dateStr < m.firstOpenedAt) m.firstOpenedAt = dateStr;
           } else if (isClick) {
+            m.delivered = true;
             m.clicked = true;
             m.opened = true;
             m.clickCount += 1;
             if (!m.lastClickedAt || dateStr > m.lastClickedAt) m.lastClickedAt = dateStr;
             if (linkStr && !m.lastLink) m.lastLink = linkStr;
+          } else if (isUnsub) {
+            m.unsubscribed = true;
+          } else if (isBounce) {
+            m.bounced = true;
           }
         }
 

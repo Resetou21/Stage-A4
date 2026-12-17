@@ -6,9 +6,12 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock,
   ExternalLink,
+  Folder,
+  FolderOpen,
   HelpCircle,
   Layers,
   Loader2,
@@ -19,7 +22,6 @@ import {
   RefreshCw,
   Save,
   Search,
-  Settings2,
   ShieldAlert,
   Sparkles,
   Tag,
@@ -130,6 +132,35 @@ function createImmutableStepId(): string {
   return `st_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+const DEFAULT_PARCOURS_FOLDERS = [
+  'Onboarding & Clients',
+  'Prospection Secteurs',
+  'Campagnes Ponctuelles',
+  'Fidélisation & Interlocuteurs',
+];
+
+function inferParcoursFolder(p: ProspectionParcours): string {
+  if (p.folder && p.folder.trim()) return p.folder.trim();
+  const hay = `${p.name} ${p.sectorTag}`.toLowerCase();
+  if (hay.includes('bienvenue') || hay.includes('onboarding') || hay.includes('client')) {
+    return 'Onboarding & Clients';
+  }
+  if (hay.includes('voeu') || hay.includes('vœu') || hay.includes('ponctuel') || hay.includes('actualit')) {
+    return 'Campagnes Ponctuelles';
+  }
+  if (hay.includes('interlocuteur') || hay.includes('fidel') || hay.includes('fidél')) {
+    return 'Fidélisation & Interlocuteurs';
+  }
+  return 'Prospection Secteurs';
+}
+
+function formatDateFrShort(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
 export default function ParcoursManagerPanel({
   templates,
   refreshingTemplates,
@@ -147,7 +178,8 @@ export default function ParcoursManagerPanel({
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [selectedParcoursId, setSelectedParcoursId] = useState<string>(() => initialCache?.parcours?.[0]?.id || '');
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
-  const [advancedStepId, setAdvancedStepId] = useState<string | null>(null);
+  const [parcoursSearch, setParcoursSearch] = useState('');
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
   const [templateSearch, setTemplateSearch] = useState('');
   const [showBrandedCreator, setShowBrandedCreator] = useState(false);
@@ -250,6 +282,29 @@ export default function ParcoursManagerPanel({
     () => parcoursList.find((p) => p.id === selectedParcoursId) || parcoursList[0] || null,
     [parcoursList, selectedParcoursId]
   );
+
+  // Arborescence par dossiers (pensée pour 20+ parcours)
+  const folderOptions = useMemo(() => {
+    const set = new Set<string>(DEFAULT_PARCOURS_FOLDERS);
+    parcoursList.forEach((p) => set.add(inferParcoursFolder(p)));
+    return Array.from(set).map((f) => ({ value: f, label: f }));
+  }, [parcoursList]);
+
+  const parcoursByFolder = useMemo(() => {
+    const q = parcoursSearch.trim().toLowerCase();
+    const grouped = new Map<string, ProspectionParcours[]>();
+    for (const p of parcoursList) {
+      const folder = inferParcoursFolder(p);
+      if (q) {
+        const hay = `${p.name} ${p.sectorTag} ${folder} ${p.steps.map((s) => s.label).join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      const arr = grouped.get(folder) || [];
+      arr.push(p);
+      grouped.set(folder, arr);
+    }
+    return Array.from(grouped.entries()).sort((a, b) => a[0].localeCompare(b[0], 'fr'));
+  }, [parcoursList, parcoursSearch]);
 
   const filteredTemplatesModal = useMemo(() => {
     const q = templateSearch.trim().toLowerCase();
@@ -800,7 +855,7 @@ export default function ParcoursManagerPanel({
             }
           `}</style>
 
-          {/* COLONNE GAUCHE : Liste compacte des parcours */}
+          {/* COLONNE GAUCHE : Arborescence par dossiers (prête pour 20+ parcours) */}
           <div
             style={{
               backgroundColor: '#FFFFFF',
@@ -812,120 +867,164 @@ export default function ParcoursManagerPanel({
               gap: '8px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 6px 4px' }}>
-              <span style={{ fontSize: '11px', fontWeight: 900, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#64748B' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 4px 2px' }}>
+              <span style={{ fontSize: '11px', fontWeight: 900, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#3989B7' }}>
                 Vos parcours ({parcoursList.length})
               </span>
             </div>
 
-            {parcoursList.map((p) => {
-              const isSelected = selectedParcours?.id === p.id;
-              const missingCount = p.steps.filter(
-                (st) => !st.templateId || !activeTemplates.some((t) => t.id === st.templateId)
-              ).length;
-              const linkedCount = campaigns.filter((c) => c.parcoursId === p.id).length;
+            <div style={{ position: 'relative' }}>
+              <Search size={13} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+              <input
+                type="text"
+                value={parcoursSearch}
+                onChange={(e) => setParcoursSearch(e.target.value)}
+                placeholder="Filtrer un parcours ou dossier…"
+                style={{
+                  width: '100%',
+                  height: '32px',
+                  padding: '0 10px 0 30px',
+                  borderRadius: '9px',
+                  border: '1px solid #D9EAF4',
+                  backgroundColor: '#F8FBFE',
+                  fontSize: '12px',
+                  color: '#1B4565',
+                  outline: 'none',
+                  boxSizing: 'border-box',
+                }}
+              />
+            </div>
 
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedParcoursId(p.id);
-                    setEditingStepId(null);
-                  }}
-                  style={{
-                    width: '100%',
-                    textAlign: 'left',
-                    padding: '12px 13px',
-                    borderRadius: '12px',
-                    border: isSelected ? '2px solid #0097D7' : '1px solid #E2EEF6',
-                    backgroundColor: isSelected ? '#F0F9FF' : '#FFFFFF',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '6px',
-                    transition: 'all 0.15s ease',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                    <span
-                      style={{
-                        fontSize: '13.5px',
-                        fontWeight: 900,
-                        color: isSelected ? '#0C4A6E' : '#1B4565',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {p.name}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: '10.5px',
-                        fontWeight: 800,
-                        padding: '2px 7px',
-                        borderRadius: '999px',
-                        backgroundColor: isSelected ? '#1B4565' : '#F1F5F9',
-                        color: isSelected ? '#FFFFFF' : '#475569',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {p.steps.length} ét.
-                    </span>
-                  </div>
+            {parcoursByFolder.length === 0 ? (
+              <div style={{ fontSize: '12px', color: '#64748B', padding: '12px 6px', textAlign: 'center' }}>
+                Aucun parcours ne correspond à « {parcoursSearch} ».
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '620px', overflowY: 'auto' }}>
+                {parcoursByFolder.map(([folderName, items]) => {
+                  const isCollapsed = Boolean(collapsedFolders[folderName]) && !parcoursSearch.trim();
+                  return (
+                    <div key={folderName} style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedFolders((prev) => ({ ...prev, [folderName]: !prev[folderName] }))
+                        }
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '6px',
+                          width: '100%',
+                          padding: '6px 8px',
+                          borderRadius: '9px',
+                          border: 'none',
+                          backgroundColor: '#F4F9FC',
+                          color: '#1B4565',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                          {isCollapsed ? <ChevronRight size={13} color="#3989B7" /> : <ChevronDown size={13} color="#3989B7" />}
+                          {isCollapsed ? <Folder size={13} color="#39A9DC" /> : <FolderOpen size={13} color="#39A9DC" />}
+                          <span style={{ fontSize: '11.5px', fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {folderName}
+                          </span>
+                        </span>
+                        <span style={{ fontSize: '10px', fontWeight: 800, color: '#3989B7', backgroundColor: '#E6F4FB', padding: '1px 6px', borderRadius: '999px' }}>
+                          {items.length}
+                        </span>
+                      </button>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    {p.sectorTag && (
-                      <span
-                        style={{
-                          fontSize: '10.5px',
-                          fontWeight: 800,
-                          color: '#0369A1',
-                          backgroundColor: '#E0F2FE',
-                          padding: '1px 7px',
-                          borderRadius: '999px',
-                        }}
-                      >
-                        #{p.sectorTag}
-                      </span>
-                    )}
-                    {missingCount === 0 ? (
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '3px',
-                          fontSize: '10.5px',
-                          fontWeight: 800,
-                          color: '#047857',
-                        }}
-                      >
-                        <CheckCircle2 size={11} /> Prêt
-                      </span>
-                    ) : (
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '3px',
-                          fontSize: '10.5px',
-                          fontWeight: 800,
-                          color: '#0369A1',
-                        }}
-                      >
-                        <AlertCircle size={11} /> {missingCount} template{missingCount > 1 ? 's' : ''} à lier
-                      </span>
-                    )}
-                    {linkedCount > 0 && (
-                      <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 700 }}>
-                        · {linkedCount} camp.
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
+                      {!isCollapsed && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', paddingLeft: '8px', borderLeft: '2px solid #E2EEF6', marginLeft: '11px' }}>
+                          {items.map((p) => {
+                            const isSelected = selectedParcours?.id === p.id;
+                            const missingCount = p.steps.filter(
+                              (st) => !st.templateId || !activeTemplates.some((t) => t.id === st.templateId)
+                            ).length;
+                            const linkedCount = campaigns.filter((c) => c.parcoursId === p.id).length;
+
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedParcoursId(p.id);
+                                  setEditingStepId(null);
+                                }}
+                                style={{
+                                  width: '100%',
+                                  textAlign: 'left',
+                                  padding: '10px 11px',
+                                  borderRadius: '11px',
+                                  border: isSelected ? '2px solid #39A9DC' : '1px solid #E2EEF6',
+                                  backgroundColor: isSelected ? '#F0F9FF' : '#FFFFFF',
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: '5px',
+                                  transition: 'all 0.15s ease',
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                                  <span
+                                    style={{
+                                      fontSize: '12.5px',
+                                      fontWeight: 900,
+                                      color: isSelected ? '#1B4565' : '#1B4565',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {p.name}
+                                  </span>
+                                  <span
+                                    style={{
+                                      fontSize: '10px',
+                                      fontWeight: 800,
+                                      padding: '2px 6px',
+                                      borderRadius: '999px',
+                                      backgroundColor: isSelected ? '#1B4565' : '#F1F5F9',
+                                      color: isSelected ? '#FFFFFF' : '#475569',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {p.steps.length} ét.
+                                  </span>
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                                  {missingCount === 0 ? (
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', fontSize: '10px', fontWeight: 800, color: '#047857' }}>
+                                      <CheckCircle2 size={10} /> Prêt
+                                    </span>
+                                  ) : (
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', fontSize: '10px', fontWeight: 800, color: '#D66927' }}>
+                                      <AlertCircle size={10} /> {missingCount} à lier
+                                    </span>
+                                  )}
+                                  {linkedCount > 0 && (
+                                    <span style={{ fontSize: '10px', color: '#3989B7', fontWeight: 700 }}>
+                                      · {linkedCount} camp.
+                                    </span>
+                                  )}
+                                  <span style={{ fontSize: '10px', color: '#64748B', marginLeft: 'auto' }}>
+                                    MAJ {formatDateFrShort(p.updatedAt)}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* COLONNE DROITE : Timeline visuelle du parcours sélectionné */}
@@ -1015,6 +1114,40 @@ export default function ParcoursManagerPanel({
                       />
                     </div>
 
+                    <div style={{ minWidth: '175px' }}>
+                      <FacilitySelect
+                        value={inferParcoursFolder(selectedParcours)}
+                        options={folderOptions}
+                        onChange={(val) =>
+                          updateLocal(
+                            parcoursList.map((p) =>
+                              p.id === selectedParcours.id ? { ...p, folder: val } : p
+                            )
+                          )
+                        }
+                        icon={<Folder size={12} color="#39A9DC" />}
+                        placeholder="Dossier…"
+                        minWidth="175px"
+                      />
+                    </div>
+
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        padding: '4px 9px',
+                        borderRadius: '999px',
+                        backgroundColor: '#F4F9FC',
+                        border: '1px solid #D9EAF4',
+                        color: '#3989B7',
+                      }}
+                    >
+                      <Clock size={11} /> MAJ le {formatDateFrShort(selectedParcours.updatedAt)}
+                    </span>
+
                     {linkedCampaigns.length > 0 && (
                       <span
                         style={{
@@ -1076,7 +1209,7 @@ export default function ParcoursManagerPanel({
                     <Play size={12} fill="#FFFFFF" />
                   </div>
                   <span style={{ fontSize: '12px', fontWeight: 800, color: '#065F46' }}>
-                    Déclencheur : le commercial clique sur « Go » pour un client
+                    Déclencheur : lancement de campagne ou clic « Go » — si vous intercalez un e-mail, seuls les contacts pas encore arrivés à ce stade (et les nouveaux) le reçoivent
                   </span>
                 </div>
 
@@ -1087,7 +1220,6 @@ export default function ParcoursManagerPanel({
                     const tpl = step.templateId ? templateMap.get(step.templateId) : null;
                     const validTpl = Boolean(tpl && tpl.isActive);
                     const isEditing = editingStepId === step.id;
-                    const showAdv = advancedStepId === step.id;
                     const condBadge = idx > 0 ? CONDITION_BADGE[step.condition] : null;
                     const delayText = formatStepDelayBadge(step, idx);
 
@@ -1224,16 +1356,19 @@ export default function ParcoursManagerPanel({
                                   )}
                                 </div>
 
-                                <div style={{ marginTop: '3px', fontSize: '11.5px', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                                <div style={{ marginTop: '3px', fontSize: '11.5px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                                   {validTpl && tpl ? (
                                     <span style={{ color: '#475569', fontWeight: 600 }}>
-                                      <strong style={{ color: '#0369A1' }}>#{tpl.id}</strong> · {tpl.name}
+                                      <strong style={{ color: '#3989B7' }}>#{tpl.id}</strong> · {tpl.name}
                                     </span>
                                   ) : (
-                                    <span style={{ color: '#0369A1', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                    <span style={{ color: '#D66927', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                                       <AlertCircle size={12} /> Cliquer pour choisir un template Brevo
                                     </span>
                                   )}
+                                  <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 600 }}>
+                                    · MAJ mail : {formatDateFrShort(step.updatedAt || selectedParcours.updatedAt)}
+                                  </span>
                                 </div>
                               </div>
                             </div>
@@ -1448,71 +1583,6 @@ export default function ParcoursManagerPanel({
                                       }
                                       minWidth="200px"
                                     />
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* Options avancées masquées par défaut (Note + Rattrapage) */}
-                              <div style={{ borderTop: '1px dashed #E2E8F0', paddingTop: '8px' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => setAdvancedStepId(showAdv ? null : step.id)}
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '5px',
-                                    border: 'none',
-                                    background: 'transparent',
-                                    color: '#64748B',
-                                    fontSize: '11.5px',
-                                    fontWeight: 700,
-                                    cursor: 'pointer',
-                                    padding: 0,
-                                  }}
-                                >
-                                  <Settings2 size={12} />
-                                  <span>Options avancées</span>
-                                  {showAdv ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                                </button>
-
-                                {showAdv && (
-                                  <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                    <input
-                                      type="text"
-                                      value={step.note || ''}
-                                      onChange={(e) => updateStepField(selectedParcours.id, step.id, 'note', e.target.value)}
-                                      placeholder="Note interne (optionnelle)…"
-                                      style={{
-                                        width: '100%',
-                                        height: '32px',
-                                        padding: '0 10px',
-                                        borderRadius: '8px',
-                                        border: '1px solid #E2E8F0',
-                                        fontSize: '12px',
-                                        color: '#475569',
-                                        boxSizing: 'border-box',
-                                      }}
-                                    />
-                                    <label
-                                      style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '7px',
-                                        fontSize: '11.5px',
-                                        fontWeight: 600,
-                                        color: '#64748B',
-                                        cursor: 'pointer',
-                                      }}
-                                    >
-                                      <input
-                                        type="checkbox"
-                                        checked={Boolean(step.retroactive)}
-                                        onChange={(e) =>
-                                          updateStepField(selectedParcours.id, step.id, 'retroactive', e.target.checked)
-                                        }
-                                      />
-                                      <span>Envoyer aussi en rattrapage aux contacts déjà plus avancés dans ce parcours</span>
-                                    </label>
                                   </div>
                                 )}
                               </div>

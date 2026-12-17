@@ -1,0 +1,2277 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Ban,
+  Building2,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  Eye,
+  Flame,
+  History,
+  Loader2,
+  Mail,
+  MousePointerClick,
+  Phone,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Send,
+  Sparkles,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
+import {
+  CampaignRecipientState,
+  CampaignResultsPayload,
+  CampaignStatus,
+  ContactGroup,
+  DYNAMIC_CLIENTS_GROUP_ID,
+  GroupContactEntry,
+  ProspectionCampaign,
+  ProspectionParcours,
+  UnsubscribedRecord,
+  clearUnsubscribedEmailRemote,
+  fetchCampaignResultsRemote,
+  fetchContactGroupsRemote,
+  fetchProspectionState,
+  launchCampaignRemote,
+  saveCampaignsRemote,
+  saveContactGroupsRemote,
+  saveRecipientCallbackRemote,
+  updateCampaignStatusRemote,
+} from '../services/prospectionCampaignService';
+
+interface BrevoCampaignsGroupsPanelProps {
+  mode: 'campaigns' | 'groups';
+  onNotify: (toast: { type: 'ok' | 'err'; text: string }) => void;
+  onOpenContactHistory?: (contact: {
+    id: string;
+    companyName: string;
+    interlocuteur: string;
+    email: string;
+    optOut: boolean;
+    isHot: boolean;
+  }) => void;
+  onSwitchToCampaigns?: () => void;
+  onCampaignsCountChange?: (count: number) => void;
+  onGroupsCountChange?: (count: number) => void;
+}
+
+function pct(part: number, total: number): number {
+  if (!total || total <= 0) return 0;
+  return Math.round((part / total) * 100);
+}
+
+function formatDateFr(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+function parseManualContactsBlock(raw: string): GroupContactEntry[] {
+  const lines = String(raw || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const out: GroupContactEntry[] = [];
+  const seen = new Set<string>();
+
+  for (const line of lines) {
+    const emailMatch = line.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+    if (!emailMatch) continue;
+    const email = emailMatch[0].trim().toLowerCase();
+    if (seen.has(email)) continue;
+    seen.add(email);
+
+    // Supporte "Nom ; Société ; email", "Nom <email>", ou juste "email"
+    const parts = line.split(/[;,|\t]+/).map((p) => p.trim()).filter(Boolean);
+    let name = '';
+    let company = '';
+    if (parts.length >= 3) {
+      name = parts[0].includes('@') ? '' : parts[0];
+      company = parts[1].includes('@') ? '' : parts[1];
+    } else if (parts.length === 2) {
+      const other = parts[0].includes('@') ? parts[1] : parts[0];
+      name = other;
+    } else {
+      const before = line.replace(emailMatch[0], '').replace(/[<>()]/g, '').trim();
+      if (before) name = before;
+    }
+
+    out.push({
+      id: email,
+      email,
+      name: name || undefined,
+      company: company || undefined,
+      addedAt: new Date().toISOString(),
+    });
+  }
+  return out;
+}
+
+function dedupeContacts(list: GroupContactEntry[]): { unique: GroupContactEntry[]; duplicatesRemoved: number } {
+  const map = new Map<string, GroupContactEntry>();
+  let duplicatesRemoved = 0;
+  for (const item of list) {
+    const email = String(item.email || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) continue;
+    if (map.has(email)) {
+      duplicatesRemoved++;
+      const prev = map.get(email)!;
+      map.set(email, {
+        ...prev,
+        name: prev.name || item.name,
+        company: prev.company || item.company,
+        phone: prev.phone || item.phone,
+      });
+    } else {
+      map.set(email, { ...item, email, id: item.id || email });
+    }
+  }
+  return { unique: Array.from(map.values()), duplicatesRemoved };
+}
+
+export default function BrevoCampaignsGroupsPanel({
+  mode,
+  onNotify,
+  onOpenContactHistory,
+  onSwitchToCampaigns,
+  onCampaignsCountChange,
+  onGroupsCountChange,
+}: BrevoCampaignsGroupsPanelProps) {
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [parcoursList, setParcoursList] = useState<ProspectionParcours[]>([]);
+  const [campaigns, setCampaigns] = useState<ProspectionCampaign[]>([]);
+  const [groups, setGroups] = useState<ContactGroup[]>([]);
+  const [unsubscribedMap, setUnsubscribedMap] = useState<Record<string, UnsubscribedRecord>>({});
+  const [rawChantierCount, setRawChantierCount] = useState(0);
+
+  // Filtres campagnes
+  const [campStatusFilter, setCampStatusFilter] = useState<'all' | CampaignStatus>('all');
+  const [campSearch, setCampSearch] = useState('');
+
+  // Vue Résultats d'une campagne sélectionnée (façon Brevo)
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+  const [resultsData, setResultsData] = useState<CampaignResultsPayload | null>(null);
+  const [loadingResults, setLoadingResults] = useState(false);
+  const [recipientFilter, setRecipientFilter] = useState<
+    'all' | 'clicked' | 'opened' | 'delivered' | 'unsubscribed' | 'callback'
+  >('all');
+  const [recipientSearch, setRecipientSearch] = useState('');
+
+  // Lancement & test 1 mail
+  const [testEmailInput, setTestEmailInput] = useState('');
+  const [sendingTest, setSendingTest] = useState(false);
+  const [batchMode, setBatchMode] = useState<'all' | 'batch'>('all');
+  const [batchSizeInput, setBatchSizeInput] = useState<number>(40);
+  const [launching, setLaunching] = useState(false);
+  const [confirmLaunchOpen, setConfirmLaunchOpen] = useState(false);
+
+  // Ajout rapide 1 contact dans campagne existante (ex: M. Durand dans "Nouvel interlocuteur")
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickName, setQuickName] = useState('');
+  const [quickCompany, setQuickCompany] = useState('');
+  const [quickEmail, setQuickEmail] = useState('');
+  const [quickSendNow, setQuickSendNow] = useState(true);
+  const [quickAdding, setQuickAdding] = useState(false);
+
+  // Création d'une nouvelle campagne
+  const [showCreateCampModal, setShowCreateCampModal] = useState(false);
+  const [newCampName, setNewCampName] = useState('');
+  const [newCampParcoursId, setNewCampParcoursId] = useState('');
+  const [newCampGroupIds, setNewCampGroupIds] = useState<string[]>([DYNAMIC_CLIENTS_GROUP_ID]);
+  const [newCampManualText, setNewCampManualText] = useState('');
+  const [newCampDesc, setNewCampDesc] = useState('');
+  const [savingCamp, setSavingCamp] = useState(false);
+
+  // Groupes de contacts
+  const [viewingGroupId, setViewingGroupId] = useState<string | null>(null);
+  const [groupMemberSearch, setGroupMemberSearch] = useState('');
+  const [groupShowOnlyUnsub, setGroupShowOnlyUnsub] = useState(false);
+  const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupDesc, setNewGroupDesc] = useState('');
+  const [newGroupRawContacts, setNewGroupRawContacts] = useState('');
+  const [savingGroup, setSavingGroup] = useState(false);
+  const [addMembersRaw, setAddMembersRaw] = useState('');
+
+  // Suivi commercial François ("Quand je rappelle")
+  const [savingCallbackEmail, setSavingCallbackEmail] = useState<string | null>(null);
+
+  const loadAll = useCallback(
+    async (force = false) => {
+      if (force) setRefreshing(true);
+      else setLoading(true);
+      try {
+        const [stateRes, groupsRes] = await Promise.all([
+          fetchProspectionState(force),
+          fetchContactGroupsRemote(force),
+        ]);
+        const pList = stateRes.parcours || [];
+        const cList = stateRes.campaigns || [];
+        setParcoursList(pList);
+        setCampaigns(cList);
+        setGroups(groupsRes.groups || []);
+        setUnsubscribedMap(groupsRes.unsubscribed || {});
+        setRawChantierCount(groupsRes.rawChantierCount || 0);
+        onCampaignsCountChange?.(cList.length);
+        onGroupsCountChange?.((groupsRes.groups || []).length);
+        if (!newCampParcoursId && pList[0]) {
+          setNewCampParcoursId(pList[0].id);
+        }
+      } catch (err: any) {
+        onNotify({ type: 'err', text: err?.message || 'Erreur lors du chargement des campagnes et groupes.' });
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [newCampParcoursId, onCampaignsCountChange, onGroupsCountChange, onNotify]
+  );
+
+  useEffect(() => {
+    void loadAll(false);
+  }, []);
+
+  const loadCampaignResults = useCallback(
+    async (campaignId: string, force = false) => {
+      setLoadingResults(true);
+      try {
+        const res = await fetchCampaignResultsRemote(campaignId, force);
+        setResultsData(res);
+        setCampaigns((prev) =>
+          prev.map((c) => (c.id === campaignId ? { ...c, ...res.campaign, stats: res.stats } : c))
+        );
+      } catch (err: any) {
+        onNotify({ type: 'err', text: err?.message || 'Impossible de charger les résultats de la campagne.' });
+      } finally {
+        setLoadingResults(false);
+      }
+    },
+    [onNotify]
+  );
+
+  useEffect(() => {
+    if (selectedCampaignId) {
+      void loadCampaignResults(selectedCampaignId, false);
+    } else {
+      setResultsData(null);
+    }
+  }, [selectedCampaignId, loadCampaignResults]);
+
+  const parcoursById = useMemo(() => new Map(parcoursList.map((p) => [p.id, p])), [parcoursList]);
+  const groupsById = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
+
+  const parcoursSelectOptions: FacilitySelectOption[] = useMemo(
+    () =>
+      parcoursList.map((p) => {
+        const readySteps = p.steps.filter((s) => s.active && s.templateId).length;
+        return {
+          value: p.id,
+          label: `${p.name} (${readySteps}/${p.steps.length} mails prêts)`,
+          badge: p.folder || p.sectorTag || undefined,
+        };
+      }),
+    [parcoursList]
+  );
+
+  // Calcul aperçu destinataires pour la modale Nouvelle Campagne
+  const newCampPreview = useMemo(() => {
+    const combined: GroupContactEntry[] = [];
+    for (const gid of newCampGroupIds) {
+      const grp = groupsById.get(gid);
+      if (grp) combined.push(...(grp.members || []));
+    }
+    const manualParsed = parseManualContactsBlock(newCampManualText);
+    combined.push(...manualParsed);
+    const { unique, duplicatesRemoved } = dedupeContacts(combined);
+    const unsubCount = unique.filter((u) => Boolean(unsubscribedMap[u.email])).length;
+    return {
+      totalUnique: unique.length,
+      eligible: Math.max(0, unique.length - unsubCount),
+      unsubCount,
+      duplicatesRemoved,
+      manualCount: manualParsed.length,
+    };
+  }, [newCampGroupIds, newCampManualText, groupsById, unsubscribedMap]);
+
+  const handleCreateCampaign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCampName.trim()) {
+      onNotify({ type: 'err', text: 'Indiquez un nom pour la campagne (ex : Vœux 2026).' });
+      return;
+    }
+    if (!newCampParcoursId) {
+      onNotify({ type: 'err', text: 'Sélectionnez un parcours à associer.' });
+      return;
+    }
+    setSavingCamp(true);
+    try {
+      const manualContacts = parseManualContactsBlock(newCampManualText);
+      const created: ProspectionCampaign = {
+        id: `camp_${Date.now().toString(36)}`,
+        name: newCampName.trim(),
+        parcoursId: newCampParcoursId,
+        groupIds: newCampGroupIds,
+        manualContacts,
+        status: 'draft',
+        description: newCampDesc.trim(),
+        active: true,
+        createdAt: new Date().toISOString(),
+        recipientCount: newCampPreview.totalUnique,
+      };
+      const saved = await saveCampaignsRemote([created, ...campaigns]);
+      setCampaigns(saved);
+      onCampaignsCountChange?.(saved.length);
+      setShowCreateCampModal(false);
+      setNewCampName('');
+      setNewCampManualText('');
+      setNewCampDesc('');
+      setSelectedCampaignId(created.id);
+      onNotify({
+        type: 'ok',
+        text: `Campagne « ${created.name} » créée (${newCampPreview.eligible} destinataires éligibles). Vous pouvez tester ou lancer !`,
+      });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Erreur création campagne.' });
+    } finally {
+      setSavingCamp(false);
+    }
+  };
+
+  const handleDeleteCampaign = async (campId: string) => {
+    const target = campaigns.find((c) => c.id === campId);
+    if (!target) return;
+    try {
+      const next = campaigns.filter((c) => c.id !== campId);
+      const saved = await saveCampaignsRemote(next);
+      setCampaigns(saved);
+      onCampaignsCountChange?.(saved.length);
+      if (selectedCampaignId === campId) setSelectedCampaignId(null);
+      onNotify({ type: 'ok', text: `Campagne « ${target.name} » supprimée.` });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Impossible de supprimer cette campagne.' });
+    }
+  };
+
+  const handleSendTestEmail = async () => {
+    if (!selectedCampaignId) return;
+    const clean = testEmailInput.trim();
+    if (!clean || !clean.includes('@')) {
+      onNotify({ type: 'err', text: 'Saisissez une adresse e-mail valide pour le test.' });
+      return;
+    }
+    setSendingTest(true);
+    try {
+      await launchCampaignRemote(selectedCampaignId, { testEmail: clean, testName: 'Test Léa / Facility' });
+      onNotify({ type: 'ok', text: `E-mail de test envoyé à ${clean} ! Vérifiez votre boîte de réception.` });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Échec de l’envoi de test.' });
+    } finally {
+      setSendingTest(false);
+    }
+  };
+
+  const handleLaunchCampaign = async () => {
+    if (!selectedCampaignId) return;
+    setConfirmLaunchOpen(false);
+    setLaunching(true);
+    try {
+      const res = await launchCampaignRemote(selectedCampaignId, {
+        batchLimit: batchMode === 'batch' ? Math.max(1, Number(batchSizeInput) || 40) : undefined,
+      });
+      await loadCampaignResults(selectedCampaignId, true);
+      await loadAll(true);
+      onNotify({
+        type: 'ok',
+        text: `Campagne lancée : ${res.sentCount || 0} e-mail(s) envoyé(s)${
+          res.skippedUnsubscribed ? ` · ${res.skippedUnsubscribed} désabonné(s) exclu(s)` : ''
+        }${res.remainingInAudience ? ` · ${res.remainingInAudience} restant(s) dans le groupe` : ''}.`,
+      });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Erreur lors du lancement de la campagne.' });
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const handleQuickAddContactToCampaign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCampaignId || !resultsData) return;
+    const email = quickEmail.trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      onNotify({ type: 'err', text: 'Adresse e-mail invalide.' });
+      return;
+    }
+    setQuickAdding(true);
+    try {
+      const newEntry: GroupContactEntry = {
+        id: email,
+        email,
+        name: quickName.trim() || undefined,
+        company: quickCompany.trim() || undefined,
+        addedAt: new Date().toISOString(),
+      };
+      // Persiste le contact manuel sur la campagne
+      const updatedCamps = campaigns.map((c) =>
+        c.id === selectedCampaignId
+          ? { ...c, manualContacts: dedupeContacts([...(c.manualContacts || []), newEntry]).unique }
+          : c
+      );
+      await saveCampaignsRemote(updatedCamps);
+      setCampaigns(updatedCamps);
+
+      if (quickSendNow) {
+        const res = await launchCampaignRemote(selectedCampaignId, {
+          selectedEmails: [email],
+          extraContacts: [newEntry],
+        });
+        onNotify({
+          type: 'ok',
+          text:
+            res.sentCount && res.sentCount > 0
+              ? `Contact ${quickName || email} ajouté et étape 1 envoyée sur « ${resultsData.campaign.name} » !`
+              : `Contact ${quickName || email} ajouté (déjà envoyé ou désabonné).`,
+        });
+      } else {
+        onNotify({ type: 'ok', text: `Contact ${quickName || email} ajouté à la campagne.` });
+      }
+      setQuickName('');
+      setQuickCompany('');
+      setQuickEmail('');
+      setQuickAddOpen(false);
+      await loadCampaignResults(selectedCampaignId, true);
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Impossible d’ajouter ce contact.' });
+    } finally {
+      setQuickAdding(false);
+    }
+  };
+
+  const handleSaveCallback = async (
+    rec: CampaignRecipientState,
+    patch: { callbackDate?: string; callbackDone?: boolean; callbackNote?: string }
+  ) => {
+    if (!selectedCampaignId) return;
+    setSavingCallbackEmail(rec.email);
+    try {
+      const updated = await saveRecipientCallbackRemote(selectedCampaignId, {
+        email: rec.email,
+        ...patch,
+      });
+      setResultsData((prev) =>
+        prev
+          ? {
+              ...prev,
+              recipients: prev.recipients.map((r) => (r.email === rec.email ? updated : r)),
+            }
+          : prev
+      );
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Impossible de sauvegarder le rappel.' });
+    } finally {
+      setSavingCallbackEmail(null);
+    }
+  };
+
+  const handleToggleCampaignStatus = async (status: CampaignStatus) => {
+    if (!selectedCampaignId) return;
+    try {
+      const updated = await updateCampaignStatusRemote(selectedCampaignId, status);
+      setCampaigns((prev) => prev.map((c) => (c.id === selectedCampaignId ? { ...c, ...updated } : c)));
+      setResultsData((prev) => (prev ? { ...prev, campaign: { ...prev.campaign, ...updated } } : prev));
+      onNotify({
+        type: 'ok',
+        text: status === 'completed' ? 'Campagne marquée comme terminée.' : 'Campagne repassée en cours.',
+      });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Impossible de modifier le statut.' });
+    }
+  };
+
+  // Actions Groupes
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newGroupName.trim()) {
+      onNotify({ type: 'err', text: 'Indiquez un nom pour le groupe (ex : Pharmacie Sud-Loire).' });
+      return;
+    }
+    setSavingGroup(true);
+    try {
+      const parsed = parseManualContactsBlock(newGroupRawContacts);
+      const { unique, duplicatesRemoved } = dedupeContacts(parsed);
+      const created: ContactGroup = {
+        id: `grp_${Date.now().toString(36)}`,
+        name: newGroupName.trim(),
+        description: newGroupDesc.trim(),
+        kind: 'static',
+        members: unique,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      await saveContactGroupsRemote([...groups, created]);
+      await loadAll(true);
+      setShowCreateGroupModal(false);
+      setNewGroupName('');
+      setNewGroupDesc('');
+      setNewGroupRawContacts('');
+      setViewingGroupId(created.id);
+      onNotify({
+        type: 'ok',
+        text: `Groupe « ${created.name} » créé (${unique.length} contacts uniques${
+          duplicatesRemoved > 0 ? `, ${duplicatesRemoved} doublon(s) fusionné(s)` : ''
+        }).`,
+      });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Erreur lors de la création du groupe.' });
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleAddMembersToGroup = async (group: ContactGroup) => {
+    const parsed = parseManualContactsBlock(addMembersRaw);
+    if (parsed.length === 0) {
+      onNotify({ type: 'err', text: 'Aucune adresse e-mail valide détectée.' });
+      return;
+    }
+    const before = group.members.length;
+    const { unique, duplicatesRemoved } = dedupeContacts([...group.members, ...parsed]);
+    const addedCount = unique.length - before;
+    try {
+      const nextGroups = groups.map((g) => (g.id === group.id ? { ...g, members: unique } : g));
+      await saveContactGroupsRemote(nextGroups);
+      setGroups(nextGroups);
+      setAddMembersRaw('');
+      onNotify({
+        type: 'ok',
+        text: `${addedCount} contact(s) ajouté(s) à « ${group.name} »${
+          duplicatesRemoved > 0 ? ` (${duplicatesRemoved} doublon(s) ignoré(s))` : ''
+        }.`,
+      });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Impossible d’ajouter les contacts.' });
+    }
+  };
+
+  const handleRemoveMemberFromGroup = async (group: ContactGroup, email: string) => {
+    const nextGroups = groups.map((g) =>
+      g.id === group.id ? { ...g, members: g.members.filter((m) => m.email !== email) } : g
+    );
+    try {
+      await saveContactGroupsRemote(nextGroups);
+      setGroups(nextGroups);
+      onNotify({ type: 'ok', text: `Contact ${email} retiré du groupe.` });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Erreur retrait contact.' });
+    }
+  };
+
+  const handleDeleteGroup = async (group: ContactGroup) => {
+    if (group.kind === 'dynamic_clients') return;
+    try {
+      const nextGroups = groups.filter((g) => g.id !== group.id);
+      await saveContactGroupsRemote(nextGroups);
+      setGroups(nextGroups);
+      if (viewingGroupId === group.id) setViewingGroupId(null);
+      onGroupsCountChange?.(nextGroups.length);
+      onNotify({ type: 'ok', text: `Groupe « ${group.name} » supprimé.` });
+    } catch (err: any) {
+      onNotify({ type: 'err', text: err?.message || 'Impossible de supprimer ce groupe.' });
+    }
+  };
+
+  const startCampaignForGroup = (groupId: string, suggestedName?: string) => {
+    setNewCampGroupIds([groupId]);
+    setNewCampName(suggestedName || '');
+    setNewCampManualText('');
+    setNewCampDesc('');
+    setShowCreateCampModal(true);
+    onSwitchToCampaigns?.();
+  };
+
+  const filteredCampaigns = useMemo(() => {
+    const q = campSearch.trim().toLowerCase();
+    return campaigns.filter((c) => {
+      const st: CampaignStatus = c.status || 'draft';
+      if (campStatusFilter !== 'all' && st !== campStatusFilter) return false;
+      if (q) {
+        const pName = parcoursById.get(c.parcoursId)?.name || '';
+        if (!`${c.name} ${pName} ${c.description || ''}`.toLowerCase().includes(q)) return false;
+      }
+      return true;
+    });
+  }, [campaigns, campStatusFilter, campSearch, parcoursById]);
+
+  const filteredRecipients = useMemo(() => {
+    if (!resultsData) return [];
+    const q = recipientSearch.trim().toLowerCase();
+    return resultsData.recipients.filter((r) => {
+      if (recipientFilter === 'clicked' && !r.clicked) return false;
+      if (recipientFilter === 'opened' && !r.opened) return false;
+      if (recipientFilter === 'delivered' && !r.delivered) return false;
+      if (recipientFilter === 'unsubscribed' && !r.unsubscribed && !r.bounced) return false;
+      if (recipientFilter === 'callback' && (!r.callbackDate || r.callbackDone)) return false;
+      if (q) {
+        const hay = `${r.name || ''} ${r.company || ''} ${r.email} ${r.ville || ''} ${r.callbackNote || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [resultsData, recipientFilter, recipientSearch]);
+
+  if (loading) {
+    return (
+      <div
+        style={{
+          backgroundColor: '#FFFFFF',
+          border: '1px solid #D9EAF4',
+          borderRadius: '16px',
+          padding: '44px',
+          textAlign: 'center',
+          color: '#3989B7',
+          fontSize: '13px',
+          fontWeight: 700,
+        }}
+      >
+        <Loader2 size={24} className="animate-spin" style={{ margin: '0 auto 10px', color: '#39A9DC' }} />
+        Chargement des campagnes et des clients actifs (Tableau complet chantier)…
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VUE 1 : GROUPES DE CONTACTS (Clients actifs live + Groupes perso)
+  // =========================================================================
+  if (mode === 'groups') {
+    const viewingGroup = viewingGroupId ? groups.find((g) => g.id === viewingGroupId) || null : null;
+    const totalUnsubGlobal = Object.keys(unsubscribedMap).length;
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        {/* Barre supérieure */}
+        <div
+          style={{
+            backgroundColor: '#FFFFFF',
+            borderRadius: '16px',
+            border: '1.5px solid #D9EAF4',
+            padding: '14px 18px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+          }}
+        >
+          <div>
+            <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#1B4565' }}>
+              Groupes de contacts & Clients actifs (Live)
+            </div>
+            <div style={{ fontSize: '12px', color: '#3989B7', marginTop: '2px' }}>
+              Les clients du <strong>Tableau complet chantier</strong> sont synchronisés automatiquement sans import, avec dédoublonnage et suivi des désabonnés.
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {totalUnsubGlobal > 0 && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  padding: '6px 11px',
+                  borderRadius: '999px',
+                  backgroundColor: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  color: '#B91C1C',
+                }}
+              >
+                <Ban size={13} /> {totalUnsubGlobal} désabonné{totalUnsubGlobal > 1 ? 's' : ''} bloqué{totalUnsubGlobal > 1 ? 's' : ''}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadAll(true)}
+              disabled={refreshing}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 12px',
+                borderRadius: '10px',
+                border: '1px solid #C6DCEB',
+                backgroundColor: '#F4F9FC',
+                color: '#1B4565',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} /> Actualiser
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCreateGroupModal(true)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 14px',
+                borderRadius: '10px',
+                border: 'none',
+                backgroundColor: '#39A9DC',
+                color: '#FFFFFF',
+                fontSize: '12.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <Plus size={14} /> Nouveau groupe
+            </button>
+          </div>
+        </div>
+
+        {/* Cartes des groupes */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '12px' }}>
+          {groups.map((grp) => {
+            const isDynamic = grp.kind === 'dynamic_clients';
+            const unsubInGroup = (grp.members || []).filter((m) => Boolean(unsubscribedMap[m.email])).length;
+            const activeCount = Math.max(0, (grp.members || []).length - unsubInGroup);
+            const isSelected = viewingGroupId === grp.id;
+
+            return (
+              <div
+                key={grp.id}
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '16px',
+                  border: isSelected ? '2px solid #39A9DC' : isDynamic ? '1.5px solid #39A9DC' : '1px solid #D9EAF4',
+                  padding: '16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                  boxShadow: isDynamic ? '0 4px 16px rgba(57, 169, 220, 0.12)' : '0 2px 8px rgba(27, 69, 101, 0.04)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
+                    <div
+                      style={{
+                        width: '36px',
+                        height: '36px',
+                        borderRadius: '10px',
+                        backgroundColor: isDynamic ? '#E6F4FB' : '#F4F9FC',
+                        color: isDynamic ? '#39A9DC' : '#3989B7',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {isDynamic ? <Building2 size={18} /> : <Users size={18} />}
+                    </div>
+                    <div>
+                      <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '14.5px', fontWeight: 900, color: '#1B4565' }}>
+                        {grp.name}
+                      </div>
+                      {isDynamic ? (
+                        <span
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 800,
+                            color: '#047857',
+                            backgroundColor: '#DCFCE7',
+                            padding: '1px 8px',
+                            borderRadius: '999px',
+                          }}
+                        >
+                          Live · {rawChantierCount} chantiers en cours · Zéro import
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: '11px', color: '#64748B' }}>
+                          Groupe personnalisé · MAJ {formatDateFr(grp.updatedAt)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {!isDynamic && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteGroup(grp)}
+                      title="Supprimer ce groupe"
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: '#94A3B8',
+                        cursor: 'pointer',
+                        padding: '4px',
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+
+                {grp.description && (
+                  <div style={{ fontSize: '11.5px', color: '#4E7694', lineHeight: 1.4 }}>{grp.description}</div>
+                )}
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      fontSize: '12px',
+                      fontWeight: 900,
+                      padding: '4px 10px',
+                      borderRadius: '999px',
+                      backgroundColor: '#E6F4FB',
+                      color: '#1B4565',
+                    }}
+                  >
+                    {activeCount} contact{activeCount > 1 ? 's' : ''} actif{activeCount > 1 ? 's' : ''}
+                  </span>
+                  {unsubInGroup > 0 && (
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        padding: '4px 9px',
+                        borderRadius: '999px',
+                        backgroundColor: '#FEF2F2',
+                        color: '#B91C1C',
+                        border: '1px solid #FECACA',
+                      }}
+                    >
+                      ⚠️ {unsubInGroup} désabonné{unsubInGroup > 1 ? 's' : ''}
+                    </span>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px', marginTop: 'auto', paddingTop: '4px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewingGroupId(isSelected ? null : grp.id);
+                      setGroupMemberSearch('');
+                      setGroupShowOnlyUnsub(false);
+                    }}
+                    style={{
+                      flex: 1,
+                      padding: '8px 10px',
+                      borderRadius: '10px',
+                      border: '1px solid #C6DCEB',
+                      backgroundColor: isSelected ? '#1B4565' : '#F4F9FC',
+                      color: isSelected ? '#FFFFFF' : '#1B4565',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isSelected ? 'Fermer la liste' : 'Voir les contacts'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      startCampaignForGroup(grp.id, isDynamic ? 'Vœux 2026 — Tous clients' : `Campagne ${grp.name}`)
+                    }
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '8px 12px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      backgroundColor: '#39A9DC',
+                      color: '#FFFFFF',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Play size={12} fill="#FFFFFF" /> Campagne
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Détail des membres du groupe sélectionné */}
+        {viewingGroup && (() => {
+          const q = groupMemberSearch.trim().toLowerCase();
+          const filteredMembers = (viewingGroup.members || []).filter((m) => {
+            const isUnsub = Boolean(unsubscribedMap[m.email]);
+            if (groupShowOnlyUnsub && !isUnsub) return false;
+            if (!q) return true;
+            return `${m.name || ''} ${m.company || ''} ${m.email} ${m.ville || ''} ${m.animateur || ''}`
+              .toLowerCase()
+              .includes(q);
+          });
+
+          return (
+            <div
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: '16px',
+                border: '1.5px solid #B4DDF0',
+                padding: '16px 18px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+                <div>
+                  <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                    {viewingGroup.name} — {filteredMembers.length} affiché(s) / {viewingGroup.members.length} uniques
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ position: 'relative' }}>
+                    <Search size={13} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                    <input
+                      type="text"
+                      value={groupMemberSearch}
+                      onChange={(e) => setGroupMemberSearch(e.target.value)}
+                      placeholder="Rechercher client, e-mail, ville, animatrice…"
+                      style={{
+                        height: '34px',
+                        padding: '0 10px 0 30px',
+                        borderRadius: '9px',
+                        border: '1px solid #C6DCEB',
+                        fontSize: '12px',
+                        width: '260px',
+                        color: '#1B4565',
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGroupShowOnlyUnsub((v) => !v)}
+                    style={{
+                      padding: '7px 11px',
+                      borderRadius: '9px',
+                      border: `1px solid ${groupShowOnlyUnsub ? '#DC2626' : '#FECACA'}`,
+                      backgroundColor: groupShowOnlyUnsub ? '#DC2626' : '#FEF2F2',
+                      color: groupShowOnlyUnsub ? '#FFFFFF' : '#B91C1C',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ⚠️ Désabonnés uniquement
+                  </button>
+                </div>
+              </div>
+
+              {viewingGroup.kind === 'static' && (
+                <div
+                  style={{
+                    backgroundColor: '#F4F9FC',
+                    border: '1px solid #D9EAF4',
+                    borderRadius: '11px',
+                    padding: '10px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '7px',
+                  }}
+                >
+                  <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#1B4565' }}>
+                    + Ajouter des contacts dans ce groupe (dédoublonnage automatique par e-mail)
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={addMembersRaw}
+                    onChange={(e) => setAddMembersRaw(e.target.value)}
+                    placeholder="Collez 1 contact par ligne : Nom ; Société ; email@domaine.fr (ou juste les adresses e-mail)"
+                    style={{
+                      width: '100%',
+                      padding: '8px 10px',
+                      borderRadius: '9px',
+                      border: '1px solid #C6DCEB',
+                      fontSize: '12px',
+                      fontFamily: 'inherit',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => void handleAddMembersToGroup(viewingGroup)}
+                      disabled={!addMembersRaw.trim()}
+                      style={{
+                        padding: '7px 13px',
+                        borderRadius: '9px',
+                        border: 'none',
+                        backgroundColor: addMembersRaw.trim() ? '#39A9DC' : '#CBD5E1',
+                        color: '#FFFFFF',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: addMembersRaw.trim() ? 'pointer' : 'not-allowed',
+                      }}
+                    >
+                      Ajouter & dédoublonner
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div style={{ maxHeight: '380px', overflowY: 'auto', border: '1px solid #E2EEF6', borderRadius: '12px' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                  <thead>
+                    <tr style={{ backgroundColor: '#F4F9FC', color: '#1B4565', textAlign: 'left' }}>
+                      <th style={{ padding: '9px 12px' }}>Client / Société</th>
+                      <th style={{ padding: '9px 12px' }}>Interlocuteur</th>
+                      <th style={{ padding: '9px 12px' }}>E-mail</th>
+                      <th style={{ padding: '9px 12px' }}>Ville / Secteur</th>
+                      <th style={{ padding: '9px 12px' }}>Statut</th>
+                      <th style={{ padding: '9px 12px', textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredMembers.slice(0, 300).map((m) => {
+                      const unsub = unsubscribedMap[m.email];
+                      return (
+                        <tr key={m.email} style={{ borderTop: '1px solid #EEF5FA' }}>
+                          <td style={{ padding: '8px 12px', fontWeight: 700, color: '#1B4565' }}>{m.company || '—'}</td>
+                          <td style={{ padding: '8px 12px', color: '#334155' }}>{m.name || '—'}</td>
+                          <td style={{ padding: '8px 12px', color: '#3989B7', fontWeight: 600 }}>{m.email}</td>
+                          <td style={{ padding: '8px 12px', color: '#64748B', fontSize: '11.5px' }}>
+                            {[m.ville, m.animateur].filter(Boolean).join(' · ') || '—'}
+                          </td>
+                          <td style={{ padding: '8px 12px' }}>
+                            {unsub ? (
+                              <span
+                                style={{
+                                  fontSize: '10.5px',
+                                  fontWeight: 800,
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  backgroundColor: '#FEF2F2',
+                                  color: '#B91C1C',
+                                }}
+                              >
+                                ⚠️ {unsub.reason === 'hard_bounce' ? 'Bounce' : 'Désabonné'}
+                              </span>
+                            ) : (
+                              <span
+                                style={{
+                                  fontSize: '10.5px',
+                                  fontWeight: 800,
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  backgroundColor: '#DCFCE7',
+                                  color: '#047857',
+                                }}
+                              >
+                                Actif
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            {unsub && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const nextU = await clearUnsubscribedEmailRemote(m.email);
+                                  setUnsubscribedMap(nextU);
+                                  onNotify({ type: 'ok', text: `${m.email} ré-autorisé.` });
+                                }}
+                                style={{
+                                  border: '1px solid #C6DCEB',
+                                  backgroundColor: '#FFFFFF',
+                                  color: '#3989B7',
+                                  borderRadius: '7px',
+                                  padding: '3px 7px',
+                                  fontSize: '10.5px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                  marginRight: '4px',
+                                }}
+                              >
+                                Ré-autoriser
+                              </button>
+                            )}
+                            {viewingGroup.kind === 'static' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRemoveMemberFromGroup(viewingGroup, m.email)}
+                                title="Retirer du groupe"
+                                style={{ border: 'none', background: 'transparent', color: '#DC2626', cursor: 'pointer' }}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {filteredMembers.length > 300 && (
+                  <div style={{ padding: '8px 12px', fontSize: '11.5px', color: '#64748B', textAlign: 'center' }}>
+                    Affichage des 300 premiers contacts sur {filteredMembers.length}. Utilisez la recherche pour filtrer.
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Modale Nouveau Groupe */}
+        {showCreateGroupModal && (
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(15, 23, 42, 0.52)',
+              zIndex: 9990,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '16px',
+            }}
+            onClick={() => setShowCreateGroupModal(false)}
+          >
+            <form
+              onSubmit={handleCreateGroup}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: '18px',
+                width: '100%',
+                maxWidth: '540px',
+                padding: '20px 22px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+                boxShadow: '0 24px 60px rgba(27, 69, 101, 0.25)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 900, color: '#1B4565' }}>
+                  Nouveau groupe de contacts
+                </div>
+                <button type="button" onClick={() => setShowCreateGroupModal(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B' }}>
+                  <X size={18} />
+                </button>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
+                  Nom du groupe *
+                </label>
+                <input
+                  type="text"
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                  placeholder="Ex : Pharmacie Sud-Loire, Bureaux St-Nazaire, Nouveaux interlocuteurs…"
+                  style={{ width: '100%', height: '38px', padding: '0 12px', borderRadius: '10px', border: '1.5px solid #C6DCEB', fontSize: '13px', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
+                  Description (optionnelle)
+                </label>
+                <input
+                  type="text"
+                  value={newGroupDesc}
+                  onChange={(e) => setNewGroupDesc(e.target.value)}
+                  placeholder="Ex : Officines ciblées secteur Sud-Loire"
+                  style={{ width: '100%', height: '36px', padding: '0 12px', borderRadius: '10px', border: '1px solid #D9EAF4', fontSize: '12.5px', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
+                  Contacts initiaux (optionnel — dédoublonnage auto par e-mail)
+                </label>
+                <textarea
+                  rows={5}
+                  value={newGroupRawContacts}
+                  onChange={(e) => setNewGroupRawContacts(e.target.value)}
+                  placeholder={'Collez 1 contact par ligne :\nJean Durand ; Pharmacie du Port ; contact@pharmacie.fr\nou simplement une liste d’adresses e-mail'}
+                  style={{ width: '100%', padding: '10px 12px', borderRadius: '10px', border: '1px solid #C6DCEB', fontSize: '12px', fontFamily: 'inherit', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+                <button type="button" onClick={() => setShowCreateGroupModal(false)} style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}>
+                  Annuler
+                </button>
+                <button type="submit" disabled={savingGroup} style={{ padding: '9px 16px', borderRadius: '10px', border: 'none', backgroundColor: '#39A9DC', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: 'pointer' }}>
+                  {savingGroup ? 'Création…' : 'Créer le groupe'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VUE 2 : CAMPAGNES & RÉSULTATS FAÇON BREVO (+ SUIVI FRANÇOIS)
+  // =========================================================================
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      {selectedCampaignId && resultsData ? (
+        // -------------------------------------------------------------------
+        // ÉCRAN RÉSULTATS D'UNE CAMPAGNE (Style Brevo)
+        // -------------------------------------------------------------------
+        (() => {
+          const camp = resultsData.campaign;
+          const st = resultsData.stats;
+          const parcours = resultsData.parcours;
+          const status: CampaignStatus = camp.status || 'draft';
+          const audTotal = Math.max(resultsData.audienceTotal, st.total);
+          const remaining = Math.max(0, audTotal - st.sent - st.unsubscribed);
+          const progressPct = pct(st.sent, audTotal || 1);
+          const firstStepReady = Boolean(parcours?.steps?.some((s) => s.active && s.templateId));
+
+          return (
+            <>
+              {/* En-tête Campagne */}
+              <div
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '16px',
+                  border: '1.5px solid #D9EAF4',
+                  padding: '16px 18px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCampaignId(null)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '7px 11px',
+                        borderRadius: '9px',
+                        border: '1px solid #C6DCEB',
+                        backgroundColor: '#F4F9FC',
+                        color: '#1B4565',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <ArrowLeft size={13} /> Campagnes
+                    </button>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '18px', fontWeight: 900, color: '#1B4565' }}>
+                          {camp.name}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            padding: '3px 10px',
+                            borderRadius: '999px',
+                            backgroundColor:
+                              status === 'completed' ? '#DCFCE7' : status === 'running' ? '#E6F4FB' : '#FEF3DF',
+                            color: status === 'completed' ? '#047857' : status === 'running' ? '#1B4565' : '#9A4312',
+                          }}
+                        >
+                          {status === 'completed' ? 'Terminée' : status === 'running' ? 'En cours' : 'Brouillon'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '12px', color: '#3989B7', marginTop: '2px' }}>
+                        Parcours : <strong>{parcours?.name || camp.parcoursId}</strong> · Groupes :{' '}
+                        <strong>
+                          {(camp.groupIds || []).map((id) => groupsById.get(id)?.name || id).join(', ') || 'Ajouts manuels'}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setQuickAddOpen((v) => !v)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '8px 12px',
+                        borderRadius: '10px',
+                        border: '1px solid #B4DDF0',
+                        backgroundColor: '#EBF6FC',
+                        color: '#1B4565',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <UserPlus size={13} /> + Ajouter 1 contact
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleCampaignStatus(status === 'completed' ? 'running' : 'completed')}
+                      style={{
+                        padding: '8px 12px',
+                        borderRadius: '10px',
+                        border: '1px solid #C6DCEB',
+                        backgroundColor: '#FFFFFF',
+                        color: '#1B4565',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {status === 'completed' ? 'Repasser en cours' : 'Marquer terminée'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void loadCampaignResults(camp.id, true)}
+                      disabled={loadingResults}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '8px 12px',
+                        borderRadius: '10px',
+                        border: '1px solid #C6DCEB',
+                        backgroundColor: '#F4F9FC',
+                        color: '#1B4565',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <RefreshCw size={13} className={loadingResults ? 'animate-spin' : ''} /> Stats Brevo
+                    </button>
+                  </div>
+                </div>
+
+                {/* Barre de progression audience (ex: 40 / 130 ou 260 / 260) */}
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '5px' }}>
+                    <span>Avancement de l’envoi sur le groupe</span>
+                    <span>
+                      {st.sent} / {audTotal} envoyé{st.sent > 1 ? 's' : ''} ({progressPct} %)
+                    </span>
+                  </div>
+                  <div style={{ height: '9px', backgroundColor: '#E2EEF5', borderRadius: '999px', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.min(100, progressPct)}%`,
+                        background: 'linear-gradient(90deg, #39A9DC, #059669)',
+                        borderRadius: '999px',
+                        transition: 'width 0.3s ease',
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Ajout rapide 1 contact (ex : M. Durand dans "Nouvel interlocuteur") */}
+                {quickAddOpen && (
+                  <form
+                    onSubmit={handleQuickAddContactToCampaign}
+                    style={{
+                      backgroundColor: '#F4F9FC',
+                      border: '1px solid #B4DDF0',
+                      borderRadius: '12px',
+                      padding: '12px 14px',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '8px',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={quickName}
+                      onChange={(e) => setQuickName(e.target.value)}
+                      placeholder="Nom (ex : M. Durand)"
+                      style={{ flex: '1 1 150px', height: '34px', padding: '0 10px', borderRadius: '8px', border: '1px solid #C6DCEB', fontSize: '12px' }}
+                    />
+                    <input
+                      type="text"
+                      value={quickCompany}
+                      onChange={(e) => setQuickCompany(e.target.value)}
+                      placeholder="Société / Chantier"
+                      style={{ flex: '1 1 150px', height: '34px', padding: '0 10px', borderRadius: '8px', border: '1px solid #C6DCEB', fontSize: '12px' }}
+                    />
+                    <input
+                      type="email"
+                      required
+                      value={quickEmail}
+                      onChange={(e) => setQuickEmail(e.target.value)}
+                      placeholder="email@client.fr *"
+                      style={{ flex: '1 1 200px', height: '34px', padding: '0 10px', borderRadius: '8px', border: '1px solid #C6DCEB', fontSize: '12px' }}
+                    />
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11.5px', fontWeight: 700, color: '#1B4565' }}>
+                      <input type="checkbox" checked={quickSendNow} onChange={(e) => setQuickSendNow(e.target.checked)} />
+                      Envoyer l’étape 1 immédiatement
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={quickAdding}
+                      style={{
+                        padding: '8px 14px',
+                        borderRadius: '9px',
+                        border: 'none',
+                        backgroundColor: '#39A9DC',
+                        color: '#FFFFFF',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {quickAdding ? 'Envoi…' : 'Ajouter'}
+                    </button>
+                  </form>
+                )}
+
+                {/* Barre de TEST 1 mail + LANCEMENT (Tout ou Lot ex: 40/130) */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    paddingTop: '10px',
+                    borderTop: '1px solid #EBF3F9',
+                  }}
+                >
+                  {/* Tester sur 1 e-mail */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <input
+                      type="email"
+                      value={testEmailInput}
+                      onChange={(e) => setTestEmailInput(e.target.value)}
+                      placeholder="Votre e-mail pour tester 1 envoi…"
+                      style={{
+                        height: '36px',
+                        padding: '0 11px',
+                        borderRadius: '9px',
+                        border: '1px solid #C6DCEB',
+                        fontSize: '12px',
+                        width: '230px',
+                        color: '#1B4565',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSendTestEmail()}
+                      disabled={sendingTest || !firstStepReady}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        height: '36px',
+                        padding: '0 12px',
+                        borderRadius: '9px',
+                        border: '1px solid #F7AC37',
+                        backgroundColor: '#FFF8EB',
+                        color: '#9A4312',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: sendingTest || !firstStepReady ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      <Sparkles size={13} /> {sendingTest ? 'Envoi…' : 'Tester 1 mail'}
+                    </button>
+                  </div>
+
+                  {/* Lancer / Poursuivre (Tout ou Lot partiel) */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'inline-flex', borderRadius: '9px', border: '1px solid #C6DCEB', overflow: 'hidden' }}>
+                      <button
+                        type="button"
+                        onClick={() => setBatchMode('all')}
+                        style={{
+                          padding: '7px 10px',
+                          border: 'none',
+                          backgroundColor: batchMode === 'all' ? '#1B4565' : '#FFFFFF',
+                          color: batchMode === 'all' ? '#FFFFFF' : '#3989B7',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Tout ({remaining})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBatchMode('batch')}
+                        style={{
+                          padding: '7px 10px',
+                          border: 'none',
+                          backgroundColor: batchMode === 'batch' ? '#1B4565' : '#FFFFFF',
+                          color: batchMode === 'batch' ? '#FFFFFF' : '#3989B7',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Par lot
+                      </button>
+                    </div>
+                    {batchMode === 'batch' && (
+                      <input
+                        type="number"
+                        min={1}
+                        max={Math.max(1, remaining)}
+                        value={batchSizeInput}
+                        onChange={(e) => setBatchSizeInput(Math.max(1, Number(e.target.value) || 1))}
+                        style={{
+                          width: '66px',
+                          height: '36px',
+                          borderRadius: '9px',
+                          border: '1.5px solid #39A9DC',
+                          textAlign: 'center',
+                          fontWeight: 900,
+                          fontSize: '13px',
+                          color: '#1B4565',
+                        }}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      disabled={launching || remaining <= 0 || !firstStepReady}
+                      onClick={() => setConfirmLaunchOpen(true)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        height: '36px',
+                        padding: '0 16px',
+                        borderRadius: '10px',
+                        border: 'none',
+                        backgroundColor: remaining > 0 && firstStepReady ? '#059669' : '#CBD5E1',
+                        color: '#FFFFFF',
+                        fontSize: '12.5px',
+                        fontWeight: 800,
+                        cursor: remaining > 0 && firstStepReady ? 'pointer' : 'not-allowed',
+                      }}
+                    >
+                      {launching ? <Loader2 size={14} className="animate-spin" /> : <Play size={13} fill="#FFFFFF" />}
+                      {launching
+                        ? 'Envoi en cours…'
+                        : st.sent > 0
+                          ? `Poursuivre (${batchMode === 'batch' ? Math.min(batchSizeInput, remaining) : remaining})`
+                          : `Lancer (${batchMode === 'batch' ? Math.min(batchSizeInput, remaining) : remaining})`}
+                    </button>
+                  </div>
+                </div>
+
+                {!firstStepReady && (
+                  <div style={{ fontSize: '12px', color: '#D66927', backgroundColor: '#FFF7ED', border: '1px solid #F7AC37', borderRadius: '10px', padding: '8px 12px', fontWeight: 700 }}>
+                    ⚠️ Associez d’abord au moins un template Brevo sur l’étape 1 du parcours « {parcours?.name} » dans l’onglet Parcours avant de lancer.
+                  </div>
+                )}
+              </div>
+
+              {/* 6 CARTES KPI FAÇON BREVO */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
+                {[
+                  { label: 'Envoyés', val: st.sent, sub: `sur ${audTotal}`, color: '#1B4565', bg: '#F4F9FC', border: '#D9EAF4', icon: <Send size={15} /> },
+                  { label: 'Reçus / Délivrés', val: st.delivered, sub: `${pct(st.delivered, st.sent)} %`, color: '#3989B7', bg: '#EBF6FC', border: '#B4DDF0', icon: <CheckCircle2 size={15} /> },
+                  { label: 'Ouverts', val: st.opened, sub: `${pct(st.opened, st.delivered || st.sent)} %`, color: '#047857', bg: '#ECFDF5', border: '#A7F3D0', icon: <Eye size={15} /> },
+                  { label: 'Cliqués', val: st.clicked, sub: `${pct(st.clicked, st.delivered || st.sent)} %`, color: '#D66927', bg: '#FFF7ED', border: '#F7AC37', icon: <MousePointerClick size={15} /> },
+                  { label: 'Désabonnés', val: st.unsubscribed, sub: 'Liés au groupe', color: '#B91C1C', bg: '#FEF2F2', border: '#FECACA', icon: <Ban size={15} /> },
+                  { label: 'Bounces / Err.', val: st.bounced, sub: `${pct(st.bounced, st.sent)} %`, color: '#64748B', bg: '#F8FAFC', border: '#E2E8F0', icon: <AlertCircle size={15} /> },
+                ].map((k) => (
+                  <div
+                    key={k.label}
+                    style={{
+                      backgroundColor: k.bg,
+                      border: `1px solid ${k.border}`,
+                      borderRadius: '14px',
+                      padding: '13px 14px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: k.color, fontSize: '11px', fontWeight: 800, textTransform: 'uppercase' }}>
+                      <span>{k.label}</span>
+                      {k.icon}
+                    </div>
+                    <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: k.color, marginTop: '4px' }}>
+                      {k.val}
+                    </div>
+                    <div style={{ fontSize: '11px', fontWeight: 700, color: '#4E7694' }}>{k.sub}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* TABLEAU DESTINATAIRES + SUIVI COMMERCIAL FRANÇOIS ("Quand je rappelle") */}
+              <div
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '16px',
+                  border: '1px solid #D9EAF4',
+                  padding: '14px 16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {(
+                      [
+                        { id: 'all', label: `Tous (${resultsData.recipients.length})` },
+                        { id: 'clicked', label: `🔥 Cliqués (${st.clicked})` },
+                        { id: 'opened', label: `Ouverts (${st.opened})` },
+                        { id: 'delivered', label: `Reçus (${st.delivered})` },
+                        { id: 'unsubscribed', label: `⚠️ Désabonnés (${st.unsubscribed + st.bounced})` },
+                        { id: 'callback', label: `📞 À rappeler` },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setRecipientFilter(f.id)}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '999px',
+                          border: `1px solid ${recipientFilter === f.id ? '#39A9DC' : '#D9EAF4'}`,
+                          backgroundColor: recipientFilter === f.id ? '#39A9DC' : '#F4F9FC',
+                          color: recipientFilter === f.id ? '#FFFFFF' : '#1B4565',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div style={{ position: 'relative' }}>
+                    <Search size={13} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                    <input
+                      type="text"
+                      value={recipientSearch}
+                      onChange={(e) => setRecipientSearch(e.target.value)}
+                      placeholder="Filtrer un contact…"
+                      style={{ height: '32px', padding: '0 10px 0 30px', borderRadius: '9px', border: '1px solid #C6DCEB', fontSize: '12px', width: '210px' }}
+                    />
+                  </div>
+                </div>
+
+                {filteredRecipients.length === 0 ? (
+                  <div style={{ padding: '28px', textAlign: 'center', fontSize: '12.5px', color: '#64748B' }}>
+                    {resultsData.recipients.length === 0
+                      ? 'Aucun envoi encore lancé sur cette campagne. Testez 1 mail ou cliquez sur « Lancer » ci-dessus.'
+                      : 'Aucun contact ne correspond à ce filtre.'}
+                  </div>
+                ) : (
+                  <div style={{ overflowX: 'auto', border: '1px solid #E2EEF6', borderRadius: '12px' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                      <thead>
+                        <tr style={{ backgroundColor: '#F4F9FC', color: '#1B4565', textAlign: 'left' }}>
+                          <th style={{ padding: '9px 12px' }}>Contact / Société</th>
+                          <th style={{ padding: '9px 12px' }}>Statut Brevo</th>
+                          <th style={{ padding: '9px 12px' }}>Quand je rappelle (Commercial)</th>
+                          <th style={{ padding: '9px 12px', textAlign: 'right' }}>Détail</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredRecipients.slice(0, 250).map((r) => {
+                          const totalOpens = Object.values(r.stepStates || {}).reduce((s, x) => s + (x.openCount || 0), 0);
+                          const totalClicks = Object.values(r.stepStates || {}).reduce((s, x) => s + (x.clickCount || 0), 0);
+                          return (
+                            <tr key={r.email} style={{ borderTop: '1px solid #EEF5FA' }}>
+                              <td style={{ padding: '9px 12px' }}>
+                                <div style={{ fontWeight: 800, color: '#1B4565' }}>{r.company || r.name || r.email}</div>
+                                <div style={{ fontSize: '11px', color: '#3989B7' }}>
+                                  {r.name && r.company ? `${r.name} · ` : ''}
+                                  {r.email}
+                                  {r.phone ? ` · 📞 ${r.phone}` : ''}
+                                </div>
+                              </td>
+                              <td style={{ padding: '9px 12px' }}>
+                                {r.unsubscribed ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#B91C1C' }}>
+                                    ⚠️ Désabonné
+                                  </span>
+                                ) : r.bounced ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#F1F5F9', color: '#475569' }}>
+                                    Erreur / Bounce
+                                  </span>
+                                ) : r.clicked ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#FFF7ED', color: '#D66927' }}>
+                                    🔥 Cliqué ({totalClicks} clic · {Math.max(1, totalOpens)} ouv.)
+                                  </span>
+                                ) : r.opened ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#DCFCE7', color: '#047857' }}>
+                                    👁️ Ouvert ({Math.max(1, totalOpens)}x)
+                                  </span>
+                                ) : r.delivered ? (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#E6F4FB', color: '#1B4565' }}>
+                                    ✓ Reçu / Délivré
+                                  </span>
+                                ) : (
+                                  <span style={{ fontSize: '11px', fontWeight: 800, padding: '3px 9px', borderRadius: '999px', backgroundColor: '#F1F5F9', color: '#64748B' }}>
+                                    Envoyé
+                                  </span>
+                                )}
+                              </td>
+                              <td style={{ padding: '9px 12px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                  <input
+                                    type="date"
+                                    value={r.callbackDate || ''}
+                                    disabled={savingCallbackEmail === r.email}
+                                    onChange={(e) => void handleSaveCallback(r, { callbackDate: e.target.value })}
+                                    style={{
+                                      height: '30px',
+                                      padding: '0 7px',
+                                      borderRadius: '8px',
+                                      border: '1px solid #C6DCEB',
+                                      fontSize: '11.5px',
+                                      fontWeight: 700,
+                                      color: '#1B4565',
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={savingCallbackEmail === r.email}
+                                    onClick={() => void handleSaveCallback(r, { callbackDone: !r.callbackDone })}
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '4px',
+                                      padding: '4px 9px',
+                                      borderRadius: '8px',
+                                      border: `1px solid ${r.callbackDone ? '#059669' : '#CBD5E1'}`,
+                                      backgroundColor: r.callbackDone ? '#DCFCE7' : '#FFFFFF',
+                                      color: r.callbackDone ? '#047857' : '#475569',
+                                      fontSize: '11px',
+                                      fontWeight: 800,
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    {r.callbackDone ? <Check size={12} /> : <Phone size={11} />}
+                                    {r.callbackDone ? 'Rappelé' : 'À rappeler'}
+                                  </button>
+                                </div>
+                              </td>
+                              <td style={{ padding: '9px 12px', textAlign: 'right' }}>
+                                {onOpenContactHistory && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenContactHistory({
+                                        id: r.sourceItemId || r.email,
+                                        companyName: r.company || r.email,
+                                        interlocuteur: r.name || '',
+                                        email: r.email,
+                                        optOut: Boolean(r.unsubscribed),
+                                        isHot: Boolean(r.clicked),
+                                      })
+                                    }
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '4px',
+                                      padding: '5px 9px',
+                                      borderRadius: '8px',
+                                      border: '1px solid #C6DCEB',
+                                      backgroundColor: '#F4F9FC',
+                                      color: '#1B4565',
+                                      fontSize: '11px',
+                                      fontWeight: 800,
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    <History size={12} /> Historique
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Modale Confirmation avant envoi réel */}
+              {confirmLaunchOpen && (
+                <div
+                  style={{
+                    position: 'fixed',
+                    inset: 0,
+                    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+                    zIndex: 9995,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '16px',
+                  }}
+                  onClick={() => setConfirmLaunchOpen(false)}
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: '18px',
+                      maxWidth: '460px',
+                      width: '100%',
+                      padding: '20px 22px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '12px',
+                      boxShadow: '0 24px 60px rgba(27, 69, 101, 0.28)',
+                    }}
+                  >
+                    <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 900, color: '#1B4565' }}>
+                      Confirmer le lancement de « {camp.name} » ?
+                    </div>
+                    <div style={{ fontSize: '13px', color: '#334155', lineHeight: 1.5 }}>
+                      Vous êtes sur le point d’envoyer l’étape 1 du parcours <strong>{parcours?.name}</strong> à{' '}
+                      <strong style={{ color: '#047857' }}>
+                        {batchMode === 'batch' ? Math.min(batchSizeInput, remaining) : remaining} destinataire(s)
+                      </strong>
+                      .<br />
+                      Les contacts désabonnés et ceux déjà envoyés sont exclus automatiquement.
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmLaunchOpen(false)}
+                        style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        Annuler
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchCampaign()}
+                        style={{ padding: '9px 16px', borderRadius: '10px', border: 'none', backgroundColor: '#059669', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: 'pointer' }}
+                      >
+                        ▶ Confirmer & Envoyer
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()
+      ) : (
+        // -------------------------------------------------------------------
+        // LISTE DES CAMPAGNES (En cours · Brouillons · Terminées)
+        // -------------------------------------------------------------------
+        <>
+          <div
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '16px',
+              border: '1.5px solid #D9EAF4',
+              padding: '14px 18px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '12px',
+            }}
+          >
+            <div>
+              <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#1B4565' }}>
+                Campagnes E-mail (façon Brevo)
+              </div>
+              <div style={{ fontSize: '12px', color: '#3989B7', marginTop: '2px' }}>
+                Associez un <strong>nom de campagne</strong>, un ou plusieurs <strong>groupes de contacts</strong> et un <strong>parcours</strong> — chaque campagne a ses propres statistiques indépendantes.
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => void loadAll(true)}
+                disabled={refreshing}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '8px 12px',
+                  borderRadius: '10px',
+                  border: '1px solid #C6DCEB',
+                  backgroundColor: '#F4F9FC',
+                  color: '#1B4565',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} /> Actualiser
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCreateCampModal(true)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '9px 15px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  backgroundColor: '#39A9DC',
+                  color: '#FFFFFF',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                <Plus size={14} /> Nouvelle campagne
+              </button>
+            </div>
+          </div>
+
+          {/* Barre filtres En cours / Brouillons / Terminées */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              {(
+                [
+                  { id: 'all', label: `Toutes (${campaigns.length})` },
+                  { id: 'running', label: `En cours (${campaigns.filter((c) => c.status === 'running').length})` },
+                  { id: 'draft', label: `Brouillons (${campaigns.filter((c) => !c.status || c.status === 'draft').length})` },
+                  { id: 'completed', label: `Terminées (${campaigns.filter((c) => c.status === 'completed').length})` },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setCampStatusFilter(f.id)}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '999px',
+                    border: `1px solid ${campStatusFilter === f.id ? '#1B4565' : '#D9EAF4'}`,
+                    backgroundColor: campStatusFilter === f.id ? '#1B4565' : '#FFFFFF',
+                    color: campStatusFilter === f.id ? '#FFFFFF' : '#1B4565',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ position: 'relative' }}>
+              <Search size={13} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+              <input
+                type="text"
+                value={campSearch}
+                onChange={(e) => setCampSearch(e.target.value)}
+                placeholder="Rechercher une campagne…"
+                style={{ height: '34px', padding: '0 10px 0 30px', borderRadius: '9px', border: '1px solid #C6DCEB', fontSize: '12px', width: '220px' }}
+              />
+            </div>
+          </div>
+
+          {/* Liste des cartes Campagnes */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {filteredCampaigns.length === 0 ? (
+              <div
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '16px',
+                  border: '1px dashed #B4DDF0',
+                  padding: '36px',
+                  textAlign: 'center',
+                  color: '#4E7694',
+                  fontSize: '13px',
+                }}
+              >
+                Aucune campagne dans cette vue. Cliquez sur <strong>« + Nouvelle campagne »</strong> pour créer par exemple <em>Vœux 2026</em> sur tous vos clients actifs !
+              </div>
+            ) : (
+              filteredCampaigns.map((c) => {
+                const status: CampaignStatus = c.status || 'draft';
+                const parcours = parcoursById.get(c.parcoursId);
+                const st = c.stats;
+                const grpNames = (c.groupIds || []).map((id) => groupsById.get(id)?.name || id);
+
+                return (
+                  <div
+                    key={c.id}
+                    onClick={() => setSelectedCampaignId(c.id)}
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: '16px',
+                      border: '1.5px solid #D9EAF4',
+                      padding: '16px 18px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: '14px',
+                      boxShadow: '0 2px 8px rgba(27, 69, 101, 0.04)',
+                    }}
+                  >
+                    <div style={{ flex: '1 1 280px', minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15.5px', fontWeight: 900, color: '#1B4565' }}>
+                          {c.name}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 800,
+                            padding: '2px 9px',
+                            borderRadius: '999px',
+                            backgroundColor:
+                              status === 'completed' ? '#DCFCE7' : status === 'running' ? '#E6F4FB' : '#FEF3DF',
+                            color: status === 'completed' ? '#047857' : status === 'running' ? '#1B4565' : '#9A4312',
+                          }}
+                        >
+                          {status === 'completed' ? 'Terminée' : status === 'running' ? 'En cours' : 'Brouillon'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '12px', color: '#3989B7', marginTop: '4px', display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                        <span>Parcours : <strong>{parcours?.name || c.parcoursId}</strong></span>
+                        {grpNames.length > 0 && <span>· Groupes : <strong>{grpNames.join(', ')}</strong></span>}
+                        <span style={{ color: '#64748B' }}>· Créée le {formatDateFr(c.createdAt)}</span>
+                      </div>
+                    </div>
+
+                    {/* Mini KPIs Brevo sur la carte */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                      <div style={{ textAlign: 'center', minWidth: '58px' }}>
+                        <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#1B4565' }}>
+                          {st?.sent ?? 0}
+                        </div>
+                        <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B' }}>Envoyés</div>
+                      </div>
+                      <div style={{ textAlign: 'center', minWidth: '58px' }}>
+                        <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#3989B7' }}>
+                          {st?.delivered ?? 0}
+                        </div>
+                        <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B' }}>Reçus</div>
+                      </div>
+                      <div style={{ textAlign: 'center', minWidth: '58px' }}>
+                        <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#047857' }}>
+                          {st && st.sent > 0 ? `${pct(st.opened, st.delivered || st.sent)}%` : '—'}
+                        </div>
+                        <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B' }}>Ouverts</div>
+                      </div>
+                      <div style={{ textAlign: 'center', minWidth: '58px' }}>
+                        <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#D66927' }}>
+                          {st && st.sent > 0 ? `${pct(st.clicked, st.delivered || st.sent)}%` : '—'}
+                        </div>
+                        <div style={{ fontSize: '10px', fontWeight: 700, color: '#64748B' }}>Cliqués</div>
+                      </div>
+                      {st && st.unsubscribed > 0 && (
+                        <span style={{ fontSize: '10.5px', fontWeight: 800, padding: '2px 8px', borderRadius: '999px', backgroundColor: '#FEF2F2', color: '#B91C1C' }}>
+                          ⚠️ {st.unsubscribed} désab.
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDeleteCampaign(c.id);
+                        }}
+                        title="Supprimer la campagne"
+                        style={{ border: 'none', background: 'transparent', color: '#94A3B8', cursor: 'pointer', padding: '4px' }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </>
+      )}
+
+      {/* Modale Nouvelle Campagne */}
+      {showCreateCampModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            zIndex: 9990,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+          onClick={() => setShowCreateCampModal(false)}
+        >
+          <form
+            onSubmit={handleCreateCampaign}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              width: '100%',
+              maxWidth: '580px',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              padding: '20px 22px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '13px',
+              boxShadow: '0 24px 60px rgba(27, 69, 101, 0.28)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 900, color: '#1B4565' }}>
+                Créer une nouvelle campagne
+              </div>
+              <button type="button" onClick={() => setShowCreateCampModal(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B' }}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
+                1. Nom de la campagne *
+              </label>
+              <input
+                type="text"
+                value={newCampName}
+                onChange={(e) => setNewCampName(e.target.value)}
+                placeholder="Ex : Vœux 2026, Pharmacie Sud-Loire, Nouvel interlocuteur, Changement d’interlocuteur…"
+                style={{ width: '100%', height: '38px', padding: '0 12px', borderRadius: '10px', border: '1.5px solid #C6DCEB', fontSize: '13px', boxSizing: 'border-box' }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
+                2. Parcours à envoyer * (réutilisable dans plusieurs campagnes avec stats séparées)
+              </label>
+              <FacilitySelect
+                value={newCampParcoursId}
+                options={parcoursSelectOptions}
+                onChange={(v) => setNewCampParcoursId(v)}
+                searchable
+                icon={<Mail size={13} color="#39A9DC" />}
+                placeholder="Choisir un parcours…"
+                minWidth="100%"
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '6px' }}>
+                3. Groupes de contacts à inclure (zéro import pour les clients actifs !)
+              </label>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '160px', overflowY: 'auto' }}>
+                {groups.map((grp) => {
+                  const checked = newCampGroupIds.includes(grp.id);
+                  return (
+                    <label
+                      key={grp.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '8px 11px',
+                        borderRadius: '10px',
+                        border: `1.5px solid ${checked ? '#39A9DC' : '#D9EAF4'}`,
+                        backgroundColor: checked ? '#EBF6FC' : '#F8FBFE',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 800, color: '#1B4565' }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            if (e.target.checked) setNewCampGroupIds((prev) => Array.from(new Set([...prev, grp.id])));
+                            else setNewCampGroupIds((prev) => prev.filter((id) => id !== grp.id));
+                          }}
+                        />
+                        {grp.name}
+                      </span>
+                      <span style={{ fontSize: '11px', fontWeight: 800, color: '#3989B7' }}>
+                        {grp.members.length} contacts
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '4px' }}>
+                + Ajouter des contacts manuellement (optionnel, dédoublonné automatiquement)
+              </label>
+              <textarea
+                rows={3}
+                value={newCampManualText}
+                onChange={(e) => setNewCampManualText(e.target.value)}
+                placeholder="Ex : M. Durand ; Client ABC ; durand@client.fr (1 par ligne)"
+                style={{ width: '100%', padding: '8px 11px', borderRadius: '10px', border: '1px solid #C6DCEB', fontSize: '12px', fontFamily: 'inherit', boxSizing: 'border-box' }}
+              />
+            </div>
+
+            {/* Aperçu dédoublonné */}
+            <div
+              style={{
+                backgroundColor: '#F4F9FC',
+                border: '1px solid #B4DDF0',
+                borderRadius: '11px',
+                padding: '10px 12px',
+                fontSize: '12px',
+                color: '#1B4565',
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '10px',
+                alignItems: 'center',
+              }}
+            >
+              <span>
+                🎯 <strong>{newCampPreview.eligible}</strong> destinataire{newCampPreview.eligible > 1 ? 's' : ''} éligible{newCampPreview.eligible > 1 ? 's' : ''}
+              </span>
+              {newCampPreview.duplicatesRemoved > 0 && (
+                <span style={{ color: '#3989B7', fontWeight: 700 }}>
+                  · {newCampPreview.duplicatesRemoved} doublon(s) fusionné(s)
+                </span>
+              )}
+              {newCampPreview.unsubCount > 0 && (
+                <span style={{ color: '#B91C1C', fontWeight: 800 }}>
+                  · ⚠️ {newCampPreview.unsubCount} désabonné(s) exclu(s)
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+              <button
+                type="button"
+                onClick={() => setShowCreateCampModal(false)}
+                style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={savingCamp}
+                style={{ padding: '9px 16px', borderRadius: '10px', border: 'none', backgroundColor: '#39A9DC', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: 'pointer' }}
+              >
+                {savingCamp ? 'Création…' : 'Créer & Ouvrir la campagne'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

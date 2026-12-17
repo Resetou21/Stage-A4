@@ -5,7 +5,11 @@ import http from 'node:http';
 import { createApp } from '../src/index';
 import { isAllowedFacilityOrigin, createRateLimiter } from '../src/middleware/security';
 import { analyzeEmailTags } from '../src/routes/chantiersEmailSanitizer';
-import { stepDelayToMs } from '../src/services/prospectionStore';
+import {
+  stepDelayToMs,
+  dedupeGroupMembers,
+  computeCampaignStats,
+} from '../src/services/prospectionStore';
 
 test('CORS whitelist accepts exact Groupe Facility origins and rejects third-party Monday apps', () => {
   assert.equal(isAllowedFacilityOrigin('https://v298446e1525d36d3d322f957b4290909.cdn2.monday.app'), true);
@@ -159,4 +163,52 @@ test('HTTP security middleware & offline QR pages integration test', async () =>
     if (prevSecret === undefined) delete process.env.WHATSAPP_APP_SECRET;
     else process.env.WHATSAPP_APP_SECRET = prevSecret;
   }
+});
+
+test('dedupeGroupMembers merges duplicate emails and computeCampaignStats tracks Brevo KPIs cleanly', () => {
+  const deduped = dedupeGroupMembers([
+    { id: '1', email: 'Jean.Durand@Client.FR ', name: 'Jean Durand', company: 'Site A' },
+    { id: '2', email: 'jean.durand@client.fr', company: 'Site B', phone: '0600000000' },
+    { id: '3', email: 'invalide', name: 'Bad' },
+  ]);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].email, 'jean.durand@client.fr');
+  assert.equal(deduped[0].company, 'Site A · Site B');
+  assert.equal(deduped[0].phone, '0600000000');
+
+  const stats = computeCampaignStats(
+    {
+      'a@test.fr': {
+        email: 'a@test.fr',
+        goActive: false,
+        delivered: true,
+        opened: true,
+        clicked: true,
+        stepStates: { s1: { stepId: 's1', templateId: 9, status: 'clicked', openCount: 2, clickCount: 1 } },
+      },
+      'b@test.fr': {
+        email: 'b@test.fr',
+        goActive: false,
+        delivered: true,
+        opened: true,
+        stepStates: { s1: { stepId: 's1', templateId: 9, status: 'opened', openCount: 1, clickCount: 0 } },
+      },
+      'c@test.fr': {
+        email: 'c@test.fr',
+        goActive: false,
+        unsubscribed: true,
+        stepStates: { s1: { stepId: 's1', templateId: 9, status: 'sent', openCount: 0, clickCount: 0 } },
+      },
+    },
+    { 'c@test.fr': { email: 'c@test.fr', reason: 'unsubscribed', at: '2026-12-17T00:00:00Z' } }
+  );
+  assert.deepEqual(stats, {
+    total: 3,
+    sent: 3,
+    delivered: 3,
+    opened: 2,
+    clicked: 1,
+    unsubscribed: 1,
+    bounced: 0,
+  });
 });

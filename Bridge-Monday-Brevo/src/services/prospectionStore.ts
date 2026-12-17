@@ -15,11 +15,13 @@ export interface ParcoursStep {
   active: boolean;
   retroactive?: boolean; // Si false (défaut), une étape intercalée n'est pas renvoyée aux contacts déjà plus loin
   note?: string;
+  updatedAt?: string; // Date de dernière mise à jour de cet e-mail / étape
 }
 
 export interface ProspectionParcours {
   id: string;
   name: string;
+  folder?: string; // Dossier / catégorie pour l'arborescence (ex: "Onboarding & Clients", "Prospection Secteurs", "Campagnes Ponctuelles")
   sectorTag: string; // Tag métier transmis à Brevo (ex: "Pharmacie")
   description?: string;
   active: boolean;
@@ -27,13 +29,88 @@ export interface ProspectionParcours {
   updatedAt: string;
 }
 
+export type CampaignStatus = 'draft' | 'running' | 'completed';
+
+export interface GroupContactEntry {
+  id: string;
+  email: string;
+  name?: string;
+  company?: string;
+  phone?: string;
+  ville?: string;
+  animateur?: string;
+  activite?: string;
+  sourceBoardId?: string;
+  sourceItemId?: string;
+  addedAt?: string;
+}
+
+export interface ContactGroup {
+  id: string;
+  name: string;
+  description?: string;
+  kind: 'dynamic_clients' | 'static';
+  members: GroupContactEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UnsubscribedRecord {
+  email: string;
+  reason: 'unsubscribed' | 'hard_bounce';
+  at: string;
+  campaignId?: string;
+}
+
+export interface CampaignStatsSummary {
+  total: number;
+  sent: number;
+  delivered: number;
+  opened: number;
+  clicked: number;
+  unsubscribed: number;
+  bounced: number;
+}
+
+export interface CampaignRecipientState {
+  email: string; // Clé unique normalisée (lowercase trim)
+  name?: string;
+  company?: string;
+  phone?: string;
+  ville?: string;
+  animateur?: string;
+  sourceBoardId?: string;
+  sourceItemId?: string;
+  sourceGroupId?: string;
+  goActive: boolean;
+  startedAt?: string;
+  stepStates: Record<string, ContactStepState>;
+  delivered?: boolean;
+  opened?: boolean;
+  clicked?: boolean;
+  unsubscribed?: boolean;
+  bounced?: boolean;
+  callbackDate?: string; // Suivi commercial François ("Quand je rappelle" - YYYY-MM-DD)
+  callbackDone?: boolean;
+  callbackNote?: string;
+  updatedAt?: string;
+}
+
 export interface ProspectionCampaign {
   id: string;
   name: string;
   parcoursId: string;
+  groupIds?: string[];
+  manualContacts?: GroupContactEntry[];
+  status?: CampaignStatus;
   description?: string;
   active: boolean;
+  launchedAt?: string;
+  completedAt?: string;
   createdAt: string;
+  updatedAt?: string;
+  recipientCount?: number;
+  stats?: CampaignStatsSummary;
 }
 
 export interface ContactStepState {
@@ -92,9 +169,27 @@ export function stepDelayToMs(delayValue: number, delayUnit: StepDelayUnit): num
 
 const KEY_PARCOURS = 'prospection_parcours_v1';
 const KEY_CAMPAIGNS = 'prospection_campaigns_v1';
+const KEY_GROUPS = 'prospection_groups_v1';
+const KEY_UNSUBSCRIBED = 'prospection_unsubscribed_v1';
+const KEY_CAMP_RECIPS_META_PREFIX = 'prospection_camp_recips_meta_v1_';
+const KEY_CAMP_RECIPS_CHUNK_PREFIX = 'prospection_camp_recips_chunk_v1_';
 const KEY_CONTACTS_META = 'prospection_contacts_meta_v1';
 const KEY_CONTACTS_CHUNK_PREFIX = 'prospection_contacts_chunk_v1_';
 const MAX_CHUNK_CHARS = 95_000;
+
+export const DYNAMIC_CLIENTS_GROUP_ID = 'grp_clients_actifs';
+
+export const DEFAULT_GROUPS: ContactGroup[] = [
+  {
+    id: DYNAMIC_CLIENTS_GROUP_ID,
+    name: 'Clients actifs (Tableau complet chantier)',
+    description: 'Synchronisé automatiquement en direct avec Tableau complet chantier (1976599627 · Chantiers en cours). Zéro import à faire.',
+    kind: 'dynamic_clients',
+    members: [],
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+];
 
 export const DEFAULT_PARCOURS: ProspectionParcours[] = [
   {
@@ -259,7 +354,85 @@ export function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
 const STORE_CACHE_TTL_MS = 30_000;
 let parcoursMemCache: { ts: number; data: ProspectionParcours[] } | null = null;
 let campaignsMemCache: { ts: number; data: ProspectionCampaign[] } | null = null;
+let groupsMemCache: { ts: number; data: ContactGroup[] } | null = null;
+let unsubMemCache: { ts: number; data: Record<string, UnsubscribedRecord> } | null = null;
+const campRecipsMemCache = new Map<string, { ts: number; data: Record<string, CampaignRecipientState> }>();
 let contactsMemCache: { ts: number; data: Record<string, ContactCampaignMeta> } | null = null;
+
+export function normalizeEmailKey(raw?: string): string {
+  return String(raw || '').trim().toLowerCase();
+}
+
+export function dedupeGroupMembers(members: GroupContactEntry[]): GroupContactEntry[] {
+  const seen = new Map<string, GroupContactEntry>();
+  for (const m of members || []) {
+    const email = normalizeEmailKey(m.email);
+    if (!email || !email.includes('@')) continue;
+    const prev = seen.get(email);
+    if (!prev) {
+      seen.set(email, {
+        ...m,
+        id: m.id || email,
+        email,
+        addedAt: m.addedAt || new Date().toISOString(),
+      });
+    } else {
+      // Fusion intelligente sans doublon (garde le nom/société/tél le plus complet)
+      seen.set(email, {
+        ...prev,
+        name: prev.name || m.name,
+        company: prev.company && m.company && !prev.company.includes(m.company)
+          ? `${prev.company} · ${m.company}`
+          : prev.company || m.company,
+        phone: prev.phone || m.phone,
+        ville: prev.ville || m.ville,
+        animateur: prev.animateur || m.animateur,
+        activite: prev.activite || m.activite,
+      });
+    }
+  }
+  return Array.from(seen.values());
+}
+
+export function computeCampaignStats(
+  recipients: Record<string, CampaignRecipientState>,
+  unsubMap?: Record<string, UnsubscribedRecord>
+): CampaignStatsSummary {
+  const list = Object.values(recipients || {});
+  let sent = 0;
+  let delivered = 0;
+  let opened = 0;
+  let clicked = 0;
+  let unsubscribed = 0;
+  let bounced = 0;
+
+  for (const r of list) {
+    const states = Object.values(r.stepStates || {});
+    const hasSent = states.some((s) => s.status === 'sent' || s.status === 'opened' || s.status === 'clicked');
+    const isClicked = Boolean(r.clicked || states.some((s) => s.status === 'clicked'));
+    const isOpened = Boolean(r.opened || isClicked || states.some((s) => s.status === 'opened'));
+    const isBounced = Boolean(r.bounced || states.some((s) => s.status === 'error'));
+    const isUnsub = Boolean(r.unsubscribed || (unsubMap && unsubMap[normalizeEmailKey(r.email)]?.reason === 'unsubscribed'));
+    const isDelivered = Boolean(r.delivered || isOpened || isClicked || (hasSent && !isBounced));
+
+    if (hasSent) sent++;
+    if (hasSent && isDelivered && !isBounced) delivered++;
+    if (isOpened) opened++;
+    if (isClicked) clicked++;
+    if (isUnsub) unsubscribed++;
+    if (isBounced) bounced++;
+  }
+
+  return {
+    total: list.length,
+    sent,
+    delivered,
+    opened,
+    clicked,
+    unsubscribed,
+    bounced,
+  };
+}
 
 export async function loadParcoursList(forceRefresh = false): Promise<ProspectionParcours[]> {
   if (!forceRefresh && parcoursMemCache && Date.now() - parcoursMemCache.ts < STORE_CACHE_TTL_MS) {
@@ -273,34 +446,80 @@ export async function loadParcoursList(forceRefresh = false): Promise<Prospectio
 }
 
 export async function saveParcoursList(parcours: ProspectionParcours[]): Promise<ProspectionParcours[]> {
-  const sanitized: ProspectionParcours[] = parcours.map((p, idx) => ({
-    id: String(p.id || `parcours_${Date.now()}_${idx}`).trim(),
-    name: String(p.name || 'Parcours sans nom').trim(),
-    sectorTag: String(p.sectorTag || '').trim(),
-    description: p.description ? String(p.description).trim() : '',
-    active: p.active !== false,
-    updatedAt: new Date().toISOString(),
-    steps: (Array.isArray(p.steps) ? p.steps : []).map((st, sIdx) => ({
-      id: String(st.id || `st_${Date.now()}_${idx}_${sIdx}`).trim(),
-      label: String(st.label || `Étape ${sIdx + 1}`).trim(),
-      templateId:
-        typeof st.templateId === 'number' && Number.isFinite(st.templateId) && st.templateId > 0
-          ? st.templateId
-          : null,
-      delayValue: Math.max(0, Number(st.delayValue) || 0),
-      delayUnit: st.delayUnit === 'weeks' || st.delayUnit === 'months' ? st.delayUnit : 'days',
-      condition:
-        st.condition === 'if_not_opened' ||
+  const existingList = await loadParcoursList(false).catch(() => [] as ProspectionParcours[]);
+  const existingById = new Map(existingList.map((p) => [p.id, p]));
+  const nowIso = new Date().toISOString();
+
+  const sanitized: ProspectionParcours[] = parcours.map((p, idx) => {
+    const id = String(p.id || `parcours_${Date.now()}_${idx}`).trim();
+    const prevP = existingById.get(id);
+    const prevStepsById = new Map((prevP?.steps || []).map((s) => [s.id, s]));
+
+    const steps: ParcoursStep[] = (Array.isArray(p.steps) ? p.steps : []).map((st, sIdx) => {
+      const sId = String(st.id || `st_${Date.now()}_${idx}_${sIdx}`).trim();
+      const prevSt = prevStepsById.get(sId);
+      const nextStepCore = {
+        label: String(st.label || `Étape ${sIdx + 1}`).trim(),
+        templateId:
+          typeof st.templateId === 'number' && Number.isFinite(st.templateId) && st.templateId > 0
+            ? st.templateId
+            : null,
+        delayValue: Math.max(0, Number(st.delayValue) || 0),
+        delayUnit: (st.delayUnit === 'weeks' || st.delayUnit === 'months' ? st.delayUnit : 'days') as StepDelayUnit,
+        condition: (st.condition === 'if_not_opened' ||
         st.condition === 'if_not_clicked' ||
         st.condition === 'if_opened'
           ? st.condition
-          : 'always',
-      active: st.active !== false,
-      retroactive: Boolean(st.retroactive),
-      note: st.note ? String(st.note).trim() : '',
-    })),
-  }));
-  await kvSet(KEY_PARCOURS, { parcours: sanitized, updatedAt: new Date().toISOString() });
+          : 'always') as StepCondition,
+        active: st.active !== false,
+        retroactive: Boolean(st.retroactive),
+        note: st.note ? String(st.note).trim() : '',
+      };
+
+      const stepChanged =
+        !prevSt ||
+        prevSt.label !== nextStepCore.label ||
+        prevSt.templateId !== nextStepCore.templateId ||
+        prevSt.delayValue !== nextStepCore.delayValue ||
+        prevSt.delayUnit !== nextStepCore.delayUnit ||
+        prevSt.condition !== nextStepCore.condition ||
+        prevSt.active !== nextStepCore.active;
+
+      return {
+        id: sId,
+        ...nextStepCore,
+        updatedAt: stepChanged ? nowIso : st.updatedAt || prevSt?.updatedAt || nowIso,
+      };
+    });
+
+    const cleanName = String(p.name || 'Parcours sans nom').trim();
+    const cleanFolder = p.folder ? String(p.folder).trim() : prevP?.folder || '';
+    const cleanSectorTag = String(p.sectorTag || '').trim();
+    const cleanDesc = p.description ? String(p.description).trim() : '';
+    const cleanActive = p.active !== false;
+
+    const parcoursChanged =
+      !prevP ||
+      prevP.name !== cleanName ||
+      (prevP.folder || '') !== cleanFolder ||
+      (prevP.sectorTag || '') !== cleanSectorTag ||
+      (prevP.description || '') !== cleanDesc ||
+      prevP.active !== cleanActive ||
+      prevP.steps.length !== steps.length ||
+      steps.some((st, i) => prevP.steps[i]?.id !== st.id || st.updatedAt === nowIso);
+
+    return {
+      id,
+      name: cleanName,
+      folder: cleanFolder,
+      sectorTag: cleanSectorTag,
+      description: cleanDesc,
+      active: cleanActive,
+      updatedAt: parcoursChanged ? nowIso : p.updatedAt || prevP?.updatedAt || nowIso,
+      steps,
+    };
+  });
+  await kvSet(KEY_PARCOURS, { parcours: sanitized, updatedAt: nowIso });
   parcoursMemCache = { ts: Date.now(), data: sanitized };
   return sanitized;
 }
@@ -317,17 +536,285 @@ export async function loadCampaignsList(forceRefresh = false): Promise<Prospecti
 }
 
 export async function saveCampaignsList(campaigns: ProspectionCampaign[]): Promise<ProspectionCampaign[]> {
+  const nowIso = new Date().toISOString();
   const sanitized: ProspectionCampaign[] = campaigns.map((c, idx) => ({
     id: String(c.id || `camp_${Date.now()}_${idx}`).trim(),
     name: String(c.name || 'Campagne').trim(),
     parcoursId: String(c.parcoursId || 'parcours_pharmacie').trim(),
+    groupIds: Array.isArray(c.groupIds) ? Array.from(new Set(c.groupIds.map((g) => String(g).trim()).filter(Boolean))) : [],
+    manualContacts: Array.isArray(c.manualContacts) ? dedupeGroupMembers(c.manualContacts) : [],
+    status: c.status === 'running' || c.status === 'completed' || c.status === 'draft' ? c.status : 'draft',
     description: c.description ? String(c.description).trim() : '',
     active: c.active !== false,
-    createdAt: c.createdAt || new Date().toISOString(),
+    launchedAt: c.launchedAt,
+    completedAt: c.completedAt,
+    createdAt: c.createdAt || nowIso,
+    updatedAt: nowIso,
+    recipientCount: typeof c.recipientCount === 'number' ? c.recipientCount : undefined,
+    stats: c.stats,
   }));
-  await kvSet(KEY_CAMPAIGNS, { campaigns: sanitized, updatedAt: new Date().toISOString() });
+  await kvSet(KEY_CAMPAIGNS, { campaigns: sanitized, updatedAt: nowIso });
   campaignsMemCache = { ts: Date.now(), data: sanitized };
   return sanitized;
+}
+
+export async function loadGroupsList(forceRefresh = false): Promise<ContactGroup[]> {
+  if (!forceRefresh && groupsMemCache && Date.now() - groupsMemCache.ts < STORE_CACHE_TTL_MS) {
+    return groupsMemCache.data;
+  }
+  const raw = await kvGet<{ groups?: ContactGroup[] }>(KEY_GROUPS);
+  const stored = raw && Array.isArray(raw.groups) ? raw.groups : [];
+  const hasDynamic = stored.some((g) => g.id === DYNAMIC_CLIENTS_GROUP_ID);
+  const result = hasDynamic ? stored : [DEFAULT_GROUPS[0], ...stored];
+  groupsMemCache = { ts: Date.now(), data: result };
+  return result;
+}
+
+export async function saveGroupsList(groups: ContactGroup[]): Promise<ContactGroup[]> {
+  const nowIso = new Date().toISOString();
+  const staticOnly = (groups || [])
+    .filter((g) => g.id !== DYNAMIC_CLIENTS_GROUP_ID && g.kind !== 'dynamic_clients')
+    .map((g, idx) => ({
+      id: String(g.id || `grp_${Date.now().toString(36)}_${idx}`).trim(),
+      name: String(g.name || 'Groupe sans nom').trim(),
+      description: g.description ? String(g.description).trim() : '',
+      kind: 'static' as const,
+      members: dedupeGroupMembers(g.members || []),
+      createdAt: g.createdAt || nowIso,
+      updatedAt: nowIso,
+    }));
+  const full = [DEFAULT_GROUPS[0], ...staticOnly];
+  await kvSet(KEY_GROUPS, { groups: full, updatedAt: nowIso });
+  groupsMemCache = { ts: Date.now(), data: full };
+  return full;
+}
+
+export async function loadUnsubscribedMap(forceRefresh = false): Promise<Record<string, UnsubscribedRecord>> {
+  if (!forceRefresh && unsubMemCache && Date.now() - unsubMemCache.ts < STORE_CACHE_TTL_MS) {
+    return structuredClone(unsubMemCache.data);
+  }
+  const raw = await kvGet<{ map?: Record<string, UnsubscribedRecord> }>(KEY_UNSUBSCRIBED);
+  const data = raw?.map && typeof raw.map === 'object' ? raw.map : {};
+  unsubMemCache = { ts: Date.now(), data: structuredClone(data) };
+  return data;
+}
+
+export async function recordUnsubscribedEmail(
+  rawEmail: string,
+  reason: 'unsubscribed' | 'hard_bounce',
+  campaignId?: string
+): Promise<void> {
+  const email = normalizeEmailKey(rawEmail);
+  if (!email || !email.includes('@')) return;
+  await withStoreLock(async () => {
+    const map = await loadUnsubscribedMap(false);
+    map[email] = {
+      email,
+      reason,
+      at: new Date().toISOString(),
+      ...(campaignId ? { campaignId } : {}),
+    };
+    await kvSet(KEY_UNSUBSCRIBED, { map, updatedAt: new Date().toISOString() });
+    unsubMemCache = { ts: Date.now(), data: structuredClone(map) };
+  });
+}
+
+export async function clearUnsubscribedEmail(rawEmail: string): Promise<Record<string, UnsubscribedRecord>> {
+  const email = normalizeEmailKey(rawEmail);
+  return withStoreLock(async () => {
+    const map = await loadUnsubscribedMap(false);
+    delete map[email];
+    await kvSet(KEY_UNSUBSCRIBED, { map, updatedAt: new Date().toISOString() });
+    unsubMemCache = { ts: Date.now(), data: structuredClone(map) };
+    return map;
+  });
+}
+
+export async function loadCampaignRecipients(
+  campaignId: string,
+  forceRefresh = false
+): Promise<Record<string, CampaignRecipientState>> {
+  const cid = String(campaignId || '').trim();
+  if (!cid) return {};
+  const cached = campRecipsMemCache.get(cid);
+  if (!forceRefresh && cached && Date.now() - cached.ts < STORE_CACHE_TTL_MS) {
+    return structuredClone(cached.data);
+  }
+  const meta = await kvGet<{ chunkCount?: number }>(`${KEY_CAMP_RECIPS_META_PREFIX}${cid}`);
+  const chunkCount = Math.max(0, Number(meta?.chunkCount) || 0);
+  if (chunkCount === 0) {
+    campRecipsMemCache.set(cid, { ts: Date.now(), data: {} });
+    return {};
+  }
+  const indices = Array.from({ length: chunkCount }, (_, i) => i);
+  const chunks = await Promise.all(
+    indices.map((i) =>
+      kvGet<{ recipients?: Record<string, CampaignRecipientState> }>(`${KEY_CAMP_RECIPS_CHUNK_PREFIX}${cid}_${i}`)
+    )
+  );
+  const merged: Record<string, CampaignRecipientState> = {};
+  for (const ch of chunks) {
+    if (ch?.recipients && typeof ch.recipients === 'object') {
+      Object.assign(merged, ch.recipients);
+    }
+  }
+  campRecipsMemCache.set(cid, { ts: Date.now(), data: structuredClone(merged) });
+  return merged;
+}
+
+export async function saveCampaignRecipients(
+  campaignId: string,
+  recipients: Record<string, CampaignRecipientState>
+): Promise<void> {
+  const cid = String(campaignId || '').trim();
+  if (!cid) return;
+  const entries = Object.entries(recipients);
+  const chunks: Array<Record<string, CampaignRecipientState>> = [];
+  let current: Record<string, CampaignRecipientState> = {};
+  let currentSize = 2;
+
+  for (const [key, val] of entries) {
+    const entrySize = JSON.stringify(val).length + key.length + 6;
+    if (currentSize + entrySize > MAX_CHUNK_CHARS && Object.keys(current).length > 0) {
+      chunks.push(current);
+      current = {};
+      currentSize = 2;
+    }
+    current[key] = val;
+    currentSize += entrySize;
+  }
+  if (Object.keys(current).length > 0 || chunks.length === 0) {
+    chunks.push(current);
+  }
+
+  await Promise.all(
+    chunks.map((c, i) => kvSet(`${KEY_CAMP_RECIPS_CHUNK_PREFIX}${cid}_${i}`, { recipients: c }))
+  );
+  await kvSet(`${KEY_CAMP_RECIPS_META_PREFIX}${cid}`, {
+    chunkCount: chunks.length,
+    updatedAt: new Date().toISOString(),
+  });
+  campRecipsMemCache.set(cid, { ts: Date.now(), data: structuredClone(recipients) });
+}
+
+export async function recordCampaignWebhookEvent(input: {
+  campaignId?: string;
+  email?: string;
+  stepId?: string;
+  event: 'delivered' | 'opened' | 'click' | 'unsubscribed' | 'hard_bounce';
+  link?: string;
+  messageId?: string;
+  tsIso: string;
+}): Promise<boolean> {
+  const emailKey = normalizeEmailKey(input.email);
+
+  // Toujours enregistrer les désabonnements/bounces au niveau global pour les remonter dans tous les groupes !
+  if (emailKey && (input.event === 'unsubscribed' || input.event === 'hard_bounce')) {
+    await recordUnsubscribedEmail(emailKey, input.event, input.campaignId);
+  }
+
+  if (!input.campaignId) return false;
+  const cid = String(input.campaignId).trim();
+
+  return withStoreLock(async () => {
+    const map = await loadCampaignRecipients(cid, false);
+    let targetKey = emailKey && map[emailKey] ? emailKey : '';
+
+    if (!targetKey && input.messageId) {
+      for (const [ek, r] of Object.entries(map)) {
+        if (Object.values(r.stepStates || {}).some((st) => st.messageId === input.messageId)) {
+          targetKey = ek;
+          break;
+        }
+      }
+    }
+    if (!targetKey) return false;
+
+    const rec = map[targetKey];
+    let changed = false;
+
+    if (input.event === 'delivered' && !rec.delivered) {
+      rec.delivered = true;
+      changed = true;
+    } else if (input.event === 'opened') {
+      rec.delivered = true;
+      rec.opened = true;
+      changed = true;
+    } else if (input.event === 'click') {
+      rec.delivered = true;
+      rec.opened = true;
+      rec.clicked = true;
+      changed = true;
+    } else if (input.event === 'unsubscribed') {
+      rec.unsubscribed = true;
+      rec.goActive = false;
+      changed = true;
+    } else if (input.event === 'hard_bounce') {
+      rec.bounced = true;
+      rec.goActive = false;
+      changed = true;
+    }
+
+    let stepId = input.stepId;
+    if (!stepId && input.messageId) {
+      for (const [sid, st] of Object.entries(rec.stepStates || {})) {
+        if (st.messageId === input.messageId) {
+          stepId = sid;
+          break;
+        }
+      }
+    }
+    if (!stepId) {
+      const latest = Object.values(rec.stepStates || {})
+        .filter((s) => s.sentAt)
+        .sort((a, b) => (b.sentAt || '').localeCompare(a.sentAt || ''))[0];
+      if (latest) stepId = latest.stepId;
+    }
+
+    if (stepId && (input.event === 'opened' || input.event === 'click')) {
+      const st: ContactStepState = rec.stepStates[stepId] || {
+        stepId,
+        templateId: 0,
+        status: 'sent',
+        openCount: 0,
+        clickCount: 0,
+      };
+      if (input.event === 'opened') {
+        st.openCount = (st.openCount || 0) + 1;
+        if (!st.openedAt) st.openedAt = input.tsIso;
+        if (st.status !== 'clicked') st.status = 'opened';
+      } else if (input.event === 'click') {
+        st.clickCount = (st.clickCount || 0) + 1;
+        st.openCount = Math.max(1, st.openCount || 0);
+        if (!st.openedAt) st.openedAt = input.tsIso;
+        st.clickedAt = input.tsIso;
+        if (input.link) st.lastLink = input.link;
+        st.status = 'clicked';
+      }
+      rec.stepStates[stepId] = st;
+      changed = true;
+    }
+
+    if (changed) {
+      rec.updatedAt = new Date().toISOString();
+      map[targetKey] = rec;
+      await saveCampaignRecipients(cid, map);
+
+      // Mettre à jour le résumé stats sur la campagne
+      const camps = await loadCampaignsList(false);
+      const cIdx = camps.findIndex((c) => c.id === cid);
+      if (cIdx >= 0) {
+        const unsubMap = await loadUnsubscribedMap(false);
+        camps[cIdx] = {
+          ...camps[cIdx],
+          recipientCount: Object.keys(map).length,
+          stats: computeCampaignStats(map, unsubMap),
+        };
+        await saveCampaignsList(camps);
+      }
+    }
+    return changed;
+  });
 }
 
 export async function loadContactsMap(forceRefresh = false): Promise<Record<string, ContactCampaignMeta>> {
