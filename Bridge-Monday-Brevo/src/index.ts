@@ -55,10 +55,11 @@ export function createApp() {
   );
 
   // 3. Limiteurs de débit par IP (anti-spam / protection quotas Monday & Brevo)
+  // 600 req/min sur /api pour absorber confortablement toute l'équipe partageant l'IP publique du siège Groupe Facility
   const generalApiLimiter = createRateLimiter({
     name: 'general_api',
     windowMs: 60 * 1000,
-    maxRequests: 240,
+    maxRequests: 600,
   });
   const publicQrWriteLimiter = createRateLimiter({
     name: 'public_qr_write',
