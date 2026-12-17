@@ -252,6 +252,49 @@ export interface ReferentielPoint {
   subitems?: ReferentielSubItem[];
 }
 
+export interface PieceChangeeEntry {
+  piece: string;
+  date: string; // YYYY-MM-DD
+}
+
+export function serializePiecesChangees(entries?: PieceChangeeEntry[]): string {
+  if (!Array.isArray(entries) || entries.length === 0) return '';
+  return entries
+    .map((e) => {
+      const piece = (e.piece || '').trim();
+      const date = (e.date || '').trim();
+      if (!piece) return '';
+      return date ? `${date} | ${piece}` : piece;
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function parsePiecesChangees(rawText?: string, fallbackDate?: string): PieceChangeeEntry[] {
+  if (!rawText || !rawText.trim()) return [];
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const out: PieceChangeeEntry[] = [];
+  for (const line of lines) {
+    const clean = line.replace(/^[•\-*]\s*/, '').trim();
+    if (!clean) continue;
+    const matchIso = clean.match(/^(\d{4}-\d{2}-\d{2})\s*\|\s*(.+)$/);
+    if (matchIso) {
+      out.push({ date: matchIso[1], piece: matchIso[2].trim() });
+      continue;
+    }
+    const matchFr = clean.match(/^(\d{2})\/(\d{2})\/(\d{4})\s*[-|:]\s*(.+)$/);
+    if (matchFr) {
+      out.push({ date: `${matchFr[3]}-${matchFr[2]}-${matchFr[1]}`, piece: matchFr[4].trim() });
+      continue;
+    }
+    out.push({ date: fallbackDate || '', piece: clean });
+  }
+  return out;
+}
+
 export interface FicheControleSubmission {
   machineId: string;
   machineName: string;
@@ -278,6 +321,7 @@ export interface FicheControleSubmission {
   dateRevisite?: string;
   ncActions?: Record<string, string>;
   pointsEvaluations: Record<string, 'OK' | 'Moyen' | 'NC'>;
+  piecesChangees?: PieceChangeeEntry[];
   targetTicketId?: string;
   photoFile?: File;
 }
@@ -299,6 +343,7 @@ export interface RealisedControle {
   ficheSurSite?: string;
   tempsPasse?: string;
   anomalies?: string;
+  piecesChangees?: PieceChangeeEntry[];
   evaluations?: Record<string, string>;
   dateRevisite?: string;
   besoinRevisite?: boolean;
@@ -325,6 +370,7 @@ const FICHE_HUB_SPECS: HubColumnSpec[] = [
   { key: 'revisite', title: 'Revisite demandée', type: 'checkbox', matchAny: ['revisite demandee'] },
   { key: 'dateRevisite', title: 'Date revisite', type: 'date', matchAny: ['date revisite'] },
   { key: 'remarqueResp', title: 'Remarque Resp. Secteur', type: 'long_text', matchAny: ['remarque resp', 'remarque animatrice', 'responsable secteur'] },
+  { key: 'piecesChangees', title: 'Pièces changées', type: 'long_text', matchAny: ['pieces changees', 'pieces remplacees', 'piece changee'] },
 ];
 
 const MACHINE_HUB_SPECS: HubColumnSpec[] = [
@@ -1064,6 +1110,8 @@ export async function fetchRealisedControles(): Promise<RealisedControle[]> {
         }
         const rawNote = ficheCols.noteSurDix ? getCol(ficheCols.noteSurDix) : '';
         const parsedNote = rawNote !== '' && !Number.isNaN(Number(rawNote)) ? Number(rawNote) : undefined;
+        const rawPieces = ficheCols.piecesChangees ? getCol(ficheCols.piecesChangees) : '';
+        const parsedPieces = parsePiecesChangees(rawPieces, dateStr);
         const photoUrl = it.assets?.[0]?.public_url || it.assets?.[0]?.url || undefined;
         const photoName = it.assets?.[0]?.name || undefined;
 
@@ -1084,6 +1132,7 @@ export async function fetchRealisedControles(): Promise<RealisedControle[]> {
           ficheSurSite: getCol('color_mm8tqegk') || 'Oui',
           tempsPasse: getCol('numeric_mm8tg9cz'),
           anomalies: getCol('long_text_mm8tjqkm'),
+          piecesChangees: parsedPieces.length > 0 ? parsedPieces : undefined,
           dateRevisite: getDateVal('date_mm91kevt') || (ficheCols.dateRevisite ? getDateVal(ficheCols.dateRevisite) : undefined),
           besoinRevisite: Boolean(it.column_values?.find((c: any) => c.id === 'boolean_mm919t2y')?.value || (ficheCols.revisite ? it.column_values?.find((c: any) => c.id === ficheCols.revisite)?.value : false)),
           photoUrl,
@@ -1238,6 +1287,10 @@ export async function submitFicheControle(submission: FicheControleSubmission): 
     if (ficheCols.remarqueResp && submission.remarqueAnimatrice?.trim()) {
       columnValuesObj[ficheCols.remarqueResp] = { text: submission.remarqueAnimatrice.trim() };
     }
+    const serializedPieces = serializePiecesChangees(submission.piecesChangees);
+    if (ficheCols.piecesChangees && serializedPieces) {
+      columnValuesObj[ficheCols.piecesChangees] = { text: serializedPieces };
+    }
 
     if (submission.tempsPasseMinutes !== undefined && submission.tempsPasseMinutes > 0) {
       columnValuesObj.numeric_mm8tg9cz = submission.tempsPasseMinutes;
@@ -1293,6 +1346,15 @@ export async function submitFicheControle(submission: FicheControleSubmission): 
 
     if (submission.remarqueAnimatrice?.trim()) {
       fullAnomaliesText += `📢 MESSAGE & ALERTE POUR LE RESPONSABLE DE SECTEUR :\n${submission.remarqueAnimatrice.trim()}\n\n`;
+    }
+
+    if (submission.piecesChangees && submission.piecesChangees.length > 0) {
+      const piecesLines = submission.piecesChangees
+        .filter((p) => p.piece?.trim())
+        .map((p) => `• ${p.piece.trim()}${p.date ? ` (changée le ${p.date})` : ''}`);
+      if (piecesLines.length > 0) {
+        fullAnomaliesText += `🔧 PIÈCES CHANGÉES :\n${piecesLines.join('\n')}\n\n`;
+      }
     }
 
     if (ncList.length > 0) {

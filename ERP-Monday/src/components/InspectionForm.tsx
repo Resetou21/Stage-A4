@@ -34,6 +34,7 @@ import type { Machine } from '../types';
 import {
   ReferentielPoint,
   RealisedControle,
+  PieceChangeeEntry,
   SalarieOption,
   filterPointsByMachineType,
   submitFicheControle,
@@ -145,6 +146,10 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
   const [evaluations, setEvaluations] = useState<Record<string, 'OK' | 'Moyen' | 'NC'>>({});
   const [ncActions, setNcActions] = useState<Record<string, string>>({});
   const [heuresCompteur, setHeuresCompteur] = useState<number | undefined>(undefined);
+  // Pièces changées (saisie + curseur de date) au début de la fiche de contrôle
+  const [piecesChangeesList, setPiecesChangeesList] = useState<PieceChangeeEntry[]>([]);
+  const [newPieceInput, setNewPieceInput] = useState<string>('');
+  const [newPieceDate, setNewPieceDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -234,6 +239,87 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
       })
       .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }, [selectedMachine, realisedControles]);
+
+  // Historique agrégé des pièces changées sur cette machine (du plus récent au plus ancien)
+  const selectedMachineReplacedParts = useMemo(() => {
+    const entries: Array<PieceChangeeEntry & { technicien?: string; controleId: string }> = [];
+    for (const ctrl of selectedMachineHistory) {
+      if (!Array.isArray(ctrl.piecesChangees) || ctrl.piecesChangees.length === 0) continue;
+      for (const p of ctrl.piecesChangees) {
+        if (!p.piece?.trim()) continue;
+        entries.push({
+          piece: p.piece.trim(),
+          date: p.date || ctrl.date || '',
+          technicien: ctrl.technicienName,
+          controleId: ctrl.id,
+        });
+      }
+    }
+    return entries.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [selectedMachineHistory]);
+
+  const computeDaysSince = (isoDate: string): number => {
+    if (!isoDate) return 0;
+    const target = new Date(`${isoDate}T00:00:00`);
+    if (Number.isNaN(target.getTime())) return 0;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.max(0, Math.round((today.getTime() - target.getTime()) / 86400000));
+  };
+
+  const getIsoDateDaysAgo = (daysAgo: number): string => {
+    const d = new Date();
+    d.setDate(d.getDate() - Math.max(0, Math.round(daysAgo)));
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const formatFrDateShort = (isoDate: string): string => {
+    if (!isoDate) return '—';
+    const parts = isoDate.split('-');
+    if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
+    return isoDate;
+  };
+
+  const formatDaysAgoLabel = (days: number): string => {
+    if (days <= 0) return "Aujourd'hui";
+    if (days === 1) return 'Hier';
+    if (days < 30) return `Il y a ${days} j`;
+    const months = Math.floor(days / 30);
+    if (months < 12) return `Il y a ${months} mois`;
+    const years = Math.floor(days / 365);
+    return years <= 1 ? 'Il y a +1 an' : `Il y a +${years} ans`;
+  };
+
+  const getPartAgeStyle = (days: number) => {
+    const pct = Math.min(100, Math.max(4, Math.round((days / 365) * 100)));
+    if (days <= 60) {
+      return { pct, color: '#059669', bg: '#E6F9F0', border: '#A7F3D0', tag: 'Récent' };
+    }
+    if (days <= 180) {
+      return { pct, color: '#B45309', bg: '#FFF8EB', border: '#F7AC37', tag: 'À suivre' };
+    }
+    return { pct, color: '#D66927', bg: '#FFF1E8', border: '#F5B084', tag: 'Ancien' };
+  };
+
+  const currentPieceDaysAgo = computeDaysSince(newPieceDate);
+  const currentPieceSliderValue = Math.min(90, currentPieceDaysAgo);
+
+  const handleAddPieceChangee = () => {
+    const clean = newPieceInput.trim();
+    if (!clean) return;
+    const dateVal = newPieceDate || inspectionDate || getIsoDateDaysAgo(0);
+    setPiecesChangeesList((prev) => [...prev, { piece: clean, date: dateVal }]);
+    setNewPieceInput('');
+  };
+
+  useEffect(() => {
+    setPiecesChangeesList([]);
+    setNewPieceInput('');
+    setNewPieceDate(new Date().toISOString().split('T')[0]);
+  }, [selectedMachineId]);
 
   // Type, site, N° de série et descriptif de la machine sélectionnée
   const machineType = selectedMachine ? getCol(selectedMachine, 'color_mm8t2mn5') : '';
@@ -430,6 +516,13 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
     const trimmedNote = remarquesTerrain.trim();
     const shouldNotifySecteur = notifierResponsable || decisionFinale === 'A voir animatrice';
 
+    const finalPiecesChangees: PieceChangeeEntry[] = [
+      ...piecesChangeesList,
+      ...(newPieceInput.trim()
+        ? [{ piece: newPieceInput.trim(), date: newPieceDate || inspectionDate }]
+        : []),
+    ];
+
     const submission: FicheControleSubmission = {
       machineId: selectedMachine.id,
       machineName: selectedMachine.name,
@@ -456,6 +549,7 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
       anomaliesText: !shouldNotifySecteur ? trimmedNote : '',
       ncActions,
       pointsEvaluations: evaluations,
+      piecesChangees: finalPiecesChangees.length > 0 ? finalPiecesChangees : undefined,
       targetTicketId,
       photoFile: photoFile || undefined,
     };
@@ -498,6 +592,9 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
         setEvaluations({});
         setNcActions({});
         setHeuresCompteur(undefined);
+        setPiecesChangeesList([]);
+        setNewPieceInput('');
+        setNewPieceDate(new Date().toISOString().split('T')[0]);
         setCategorieIntervention('Contrôle simple');
         setShowAllPoints(false);
         setProprete('Propre');
@@ -916,6 +1013,372 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
                 )}
               </div>
 
+              {/* 🔧 Pièces changées (au début de la page — toutes machines y compris nouvelles) */}
+              <div
+                style={{
+                  marginTop: '12px',
+                  padding: '14px 16px',
+                  borderRadius: '14px',
+                  backgroundColor: '#FFFFFF',
+                  border: '1.5px solid #B4DDF0',
+                  boxShadow: '0 2px 10px rgba(27, 69, 101, 0.05)',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    marginBottom: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div
+                      style={{
+                        width: '28px',
+                        height: '28px',
+                        borderRadius: '8px',
+                        backgroundColor: '#EBF6FC',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Wrench size={15} color="#39A9DC" />
+                    </div>
+                    <div>
+                      <div
+                        style={{
+                          fontSize: '13.5px',
+                          fontWeight: 800,
+                          color: '#1B4565',
+                          fontFamily: "'Ruda', sans-serif",
+                        }}
+                      >
+                        Pièces changées sur cette machine
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: '#4E7694' }}>
+                        Notez les pièces remplacées et la date : elles resteront visibles au prochain contrôle.
+                      </div>
+                    </div>
+                  </div>
+                  {(selectedMachineReplacedParts.length > 0 || piecesChangeesList.length > 0) && (
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        padding: '3px 10px',
+                        borderRadius: '999px',
+                        backgroundColor: '#EBF6FC',
+                        color: '#1B4565',
+                        border: '1px solid #B4DDF0',
+                      }}
+                    >
+                      {selectedMachineReplacedParts.length} enregistrée{selectedMachineReplacedParts.length > 1 ? 's' : ''}
+                      {piecesChangeesList.length > 0 ? ` · +${piecesChangeesList.length} nouvelle${piecesChangeesList.length > 1 ? 's' : ''}` : ''}
+                    </span>
+                  )}
+                </div>
+
+                {/* Saisie d'une nouvelle pièce changée */}
+                <div
+                  style={{
+                    backgroundColor: '#F4F9FC',
+                    border: '1px solid #D9EAF4',
+                    borderRadius: '11px',
+                    padding: '11px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      value={newPieceInput}
+                      onChange={(e) => setNewPieceInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddPieceChangee();
+                        }
+                      }}
+                      placeholder="Ex : Bavette arrière, Brosse cylindrique, Batterie 24V, Flexible…"
+                      style={{
+                        flex: '1 1 220px',
+                        padding: '9px 12px',
+                        borderRadius: '10px',
+                        border: '1.5px solid #C6DCEB',
+                        backgroundColor: '#FFFFFF',
+                        fontSize: '13px',
+                        color: '#1B4565',
+                        outline: 'none',
+                        fontWeight: 600,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddPieceChangee}
+                      disabled={!newPieceInput.trim()}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '9px 14px',
+                        borderRadius: '10px',
+                        border: 'none',
+                        backgroundColor: newPieceInput.trim() ? '#39A9DC' : '#CBD5E1',
+                        color: '#FFFFFF',
+                        fontSize: '12.5px',
+                        fontWeight: 800,
+                        cursor: newPieceInput.trim() ? 'pointer' : 'not-allowed',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <Plus size={14} /> Ajouter
+                    </button>
+                  </div>
+
+                  {/* Curseur interactif + date exacte pour indiquer quand la pièce a été changée */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                      paddingTop: '2px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '6px',
+                      }}
+                    >
+                      <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#3989B7', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                        <Clock size={13} color="#39A9DC" />
+                        Quand a-t-elle été changée ?
+                      </span>
+                      <span
+                        style={{
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          color: '#1B4565',
+                          backgroundColor: '#FFFFFF',
+                          border: '1px solid #C6DCEB',
+                          borderRadius: '999px',
+                          padding: '2px 9px',
+                        }}
+                      >
+                        {formatDaysAgoLabel(currentPieceDaysAgo)} · {formatFrDateShort(newPieceDate)}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      <div style={{ flex: '1 1 200px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#059669', whiteSpace: 'nowrap' }}>Auj.</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={90}
+                          step={1}
+                          value={currentPieceSliderValue}
+                          onChange={(e) => setNewPieceDate(getIsoDateDaysAgo(Number(e.target.value)))}
+                          aria-label="Curseur date de changement de pièce"
+                          style={{
+                            flex: 1,
+                            accentColor: '#39A9DC',
+                            cursor: 'pointer',
+                            height: '6px',
+                          }}
+                        />
+                        <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#D66927', whiteSpace: 'nowrap' }}>-90 j</span>
+                      </div>
+
+                      <input
+                        type="date"
+                        value={newPieceDate}
+                        max={getIsoDateDaysAgo(0)}
+                        onChange={(e) => {
+                          if (e.target.value) setNewPieceDate(e.target.value);
+                        }}
+                        style={{
+                          padding: '5px 8px',
+                          borderRadius: '8px',
+                          border: '1px solid #C6DCEB',
+                          backgroundColor: '#FFFFFF',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          color: '#1B4565',
+                        }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                      {[
+                        { label: "Aujourd'hui", days: 0 },
+                        { label: 'Hier', days: 1 },
+                        { label: 'Il y a 7 j', days: 7 },
+                        { label: 'Il y a 1 mois', days: 30 },
+                      ].map((preset) => {
+                        const isActive = currentPieceDaysAgo === preset.days;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => setNewPieceDate(getIsoDateDaysAgo(preset.days))}
+                            style={{
+                              padding: '3px 9px',
+                              borderRadius: '999px',
+                              border: `1px solid ${isActive ? '#39A9DC' : '#C6DCEB'}`,
+                              backgroundColor: isActive ? '#39A9DC' : '#FFFFFF',
+                              color: isActive ? '#FFFFFF' : '#3989B7',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Pièces ajoutées sur ce contrôle */}
+                  {piecesChangeesList.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', paddingTop: '2px' }}>
+                      {piecesChangeesList.map((entry, idx) => (
+                        <span
+                          key={`${entry.piece}-${entry.date}-${idx}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '5px 10px',
+                            borderRadius: '999px',
+                            backgroundColor: '#E6F9F0',
+                            border: '1px solid #86EFAC',
+                            color: '#065F46',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                          }}
+                        >
+                          <span>🔧 {entry.piece}</span>
+                          <span style={{ fontSize: '11px', opacity: 0.85 }}>({formatFrDateShort(entry.date)})</span>
+                          <button
+                            type="button"
+                            onClick={() => setPiecesChangeesList((prev) => prev.filter((_, i) => i !== idx))}
+                            title="Retirer cette pièce"
+                            style={{
+                              border: 'none',
+                              background: 'transparent',
+                              color: '#047857',
+                              cursor: 'pointer',
+                              padding: 0,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                            }}
+                          >
+                            <X size={13} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Historique des pièces déjà changées sur cette machine (avec curseur visuel d'ancienneté) */}
+                <div style={{ marginTop: '10px' }}>
+                  {selectedMachineReplacedParts.length === 0 ? (
+                    <div style={{ fontSize: '11.5px', color: '#64748B', fontStyle: 'italic' }}>
+                      Aucune pièce changée enregistrée précédemment sur cette machine.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '175px', overflowY: 'auto' }}>
+                      {selectedMachineReplacedParts.map((item, idx) => {
+                        const days = computeDaysSince(item.date);
+                        const ageStyle = getPartAgeStyle(days);
+                        return (
+                          <div
+                            key={`${item.controleId}-${item.piece}-${idx}`}
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: '10px',
+                              backgroundColor: '#FAFDFF',
+                              border: '1px solid #E2EEF5',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '5px',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+                              <span style={{ fontSize: '12.5px', fontWeight: 800, color: '#1B4565' }}>
+                                🔧 {item.piece}
+                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{ fontSize: '11px', color: '#4E7694', fontWeight: 600 }}>
+                                  {formatFrDateShort(item.date)}{item.technicien ? ` · ${item.technicien}` : ''}
+                                </span>
+                                <span
+                                  style={{
+                                    fontSize: '10.5px',
+                                    fontWeight: 800,
+                                    padding: '2px 8px',
+                                    borderRadius: '999px',
+                                    backgroundColor: ageStyle.bg,
+                                    color: ageStyle.color,
+                                    border: `1px solid ${ageStyle.border}`,
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {formatDaysAgoLabel(days)}
+                                </span>
+                              </div>
+                            </div>
+                            {/* Curseur visuel d'ancienneté (0 j -> 12 mois) */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <div
+                                style={{
+                                  flex: 1,
+                                  height: '6px',
+                                  borderRadius: '999px',
+                                  background: 'linear-gradient(90deg, #10B981 0%, #F7AC37 50%, #D66927 100%)',
+                                  position: 'relative',
+                                  opacity: 0.85,
+                                }}
+                              >
+                                <div
+                                  title={`${formatDaysAgoLabel(days)} (${formatFrDateShort(item.date)})`}
+                                  style={{
+                                    position: 'absolute',
+                                    left: `calc(${ageStyle.pct}% - 6px)`,
+                                    top: '-3px',
+                                    width: '12px',
+                                    height: '12px',
+                                    borderRadius: '50%',
+                                    backgroundColor: '#FFFFFF',
+                                    border: `2.5px solid ${ageStyle.color}`,
+                                    boxShadow: '0 1px 4px rgba(0,0,0,0.25)',
+                                  }}
+                                />
+                              </div>
+                              <span style={{ fontSize: '10px', fontWeight: 700, color: '#64748B', whiteSpace: 'nowrap' }}>
+                                1 an
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
               {/* Historique des contrôles techniques effectués sur cette machine */}
               <div
                 style={{
@@ -1015,6 +1478,26 @@ export const InspectionForm: React.FC<InspectionFormProps> = ({
                                 </span>
                               </div>
                             </div>
+                            {ctrl.piecesChangees && ctrl.piecesChangees.length > 0 && (
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px' }}>
+                                {ctrl.piecesChangees.map((p, idx) => (
+                                  <span
+                                    key={`${ctrl.id}-p-${idx}`}
+                                    style={{
+                                      fontSize: '11px',
+                                      fontWeight: 700,
+                                      color: '#1B4565',
+                                      backgroundColor: '#EBF6FC',
+                                      border: '1px solid #B4DDF0',
+                                      borderRadius: '999px',
+                                      padding: '1px 8px',
+                                    }}
+                                  >
+                                    🔧 {p.piece}{p.date ? ` (${formatFrDateShort(p.date)})` : ''}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                             {ctrl.anomalies && (
                               <div style={{ fontSize: '11.5px', color: '#475569', whiteSpace: 'pre-line', marginTop: '2px', maxHeight: '54px', overflow: 'hidden' }}>
                                 {ctrl.anomalies}
