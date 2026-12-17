@@ -4,6 +4,7 @@ import {
   checkDomainDeliverability,
   createBrandedFacilityTemplate,
   fetchBrevoInsights,
+  fetchBrevoTemplatePreview,
   fetchContactBrevoHistory,
   listBrevoTemplates,
   listBrevoWebhooksSafe,
@@ -164,6 +165,31 @@ brevoMetaRouter.post('/api/brevo/templates/create-branded', async (req: Request,
     return res.status(500).json({
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to create Brevo template',
+    });
+  }
+});
+
+/**
+ * GET /api/brevo/templates/:templateId/preview
+ * Retourne le rendu HTML complet + objet + expéditeur d'un template Brevo pour prévisualisation avant envoi.
+ */
+brevoMetaRouter.get('/api/brevo/templates/:templateId/preview', async (req: Request, res: Response) => {
+  const templateId = Number(req.params.templateId);
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  if (!Number.isFinite(templateId) || templateId <= 0) {
+    return res.status(400).json({ ok: false, error: 'Identifiant de template Brevo invalide.' });
+  }
+  try {
+    const preview = await fetchBrevoTemplatePreview(templateId, forceRefresh);
+    return res.status(200).json({ ok: true, preview });
+  } catch (err) {
+    logger.error('Erreur GET /api/brevo/templates/:templateId/preview', {
+      templateId,
+      error: err instanceof Error ? err.message : 'Unknown error',
+    });
+    return res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : "Impossible de charger l'aperçu du template Brevo.",
     });
   }
 });

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import BrevoContactImporter, { dedupeGroupContacts } from './BrevoContactImporter';
+import BrevoEmailPreviewModal from './BrevoEmailPreviewModal';
 import {
   BrevoNativeEmailCampaign,
   CampaignByGroupStats,
@@ -920,6 +921,8 @@ export default function BrevoCampaignsGroupsPanel({
   const [launching, setLaunching] = useState(false);
   const [launchProgress, setLaunchProgress] = useState<{ sent: number; target: number; errors: number } | null>(null);
   const [confirmLaunchOpen, setConfirmLaunchOpen] = useState(false);
+  const [previewTemplateId, setPreviewTemplateId] = useState<number | null>(null);
+  const [previewContextLabel, setPreviewContextLabel] = useState<string | undefined>(undefined);
 
   // Ajout rapide 1 contact dans campagne existante (ex: M. Durand dans "Nouvel interlocuteur")
   const [quickAddOpen, setQuickAddOpen] = useState(false);
@@ -1168,14 +1171,16 @@ export default function BrevoCampaignsGroupsPanel({
     setConfirmLaunchOpen(false);
     setLaunching(true);
 
-    // Envoi automatique par tranches sécurisées de 40 mails (zéro timeout HTTP même sur 300+ clients, zéro doublon)
-    const CHUNK_SIZE = 40;
+    // Envoi fluide en 1 clic façon Brevo : tranches rapides de 50 mails (~2,5 s/tranche) + reprise auto
+    // en cas de micro-coupure réseau + garde anti-doublon Brevo côté serveur (zéro clic "Poursuivre" requis).
+    const CHUNK_SIZE = 50;
+    const MAX_CHUNK_RETRIES = 2;
     const eligibleNow =
       resultsData?.eligibleRemaining !== undefined
         ? resultsData.eligibleRemaining
         : Math.max(0, (resultsData?.audienceTotal || 0) - (resultsData?.stats.sent || 0));
     const totalTarget =
-      batchMode === 'batch' ? Math.max(1, Math.min(Number(batchSizeInput) || 40, Math.max(1, eligibleNow))) : Math.max(1, eligibleNow);
+      batchMode === 'batch' ? Math.max(1, Math.min(Number(batchSizeInput) || 50, Math.max(1, eligibleNow))) : Math.max(1, eligibleNow);
 
     let totalSent = 0;
     let totalErrors = 0;
@@ -1187,7 +1192,25 @@ export default function BrevoCampaignsGroupsPanel({
       let leftToSend = totalTarget;
       while (leftToSend > 0) {
         const chunkLimit = Math.min(CHUNK_SIZE, leftToSend);
-        const res = await launchCampaignRemote(selectedCampaignId, { batchLimit: chunkLimit });
+
+        let res: Awaited<ReturnType<typeof launchCampaignRemote>> | null = null;
+        let lastErr: any = null;
+        for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
+          try {
+            res = await launchCampaignRemote(selectedCampaignId, { batchLimit: chunkLimit });
+            lastErr = null;
+            break;
+          } catch (err: any) {
+            lastErr = err;
+            if (attempt < MAX_CHUNK_RETRIES) {
+              await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+            }
+          }
+        }
+        if (lastErr || !res) {
+          throw lastErr || new Error('Coupure réseau lors de l’envoi.');
+        }
+
         const sentNow = Number(res.sentCount || 0);
         const errNow = Array.isArray(res.errors) ? res.errors.length : 0;
         totalSent += sentNow;
@@ -1214,12 +1237,12 @@ export default function BrevoCampaignsGroupsPanel({
         }.`,
       });
     } catch (err: any) {
-      // Même en cas de coupure réseau en plein milieu, les lots précédents sont déjà sauvegardés !
+      // Même en cas de coupure réseau prolongée, les tranches déjà parties sont sécurisées sur Brevo & Monday !
       await loadCampaignResults(selectedCampaignId, true).catch(() => null);
       onNotify({
         type: 'err',
         text: `${err?.message || 'Coupure pendant l’envoi.'}${
-          totalSent > 0 ? ` (${totalSent} e-mail(s) déjà envoyés et sauvegardés — cliquez sur « Poursuivre » sans risque de doublon.)` : ''
+          totalSent > 0 ? ` (${totalSent} e-mail(s) déjà envoyés — cliquez sur « Poursuivre » sans risque de doublon.)` : ''
         }`,
       });
     } finally {
@@ -2344,7 +2367,8 @@ export default function BrevoCampaignsGroupsPanel({
               : Math.max(0, audTotal - st.sent - excludedUnsub);
           const eligibleTotal = Math.max(st.sent + remaining, audTotal - excludedUnsub);
           const progressPct = pct(st.sent, eligibleTotal || 1);
-          const firstStepReady = Boolean(parcours?.steps?.some((s) => s.active && s.templateId));
+          const firstStepTemplateId = parcours?.steps?.find((s) => s.active && s.templateId)?.templateId ?? null;
+          const firstStepReady = Boolean(firstStepTemplateId);
 
           return (
             <>
@@ -2410,6 +2434,30 @@ export default function BrevoCampaignsGroupsPanel({
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                    {firstStepTemplateId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreviewContextLabel(`Campagne « ${camp.name} »`);
+                          setPreviewTemplateId(firstStepTemplateId);
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '8px 12px',
+                          borderRadius: '10px',
+                          border: '1px solid #39A9DC',
+                          backgroundColor: '#FFFFFF',
+                          color: '#1B4565',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <Eye size={13} color="#39A9DC" /> Aperçu du mail
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setQuickAddOpen((v) => !v)}
@@ -2543,7 +2591,7 @@ export default function BrevoCampaignsGroupsPanel({
                     >
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
                         <Loader2 size={14} className="animate-spin" color="#39A9DC" />
-                        Envoi sécurisé par lots en cours : {launchProgress.sent} / {launchProgress.target} e-mails envoyés… (ne fermez pas cet onglet)
+                        Envoi en cours : {launchProgress.sent} / {launchProgress.target} e-mails envoyés… (ne fermez pas cet onglet)
                       </span>
                       <span style={{ color: '#047857' }}>
                         {pct(launchProgress.sent, launchProgress.target || 1)} %
@@ -3052,23 +3100,51 @@ export default function BrevoCampaignsGroupsPanel({
                           🔒 <strong>{excludedUnsub} contact(s) déjà désabonné(s) ou bouncé(s) sur Brevo</strong> sont automatiquement exclus (RGPD).<br />
                         </>
                       ) : null}
-                      Envoi sécurisé par tranches de 40 mails avec sauvegarde automatique anti-doublon.
+                      Envoi automatique en 1 clic avec protection anti-doublon Brevo.
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmLaunchOpen(false)}
-                        style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
-                      >
-                        Annuler
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleLaunchCampaign()}
-                        style={{ padding: '9px 16px', borderRadius: '10px', border: 'none', backgroundColor: '#059669', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: 'pointer' }}
-                      >
-                        ▶ Confirmer & Envoyer
-                      </button>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+                      {firstStepTemplateId ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPreviewContextLabel(`Vérification avant envoi — « ${camp.name} »`);
+                            setPreviewTemplateId(firstStepTemplateId);
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '9px 13px',
+                            borderRadius: '10px',
+                            border: '1px solid #39A9DC',
+                            backgroundColor: '#EBF6FC',
+                            color: '#1B4565',
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Eye size={13} color="#39A9DC" /> Aperçu du mail
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmLaunchOpen(false)}
+                          style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          Annuler
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleLaunchCampaign()}
+                          style={{ padding: '9px 16px', borderRadius: '10px', border: 'none', backgroundColor: '#059669', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: 'pointer' }}
+                        >
+                          ▶ Confirmer & Envoyer
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -3851,6 +3927,16 @@ export default function BrevoCampaignsGroupsPanel({
           </div>
         );
       })()}
+
+      {/* Modale Aperçu HTML Brevo (Ordinateur / Mobile) */}
+      <BrevoEmailPreviewModal
+        templateId={previewTemplateId}
+        contextLabel={previewContextLabel}
+        onClose={() => {
+          setPreviewTemplateId(null);
+          setPreviewContextLabel(undefined);
+        }}
+      />
     </div>
   );
 }

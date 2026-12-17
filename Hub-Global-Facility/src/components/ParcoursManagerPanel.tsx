@@ -10,6 +10,7 @@ import {
   ChevronUp,
   Clock,
   ExternalLink,
+  Eye,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -31,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
+import BrevoEmailPreviewModal from './BrevoEmailPreviewModal';
 import {
   BrevoTemplateInfo,
   createBrandedBrevoTemplate,
@@ -196,6 +198,8 @@ export default function ParcoursManagerPanel({
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
   const [templateSearch, setTemplateSearch] = useState('');
+  const [previewTemplateId, setPreviewTemplateId] = useState<number | null>(null);
+  const [previewContextLabel, setPreviewContextLabel] = useState<string | undefined>(undefined);
   const [showBrandedCreator, setShowBrandedCreator] = useState(false);
   const [creatingBranded, setCreatingBranded] = useState(false);
   const [tplName, setTplName] = useState(BRANDED_TEMPLATE_PRESETS[0].templateName);
@@ -1551,6 +1555,33 @@ export default function ParcoursManagerPanel({
                               onClick={(e) => e.stopPropagation()}
                               style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}
                             >
+                              {step.templateId && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPreviewContextLabel(`${selectedParcours.name} · Étape ${idx + 1}`);
+                                    setPreviewTemplateId(step.templateId);
+                                  }}
+                                  title="Voir l'aperçu visuel de cet e-mail (Ordinateur / Mobile)"
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '5px 9px',
+                                    borderRadius: '8px',
+                                    border: '1px solid #B4DDF0',
+                                    backgroundColor: '#EBF6FC',
+                                    color: '#1B4565',
+                                    fontSize: '11.5px',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <Eye size={12} color="#39A9DC" />
+                                  <span>Aperçu</span>
+                                </button>
+                              )}
+
                               <button
                                 type="button"
                                 onClick={() => setEditingStepId(isEditing ? null : step.id)}
@@ -2238,26 +2269,51 @@ export default function ParcoursManagerPanel({
                           <span style={{ fontSize: '10.5px', color: '#64748B' }}>
                             {usedIn.length > 0 ? `Dans : ${usedIn.join(', ')}` : 'Non assigné'}
                           </span>
-                          {tpl.isActive && onTestTemplateInContacts && (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
                             <button
                               type="button"
                               onClick={() => {
-                                setShowTemplatesModal(false);
-                                onTestTemplateInContacts(tpl.id);
+                                setPreviewContextLabel('Catalogue Templates Brevo');
+                                setPreviewTemplateId(tpl.id);
                               }}
+                              title="Prévisualiser le rendu HTML de ce template"
                               style={{
-                                border: 'none',
-                                background: 'transparent',
-                                color: '#0097D7',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                border: '1px solid #B4DDF0',
+                                background: '#EBF6FC',
+                                color: '#1B4565',
+                                borderRadius: '7px',
                                 fontSize: '11px',
                                 fontWeight: 800,
                                 cursor: 'pointer',
-                                padding: 0,
+                                padding: '3px 8px',
                               }}
                             >
-                              Tester →
+                              <Eye size={11} color="#39A9DC" /> Aperçu
                             </button>
-                          )}
+                            {tpl.isActive && onTestTemplateInContacts && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowTemplatesModal(false);
+                                  onTestTemplateInContacts(tpl.id);
+                                }}
+                                style={{
+                                  border: 'none',
+                                  background: 'transparent',
+                                  color: '#0097D7',
+                                  fontSize: '11px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                  padding: 0,
+                                }}
+                              >
+                                Tester →
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -2509,6 +2565,16 @@ export default function ParcoursManagerPanel({
           </div>
         </div>
       )}
+
+      {/* Modale Aperçu HTML Brevo (Ordinateur / Mobile) */}
+      <BrevoEmailPreviewModal
+        templateId={previewTemplateId}
+        contextLabel={previewContextLabel}
+        onClose={() => {
+          setPreviewTemplateId(null);
+          setPreviewContextLabel(undefined);
+        }}
+      />
     </div>
   );
 }

@@ -267,6 +267,7 @@ export interface BrevoMessageTrackingSummary {
   messageId: string;
   email: string;
   subject: string;
+  sentAt?: string;
   delivered?: boolean;
   opened: boolean;
   appleMppOpen?: boolean;
@@ -1326,135 +1327,297 @@ export async function fetchBrevoBlacklistedEmails(forceRefresh = false): Promise
   }
 }
 
-const campaignEventsCache = new Map<string, { ts: number; byMessageId: Record<string, BrevoMessageTrackingSummary> }>();
-const CAMPAIGN_EVENTS_TTL_MS = 25_000;
+export interface BrevoCampaignTagEventsResult {
+  byMessageId: Record<string, BrevoMessageTrackingSummary>;
+  byEmail: Record<string, BrevoMessageTrackingSummary>;
+  sentEmails: Set<string>;
+}
+
+const campaignEventsCache = new Map<string, { ts: number; data: BrevoCampaignTagEventsResult }>();
+const CAMPAIGN_EVENTS_TTL_MS = 20_000;
+
+export function invalidateCampaignEventsCache(campaignId?: string): void {
+  if (campaignId) {
+    campaignEventsCache.delete(String(campaignId).trim());
+  } else {
+    campaignEventsCache.clear();
+  }
+}
+
+function createEmptyTagEventsResult(): BrevoCampaignTagEventsResult {
+  return { byMessageId: {}, byEmail: {}, sentEmails: new Set<string>() };
+}
+
+function applyEventToTrackingSummary(
+  m: BrevoMessageTrackingSummary,
+  evType: string,
+  subject: string,
+  dateStr: string,
+  linkStr: string
+): void {
+  if (subject && !m.subject) m.subject = subject;
+  if (dateStr && (!m.sentAt || dateStr < m.sentAt)) m.sentAt = dateStr;
+
+  const isDelivered = evType === 'delivered';
+  const isAppleMpp =
+    evType === 'proxy_open' ||
+    evType === 'unique_proxy_open' ||
+    evType === 'unique_proxy_opened' ||
+    evType === 'loaded_by_proxy';
+  const isOpen =
+    evType === 'opened' ||
+    evType === 'unique_opened' ||
+    evType === 'first_opening' ||
+    isAppleMpp;
+  const isClick = evType === 'clicks' || evType === 'click';
+  const isSpam = evType === 'spam' || evType === 'complaint';
+  const isUnsub = evType === 'unsubscribed' || evType === 'unsubscribe' || isSpam;
+  const isSoftBounce = evType === 'soft_bounce' || evType === 'softbounces';
+  const isHardBounce =
+    evType === 'hard_bounce' ||
+    evType === 'hardbounces' ||
+    evType === 'hard_bounces' ||
+    evType === 'invalid_email' ||
+    evType === 'blocked' ||
+    evType === 'error';
+  const isBounce = isSoftBounce || isHardBounce;
+
+  if (isDelivered) {
+    m.delivered = true;
+    if (m.softBounce && !m.hardBounce) {
+      m.softBounce = false;
+      m.bounced = false;
+    }
+  } else if (isOpen) {
+    m.delivered = true;
+    m.opened = true;
+    if (isAppleMpp) m.appleMppOpen = true;
+    m.openCount += 1;
+    if (!m.firstOpenedAt || (dateStr && dateStr < m.firstOpenedAt)) m.firstOpenedAt = dateStr;
+  } else if (isClick) {
+    m.delivered = true;
+    m.clicked = true;
+    m.opened = true;
+    m.clickCount += 1;
+    if (!m.lastClickedAt || (dateStr && dateStr > m.lastClickedAt)) m.lastClickedAt = dateStr;
+    if (linkStr && !m.lastLink) m.lastLink = linkStr;
+  } else if (isUnsub) {
+    m.unsubscribed = true;
+    if (isSpam) m.spamComplaint = true;
+  } else if (isBounce) {
+    if (isHardBounce) {
+      m.bounced = true;
+      m.hardBounce = true;
+    } else if (isSoftBounce && !m.delivered) {
+      m.bounced = true;
+      m.softBounce = true;
+    }
+  }
+}
 
 /**
- * Récupère jusqu'à 2 500 événements Brevo filtrés spécifiquement sur le tag `camp:<campaignId>`
- * (évite la troncature à 500 événements globaux lors des campagnes de 300+ destinataires).
+ * Récupère l'ensemble des événements Brevo filtrés sur le tag `camp:<campaignId>` (paginé jusqu'à 10 000 événements).
+ * Retourne simultanément `byMessageId`, `byEmail` (agrégé tous messageIds confondus) et `sentEmails` (garde anti-doublon multi-instances).
  */
 export async function fetchBrevoCampaignEventsByTag(
   campaignId: string,
   forceRefresh = false
-): Promise<Record<string, BrevoMessageTrackingSummary>> {
+): Promise<BrevoCampaignTagEventsResult> {
   const cleanId = String(campaignId || '').trim();
-  if (!cleanId) return {};
+  if (!cleanId) return createEmptyTagEventsResult();
 
   const cached = campaignEventsCache.get(cleanId);
   if (!forceRefresh && cached && Date.now() - cached.ts < CAMPAIGN_EVENTS_TTL_MS) {
-    return cached.byMessageId;
+    return cached.data;
   }
 
   const apiKey = getSecret('BREVO_API_KEY');
   const headers = { accept: 'application/json', 'api-key': apiKey };
-  const byMessageId: Record<string, BrevoMessageTrackingSummary> = {};
+  const result = createEmptyTagEventsResult();
 
   try {
     const tagParam = encodeURIComponent(`camp:${cleanId}`);
-    const res = await fetch(
-      `${BREVO_API_BASE}/smtp/statistics/events?tags=${tagParam}&limit=2500&sort=desc`,
-      { method: 'GET', headers }
-    );
-    if (!res.ok) {
-      return cached?.byMessageId || {};
-    }
-    const evData = (await res.json()) as {
-      events?: Array<{
-        email?: string;
-        date?: string;
-        subject?: string;
-        event?: string;
-        link?: string;
-        messageId?: string;
-      }>;
-    };
+    const PAGE_LIMIT = 2500;
+    const MAX_PAGES = 4;
 
-    for (const ev of evData.events || []) {
-      const msgId = String(ev.messageId || '').trim();
-      const email = String(ev.email || '').trim().toLowerCase();
-      if (!msgId || !email) continue;
-
-      const evType = String(ev.event || '').toLowerCase();
-      const subject = String(ev.subject || '').trim();
-      const dateStr = String(ev.date || '');
-      const linkStr = String(ev.link || '');
-
-      const isDelivered = evType === 'delivered';
-      const isAppleMpp =
-        evType === 'proxy_open' ||
-        evType === 'unique_proxy_open' ||
-        evType === 'unique_proxy_opened' ||
-        evType === 'loaded_by_proxy';
-      const isOpen =
-        evType === 'opened' ||
-        evType === 'unique_opened' ||
-        evType === 'first_opening' ||
-        isAppleMpp;
-      const isClick = evType === 'clicks' || evType === 'click';
-      const isSpam = evType === 'spam' || evType === 'complaint';
-      const isUnsub = evType === 'unsubscribed' || evType === 'unsubscribe' || isSpam;
-      const isSoftBounce = evType === 'soft_bounce' || evType === 'softbounces' || evType === 'deferred';
-      const isHardBounce =
-        evType === 'hard_bounce' ||
-        evType === 'hardbounces' ||
-        evType === 'hard_bounces' ||
-        evType === 'invalid_email' ||
-        evType === 'blocked' ||
-        evType === 'error';
-      const isBounce = isSoftBounce || isHardBounce;
-
-      if (!byMessageId[msgId]) {
-        byMessageId[msgId] = {
-          messageId: msgId,
-          email,
-          subject,
-          delivered: false,
-          opened: false,
-          appleMppOpen: false,
-          clicked: false,
-          unsubscribed: false,
-          spamComplaint: false,
-          bounced: false,
-          softBounce: false,
-          hardBounce: false,
-          openCount: 0,
-          clickCount: 0,
-        };
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const offset = page * PAGE_LIMIT;
+      const res = await fetch(
+        `${BREVO_API_BASE}/smtp/statistics/events?tags=${tagParam}&limit=${PAGE_LIMIT}&offset=${offset}&sort=desc`,
+        { method: 'GET', headers }
+      );
+      if (!res.ok) {
+        if (page === 0) return cached?.data || result;
+        break;
       }
-      const m = byMessageId[msgId];
-      if (subject && !m.subject) m.subject = subject;
-      if (isDelivered) {
-        m.delivered = true;
-      } else if (isOpen) {
-        m.delivered = true;
-        m.opened = true;
-        if (isAppleMpp) m.appleMppOpen = true;
-        m.openCount += 1;
-        if (!m.firstOpenedAt || dateStr < m.firstOpenedAt) m.firstOpenedAt = dateStr;
-      } else if (isClick) {
-        m.delivered = true;
-        m.clicked = true;
-        m.opened = true;
-        m.clickCount += 1;
-        if (!m.lastClickedAt || dateStr > m.lastClickedAt) m.lastClickedAt = dateStr;
-        if (linkStr && !m.lastLink) m.lastLink = linkStr;
-      } else if (isUnsub) {
-        m.unsubscribed = true;
-        if (isSpam) m.spamComplaint = true;
-      } else if (isBounce) {
-        m.bounced = true;
-        if (isSoftBounce) m.softBounce = true;
-        if (isHardBounce) m.hardBounce = true;
+      const evData = (await res.json()) as {
+        events?: Array<{
+          email?: string;
+          date?: string;
+          subject?: string;
+          event?: string;
+          tag?: string;
+          link?: string;
+          messageId?: string;
+        }>;
+      };
+      const rows = evData.events || [];
+
+      for (const ev of rows) {
+        const rawTag = String(ev.tag || '').toLowerCase();
+        if (rawTag.includes('test:true')) continue;
+
+        const msgId = String(ev.messageId || '').trim();
+        const email = String(ev.email || '').trim().toLowerCase();
+        if (!email) continue;
+
+        const evType = String(ev.event || '').toLowerCase();
+        const subject = String(ev.subject || '').trim();
+        const dateStr = String(ev.date || '');
+        const linkStr = String(ev.link || '');
+
+        result.sentEmails.add(email);
+
+        if (msgId) {
+          if (!result.byMessageId[msgId]) {
+            result.byMessageId[msgId] = {
+              messageId: msgId,
+              email,
+              subject,
+              sentAt: dateStr || undefined,
+              delivered: false,
+              opened: false,
+              appleMppOpen: false,
+              clicked: false,
+              unsubscribed: false,
+              spamComplaint: false,
+              bounced: false,
+              softBounce: false,
+              hardBounce: false,
+              openCount: 0,
+              clickCount: 0,
+            };
+          }
+          applyEventToTrackingSummary(result.byMessageId[msgId], evType, subject, dateStr, linkStr);
+        }
+
+        if (!result.byEmail[email]) {
+          result.byEmail[email] = {
+            messageId: msgId,
+            email,
+            subject,
+            sentAt: dateStr || undefined,
+            delivered: false,
+            opened: false,
+            appleMppOpen: false,
+            clicked: false,
+            unsubscribed: false,
+            spamComplaint: false,
+            bounced: false,
+            softBounce: false,
+            hardBounce: false,
+            openCount: 0,
+            clickCount: 0,
+          };
+        } else if (msgId && !result.byEmail[email].messageId) {
+          result.byEmail[email].messageId = msgId;
+        }
+        applyEventToTrackingSummary(result.byEmail[email], evType, subject, dateStr, linkStr);
       }
+
+      if (rows.length < PAGE_LIMIT) break;
     }
 
-    campaignEventsCache.set(cleanId, { ts: Date.now(), byMessageId });
-    return byMessageId;
+    campaignEventsCache.set(cleanId, { ts: Date.now(), data: result });
+    return result;
   } catch (err) {
     logger.warn('Impossible de récupérer les événements Brevo par tag campagne', {
       campaignId: cleanId,
       error: err instanceof Error ? err.message : 'unknown',
     });
-    return cached?.byMessageId || {};
+    return cached?.data || result;
   }
+}
+
+export interface BrevoTemplatePreview {
+  id: number;
+  name: string;
+  subject: string;
+  htmlContent: string;
+  senderName: string;
+  senderEmail: string;
+  replyTo: string;
+  isActive: boolean;
+  tag: string;
+  tags: string[];
+  modifiedAt: string;
+}
+
+const templatePreviewCache = new Map<number, { ts: number; data: BrevoTemplatePreview }>();
+const TEMPLATE_PREVIEW_TTL_MS = 120_000;
+
+/**
+ * Récupère le rendu HTML complet + métadonnées (objet, expéditeur, statut) d'un template transactionnel Brevo
+ * pour permettre la prévisualisation visuelle (Ordinateur / Mobile) avant l'envoi.
+ */
+export async function fetchBrevoTemplatePreview(
+  templateId: number,
+  forceRefresh = false
+): Promise<BrevoTemplatePreview> {
+  const id = Math.floor(Number(templateId));
+  if (!Number.isFinite(id) || id <= 0) {
+    throw new Error('Identifiant de template Brevo invalide.');
+  }
+
+  const cached = templatePreviewCache.get(id);
+  if (!forceRefresh && cached && Date.now() - cached.ts < TEMPLATE_PREVIEW_TTL_MS) {
+    return cached.data;
+  }
+
+  const apiKey = getSecret('BREVO_API_KEY');
+  const res = await fetch(`${BREVO_API_BASE}/smtp/templates/${id}`, {
+    method: 'GET',
+    headers: { accept: 'application/json', 'api-key': apiKey },
+  });
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const err = (await res.json()) as { code?: string; message?: string };
+      if (err?.message) detail = `${res.status} (${err.code || 'brevo_error'}): ${err.message}`;
+    } catch {
+      // ignore
+    }
+    throw new Error(`Impossible de charger l'aperçu du template #${id} : ${detail}`);
+  }
+
+  const raw = (await res.json()) as {
+    id?: number;
+    name?: string;
+    subject?: string;
+    htmlContent?: string;
+    sender?: { name?: string; email?: string };
+    replyTo?: string;
+    isActive?: boolean;
+    tag?: string;
+    modifiedAt?: string;
+  };
+
+  const rawTag = String(raw.tag || '').trim();
+  const preview: BrevoTemplatePreview = {
+    id: Number(raw.id || id),
+    name: String(raw.name || `Template #${id}`).trim(),
+    subject: String(raw.subject || '').trim(),
+    htmlContent: String(raw.htmlContent || ''),
+    senderName: String(raw.sender?.name || 'GROUPE FACILITY').trim(),
+    senderEmail: String(raw.sender?.email || '').trim(),
+    replyTo: String(raw.replyTo || '').trim(),
+    isActive: Boolean(raw.isActive),
+    tag: rawTag,
+    tags: parseTemplateTags(rawTag),
+    modifiedAt: String(raw.modifiedAt || ''),
+  };
+
+  templatePreviewCache.set(id, { ts: Date.now(), data: preview });
+  return preview;
 }

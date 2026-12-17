@@ -519,6 +519,51 @@ export async function createBrandedBrevoTemplate(
   };
 }
 
+export interface BrevoTemplatePreview {
+  id: number;
+  name: string;
+  subject: string;
+  htmlContent: string;
+  senderName: string;
+  senderEmail: string;
+  replyTo: string;
+  isActive: boolean;
+  tag: string;
+  tags: string[];
+  modifiedAt: string;
+}
+
+const templatePreviewMemCache = new Map<number, { ts: number; data: BrevoTemplatePreview }>();
+const TEMPLATE_PREVIEW_CLIENT_TTL_MS = 120_000;
+
+export async function fetchBrevoTemplatePreview(
+  templateId: number,
+  forceRefresh = false
+): Promise<BrevoTemplatePreview> {
+  const id = Math.floor(Number(templateId));
+  if (!Number.isFinite(id) || id <= 0) {
+    throw new Error('Identifiant de template Brevo invalide.');
+  }
+  const cached = templatePreviewMemCache.get(id);
+  if (!forceRefresh && cached && Date.now() - cached.ts < TEMPLATE_PREVIEW_CLIENT_TTL_MS) {
+    return cached.data;
+  }
+  const url = forceRefresh
+    ? `${BREVO_BRIDGE_URL}/api/brevo/templates/${id}/preview?refresh=1`
+    : `${BREVO_BRIDGE_URL}/api/brevo/templates/${id}/preview`;
+  const res = await bridgeFetch(url, {
+    method: 'GET',
+    headers: { accept: 'application/json' },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.ok || !data?.preview) {
+    throw new Error(data?.error || `Impossible de charger l'aperçu du template #${id} (HTTP ${res.status})`);
+  }
+  const preview = data.preview as BrevoTemplatePreview;
+  templatePreviewMemCache.set(id, { ts: Date.now(), data: preview });
+  return preview;
+}
+
 export async function fetchBrevoMeta(forceRefresh = false): Promise<BrevoAccountMeta> {
   try {
     const url = forceRefresh

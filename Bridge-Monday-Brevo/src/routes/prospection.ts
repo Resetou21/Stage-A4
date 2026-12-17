@@ -1,9 +1,11 @@
 import { Router, Request, Response } from 'express';
 import {
+  BrevoCampaignTagEventsResult,
   BrevoInsightsResult,
   fetchBrevoBlacklistedEmails,
   fetchBrevoCampaignEventsByTag,
   fetchBrevoInsights,
+  invalidateCampaignEventsCache,
   listBrevoEmailCampaigns,
   sendTransactionalTemplateEmail,
 } from '../services/brevo';
@@ -1167,13 +1169,19 @@ async function resolveCampaignAudience(
 /**
  * GET /api/prospection/campaigns/:campaignId/results
  * Retourne les résultats détaillés d'une campagne (façon Brevo : Envoyés, Reçus, Ouverts, Cliqués, Désabonnés, Bounces)
- * avec réconciliation live des événements Brevo par tag campagne (jusqu'à 2 500 événements) + messageId.
+ * avec réconciliation complète par tag `camp:<id>` (jusqu'à 10 000 événements), par messageId ET par e-mail,
+ * plus auto-rattrapage des destinataires envoyés sur Brevo qui auraient manqué le stockage local.
  */
 prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (req: Request, res: Response) => {
   const campaignId = String(req.params.campaignId || '').trim();
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
   try {
-    const [campaigns, parcoursList, unsubMap, insights, taggedByMessageId] = await Promise.all([
+    const emptyTagEvents: BrevoCampaignTagEventsResult = {
+      byMessageId: {},
+      byEmail: {},
+      sentEmails: new Set<string>(),
+    };
+    const [campaigns, parcoursList, unsubMap, insights, taggedEvents] = await Promise.all([
       loadCampaignsList(forceRefresh),
       loadParcoursList(forceRefresh),
       loadMergedUnsubscribedMap(forceRefresh),
@@ -1187,20 +1195,79 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
           byMessageId: {},
         })
       ),
-      fetchBrevoCampaignEventsByTag(campaignId, forceRefresh).catch(() => ({} as Record<string, any>)),
+      fetchBrevoCampaignEventsByTag(campaignId, forceRefresh).catch(() => emptyTagEvents),
     ]);
 
-    const mergedByMessageId = { ...(insights.byMessageId || {}), ...(taggedByMessageId || {}) };
+    const mergedByMessageId = { ...(insights.byMessageId || {}), ...(taggedEvents.byMessageId || {}) };
+    const taggedByEmail = taggedEvents.byEmail || {};
 
     const campaign = campaigns.find((c) => c.id === campaignId);
     if (!campaign) {
       return res.status(404).json({ ok: false, error: 'Campagne introuvable.' });
     }
 
-    const recipients = await loadCampaignRecipients(campaignId, forceRefresh);
+    const parcours = parcoursList.find((p) => p.id === campaign.parcoursId) || null;
+    const activeSteps = (parcours?.steps || []).filter((s) => s.active && s.templateId);
+    const firstActiveStep = activeSteps[0];
+
+    const [recipients, audienceRes, groupsAll] = await Promise.all([
+      loadCampaignRecipients(campaignId, forceRefresh),
+      resolveCampaignAudience(campaign, false).catch(() => ({
+        audience: [] as Array<GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }>,
+        unsubMap,
+      })),
+      loadGroupsList(false).catch(() => [] as ContactGroup[]),
+    ]);
+    const audience = audienceRes.audience;
     let dirty = false;
 
-    // Réconciliation live par messageId (filet de sécurité en plus des webhooks Brevo)
+    // 1. Auto-rattrapage depuis Brevo : si un membre de l'audience a bien été envoyé sur Brevo (`camp:<id>`)
+    // mais n'était pas encore enregistré en stockage local (ex: bascule multi-instances), on reconstitue sa fiche !
+    if (firstActiveStep && taggedEvents.sentEmails.size > 0) {
+      for (const member of audience) {
+        const ek = normalizeEmailKey(member.email);
+        if (!ek || !taggedEvents.sentEmails.has(ek)) continue;
+        const emailTrack = taggedByEmail[ek];
+        const existing = recipients[ek];
+        if (!existing || !existing.stepStates?.[firstActiveStep.id]?.sentAt) {
+          const sentAt = emailTrack?.sentAt || campaign.launchedAt || new Date().toISOString();
+          recipients[ek] = {
+            ...(existing || {}),
+            email: ek,
+            name: member.name || existing?.name,
+            company: member.company || existing?.company,
+            phone: member.phone || existing?.phone,
+            ville: member.ville || existing?.ville,
+            animateur: member.animateur || existing?.animateur,
+            sourceBoardId: member.sourceBoardId || existing?.sourceBoardId,
+            sourceItemId: member.sourceItemId || existing?.sourceItemId,
+            sourceGroupId: member.sourceGroupId || existing?.sourceGroupId,
+            sourceGroupName: member.sourceGroupName || existing?.sourceGroupName,
+            goActive: existing?.goActive ?? activeSteps.length > 1,
+            startedAt: existing?.startedAt || sentAt,
+            stepStates: {
+              ...(existing?.stepStates || {}),
+              [firstActiveStep.id]: {
+                stepId: firstActiveStep.id,
+                templateId: firstActiveStep.templateId!,
+                status: emailTrack?.clicked ? 'clicked' : emailTrack?.opened ? 'opened' : 'sent',
+                sentAt,
+                openCount: emailTrack?.openCount || 0,
+                clickCount: emailTrack?.clickCount || 0,
+                ...(emailTrack?.firstOpenedAt ? { openedAt: emailTrack.firstOpenedAt } : {}),
+                ...(emailTrack?.lastClickedAt ? { clickedAt: emailTrack.lastClickedAt } : {}),
+                ...(emailTrack?.lastLink ? { lastLink: emailTrack.lastLink } : {}),
+                ...(emailTrack?.messageId ? { messageId: emailTrack.messageId } : {}),
+              },
+            },
+            updatedAt: new Date().toISOString(),
+          };
+          dirty = true;
+        }
+      }
+    }
+
+    // 2. Réconciliation live par messageId ET par e-mail (capture aussi les ouvertures/clics sur d'éventuels messageIds multiples)
     for (const rec of Object.values(recipients)) {
       const ek = normalizeEmailKey(rec.email);
       if (unsubMap[ek]?.reason === 'unsubscribed' && !rec.unsubscribed) {
@@ -1208,33 +1275,47 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
         rec.goActive = false;
         dirty = true;
       }
-      for (const st of Object.values(rec.stepStates || {})) {
-        if (!st.messageId) continue;
-        const track = mergedByMessageId[st.messageId];
+
+      const stepList = Object.values(rec.stepStates || {});
+      const emailTrack = taggedByEmail[ek];
+
+      for (const st of stepList) {
+        const track = (st.messageId ? mergedByMessageId[st.messageId] : undefined) || emailTrack;
         if (!track) continue;
 
         if (track.delivered && !rec.delivered) {
           rec.delivered = true;
+          if (rec.softBounced && !rec.hardBounced) {
+            rec.softBounced = false;
+            rec.bounced = false;
+          }
           dirty = true;
         }
-        if (track.clicked && (!rec.clicked || st.status !== 'clicked')) {
-          rec.delivered = true;
-          rec.opened = true;
-          rec.clicked = true;
-          st.status = 'clicked';
-          st.clickCount = Math.max(st.clickCount || 0, track.clickCount || 1);
-          st.openCount = Math.max(st.openCount || 0, track.openCount || 1);
-          if (track.lastClickedAt) st.clickedAt = track.lastClickedAt;
-          if (track.firstOpenedAt && !st.openedAt) st.openedAt = track.firstOpenedAt;
-          if (track.lastLink) st.lastLink = track.lastLink;
-          dirty = true;
-        } else if (track.opened && (!rec.opened || st.status === 'sent')) {
-          rec.delivered = true;
-          rec.opened = true;
-          st.status = 'opened';
-          st.openCount = Math.max(st.openCount || 0, track.openCount || 1);
-          if (track.firstOpenedAt && !st.openedAt) st.openedAt = track.firstOpenedAt;
-          dirty = true;
+        if (track.clicked) {
+          const nextClicks = Math.max(st.clickCount || 0, track.clickCount || 1);
+          const nextOpens = Math.max(st.openCount || 0, track.openCount || 1);
+          if (!rec.clicked || st.status !== 'clicked' || nextClicks !== (st.clickCount || 0)) {
+            rec.delivered = true;
+            rec.opened = true;
+            rec.clicked = true;
+            st.status = 'clicked';
+            st.clickCount = nextClicks;
+            st.openCount = nextOpens;
+            if (track.lastClickedAt) st.clickedAt = track.lastClickedAt;
+            if (track.firstOpenedAt && !st.openedAt) st.openedAt = track.firstOpenedAt;
+            if (track.lastLink) st.lastLink = track.lastLink;
+            dirty = true;
+          }
+        } else if (track.opened) {
+          const nextOpens = Math.max(st.openCount || 0, track.openCount || 1);
+          if (!rec.opened || st.status === 'sent' || nextOpens !== (st.openCount || 0)) {
+            rec.delivered = true;
+            rec.opened = true;
+            if (st.status !== 'clicked') st.status = 'opened';
+            st.openCount = nextOpens;
+            if (track.firstOpenedAt && !st.openedAt) st.openedAt = track.firstOpenedAt;
+            dirty = true;
+          }
         }
         if (track.unsubscribed && !rec.unsubscribed) {
           rec.unsubscribed = true;
@@ -1247,7 +1328,7 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
           rec.appleMppOpened = true;
           dirty = true;
         }
-        if (track.softBounce && !rec.softBounced) {
+        if (track.softBounce && !rec.delivered && !rec.softBounced) {
           rec.bounced = true;
           rec.softBounced = true;
           dirty = true;
@@ -1262,25 +1343,53 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
       }
     }
 
-    const stats = computeCampaignStats(recipients, unsubMap);
+    // Calcul exact des destinataires réellement éligibles restants et des désabonnés Brevo déjà exclus
+    let excludedUnsubscribedCount = 0;
+    let eligibleRemaining = 0;
+    for (const member of audience) {
+      const ek = normalizeEmailKey(member.email);
+      if (unsubMap[ek]) {
+        excludedUnsubscribedCount++;
+        continue;
+      }
+      const existing = recipients[ek];
+      if (
+        (firstActiveStep && existing?.stepStates?.[firstActiveStep.id]?.sentAt) ||
+        taggedEvents.sentEmails.has(ek)
+      ) {
+        continue;
+      }
+      eligibleRemaining++;
+    }
 
-    if (dirty) {
+    const stats = computeCampaignStats(recipients, unsubMap);
+    const shouldMarkCompleted =
+      activeSteps.length === 1 &&
+      eligibleRemaining === 0 &&
+      stats.sent > 0 &&
+      campaign.status !== 'completed';
+
+    if (dirty || shouldMarkCompleted) {
       await withStoreLock(async () => {
-        await saveCampaignRecipients(campaignId, recipients);
-        const allC = await loadCampaignsList(false);
+        const latestRecips = await loadCampaignRecipients(campaignId, true);
+        const mergedSave = { ...latestRecips, ...recipients };
+        await saveCampaignRecipients(campaignId, mergedSave);
+        const allC = await loadCampaignsList(true);
         const idx = allC.findIndex((c) => c.id === campaignId);
         if (idx >= 0) {
-          allC[idx] = { ...allC[idx], recipientCount: Object.keys(recipients).length, stats };
+          allC[idx] = {
+            ...allC[idx],
+            recipientCount: Object.keys(mergedSave).length,
+            stats,
+            ...(shouldMarkCompleted
+              ? { status: 'completed', completedAt: allC[idx].completedAt || new Date().toISOString() }
+              : {}),
+          };
           await saveCampaignsList(allC);
         }
       });
     }
 
-    const { audience } = await resolveCampaignAudience(campaign, false).catch(() => ({
-      audience: [] as GroupContactEntry[],
-      unsubMap,
-    }));
-    const groupsAll = await loadGroupsList(false).catch(() => [] as ContactGroup[]);
     const grpNameById = new Map(groupsAll.map((g) => [g.id, g.name]));
     const defaultGroupName =
       (campaign.groupIds || []).map((gid) => grpNameById.get(gid) || gid).join(' + ') || 'Contacts manuels';
@@ -1324,28 +1433,13 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
       byGroupMap.set(gName, cur);
     }
 
-    const parcours = parcoursList.find((p) => p.id === campaign.parcoursId) || null;
-    const firstActiveStep = (parcours?.steps || []).find((s) => s.active && s.templateId);
-
-    // Calcul exact des destinataires réellement éligibles restants et des désabonnés Brevo déjà exclus
-    let excludedUnsubscribedCount = 0;
-    let eligibleRemaining = 0;
-    for (const member of audience) {
-      const ek = normalizeEmailKey(member.email);
-      if (unsubMap[ek]) {
-        excludedUnsubscribedCount++;
-        continue;
-      }
-      const existing = recipients[ek];
-      if (firstActiveStep && existing?.stepStates?.[firstActiveStep.id]?.sentAt) {
-        continue;
-      }
-      eligibleRemaining++;
-    }
+    const effectiveCampaign = shouldMarkCompleted
+      ? { ...campaign, status: 'completed' as const, stats, recipientCount: Object.keys(recipients).length }
+      : { ...campaign, stats, recipientCount: Object.keys(recipients).length };
 
     return res.status(200).json({
       ok: true,
-      campaign: { ...campaign, stats, recipientCount: Object.keys(recipients).length },
+      campaign: effectiveCampaign,
       parcours,
       stats,
       byGroup: Array.from(byGroupMap.values()),
@@ -1399,12 +1493,12 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
     }
     const firstStep = activeSteps[0];
 
-    // Mode TEST 1 e-mail (sans modifier les stats ni envoyer aux clients)
+    // Mode TEST 1 e-mail (sans modifier les stats ni polluer le tag `camp:<id>` de la vraie campagne)
     if (testEmail) {
       if (!testEmail.includes('@')) {
         return res.status(400).json({ ok: false, error: 'Adresse e-mail de test invalide.' });
       }
-      const extraTags = [`test:true`, `camp:${campaign.id}`, `parcours:${parcours.id}`, `step:${firstStep.id}`];
+      const extraTags = [`test:true`, `camp-test:${campaign.id}`, `parcours:${parcours.id}`, `step:${firstStep.id}`];
       if (parcours.sectorTag) extraTags.push(parcours.sectorTag);
       const sendRes = await sendTransactionalTemplateEmail({
         toEmail: testEmail,
@@ -1439,9 +1533,18 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
     activeLaunchLocks.add(campaignId);
 
     try {
-      // Mode LANCEMENT RÉEL (tout le groupe ou lot partiel ex: 40/286)
-      const { audience, unsubMap } = await resolveCampaignAudience(campaign, false);
-      const recipients = await loadCampaignRecipients(campaignId, false);
+      // Mode LANCEMENT RÉEL : lecture fraîche du stockage + croisement direct avec Brevo (`sentEmails`)
+      // pour garantir mathématiquement ZÉRO doublon même en cas de multi-instances Cloud Run !
+      const emptyTagEvents: BrevoCampaignTagEventsResult = {
+        byMessageId: {},
+        byEmail: {},
+        sentEmails: new Set<string>(),
+      };
+      const [{ audience, unsubMap }, recipients, brevoTagEvents] = await Promise.all([
+        resolveCampaignAudience(campaign, false),
+        loadCampaignRecipients(campaignId, true),
+        fetchBrevoCampaignEventsByTag(campaignId, true).catch(() => emptyTagEvents),
+      ]);
 
       // Ajoute aussi d'éventuels contacts passés directement dans le body
       const extraContacts = Array.isArray(req.body?.extraContacts)
@@ -1456,6 +1559,7 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
       const skippedUnsubscribed: string[] = [];
       const skippedAlreadySent: string[] = [];
       const toSend: Array<GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }> = [];
+      const batchUpdates: Record<string, CampaignRecipientState> = {};
 
       for (const member of mergedAudience) {
         const ek = normalizeEmailKey(member.email);
@@ -1465,7 +1569,7 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
           skippedUnsubscribed.push(ek);
           // Garde trace dans la campagne qu'il est désabonné
           if (!recipients[ek]) {
-            recipients[ek] = {
+            const unsubRec: CampaignRecipientState = {
               email: ek,
               name: member.name,
               company: member.company,
@@ -1483,6 +1587,8 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
               hardBounced: unsubMap[ek].reason === 'hard_bounce',
               updatedAt: new Date().toISOString(),
             };
+            recipients[ek] = unsubRec;
+            batchUpdates[ek] = unsubRec;
           }
           continue;
         }
@@ -1493,18 +1599,56 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
           continue;
         }
 
+        // Double filet anti-doublon inter-instances : déjà envoyé sur Brevo pour cette campagne !
+        if (brevoTagEvents.sentEmails.has(ek)) {
+          skippedAlreadySent.push(ek);
+          const evTrack = brevoTagEvents.byEmail[ek];
+          const backfilled: CampaignRecipientState = {
+            ...(existing || {}),
+            email: ek,
+            name: member.name || existing?.name,
+            company: member.company || existing?.company,
+            phone: member.phone || existing?.phone,
+            ville: member.ville || existing?.ville,
+            animateur: member.animateur || existing?.animateur,
+            sourceBoardId: member.sourceBoardId || existing?.sourceBoardId,
+            sourceItemId: member.sourceItemId || existing?.sourceItemId,
+            sourceGroupId: member.sourceGroupId || existing?.sourceGroupId,
+            sourceGroupName: member.sourceGroupName || existing?.sourceGroupName,
+            goActive: activeSteps.length > 1,
+            startedAt: existing?.startedAt || evTrack?.sentAt || new Date().toISOString(),
+            delivered: Boolean(evTrack?.delivered || existing?.delivered),
+            opened: Boolean(evTrack?.opened || existing?.opened),
+            clicked: Boolean(evTrack?.clicked || existing?.clicked),
+            stepStates: {
+              ...(existing?.stepStates || {}),
+              [firstStep.id]: {
+                stepId: firstStep.id,
+                templateId: firstStep.templateId!,
+                status: evTrack?.clicked ? 'clicked' : evTrack?.opened ? 'opened' : 'sent',
+                sentAt: evTrack?.sentAt || new Date().toISOString(),
+                openCount: evTrack?.openCount || 0,
+                clickCount: evTrack?.clickCount || 0,
+                ...(evTrack?.messageId ? { messageId: evTrack.messageId } : {}),
+              },
+            },
+            updatedAt: new Date().toISOString(),
+          };
+          recipients[ek] = backfilled;
+          batchUpdates[ek] = backfilled;
+          continue;
+        }
+
         toSend.push(member);
       }
 
       const batch = batchLimit > 0 ? toSend.slice(0, batchLimit) : toSend;
       const nowIso = new Date().toISOString();
       let sentCount = 0;
-      let processedSinceCheckpoint = 0;
-      const CHECKPOINT_EVERY = 25;
       const errors: Array<{ email: string; error: string }> = [];
 
-      // Envoi par petits paquets parallèles de 5 avec sauvegarde checkpoint tous les 25 mails (zéro risque de doublon)
-      const CONCURRENCY = 5;
+      // Envoi fluide par paquets parallèles de 8 (50 mails en ~2,5 s, 1 seule sauvegarde atomique à la fin de la tranche)
+      const CONCURRENCY = 8;
       for (let i = 0; i < batch.length; i += CONCURRENCY) {
         const slice = batch.slice(i, i + CONCURRENCY);
         await Promise.all(
@@ -1530,7 +1674,7 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
                 extraTags,
               });
               const prev = recipients[ek];
-              recipients[ek] = {
+              const nextRec: CampaignRecipientState = {
                 ...(prev || {}),
                 email: ek,
                 name: member.name || prev?.name,
@@ -1558,12 +1702,14 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
                 },
                 updatedAt: new Date().toISOString(),
               };
+              recipients[ek] = nextRec;
+              batchUpdates[ek] = nextRec;
               sentCount++;
             } catch (err) {
               const msg = err instanceof Error ? err.message : 'Erreur envoi Brevo';
               errors.push({ email: ek, error: msg });
               const prev = recipients[ek];
-              recipients[ek] = {
+              const errRec: CampaignRecipientState = {
                 ...(prev || {}),
                 email: ek,
                 name: member.name || prev?.name,
@@ -1588,27 +1734,31 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
                 softBounced: true,
                 updatedAt: new Date().toISOString(),
               };
+              recipients[ek] = errRec;
+              batchUpdates[ek] = errRec;
             }
           })
         );
 
-        processedSinceCheckpoint += slice.length;
-        if (processedSinceCheckpoint >= CHECKPOINT_EVERY && i + CONCURRENCY < batch.length) {
-          processedSinceCheckpoint = 0;
-          await withStoreLock(() => saveCampaignRecipients(campaignId, recipients));
-        }
         if (i + CONCURRENCY < batch.length) {
-          await new Promise((r) => setTimeout(r, 120));
+          await new Promise((r) => setTimeout(r, 50));
         }
       }
 
-      const stats = computeCampaignStats(recipients, unsubMap);
-      const remainingUnsent = toSend.length - batch.length;
+      if (sentCount > 0) {
+        invalidateCampaignEventsCache(campaignId);
+      }
+
+      const remainingUnsent = Math.max(0, toSend.length - batch.length);
       const isSingleStepAllSent = activeSteps.length === 1 && remainingUnsent <= 0;
 
+      let finalStats = computeCampaignStats(recipients, unsubMap);
       await withStoreLock(async () => {
-        await saveCampaignRecipients(campaignId, recipients);
-        const allC = await loadCampaignsList(false);
+        const freshRecips = await loadCampaignRecipients(campaignId, true);
+        const mergedFinal = { ...freshRecips, ...batchUpdates };
+        finalStats = computeCampaignStats(mergedFinal, unsubMap);
+        await saveCampaignRecipients(campaignId, mergedFinal);
+        const allC = await loadCampaignsList(true);
         const idx = allC.findIndex((c) => c.id === campaignId);
         if (idx >= 0) {
           allC[idx] = {
@@ -1616,8 +1766,8 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
             status: isSingleStepAllSent ? 'completed' : 'running',
             launchedAt: allC[idx].launchedAt || nowIso,
             ...(isSingleStepAllSent ? { completedAt: nowIso } : {}),
-            recipientCount: Object.keys(recipients).length,
-            stats,
+            recipientCount: Object.keys(mergedFinal).length,
+            stats: finalStats,
           };
           await saveCampaignsList(allC);
         }
@@ -1631,7 +1781,7 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
         skippedUnsubscribed: skippedUnsubscribed.length,
         skippedAlreadySent: skippedAlreadySent.length,
         errors,
-        stats,
+        stats: finalStats,
       });
     } finally {
       activeLaunchLocks.delete(campaignId);
