@@ -1275,3 +1275,186 @@ export async function listBrevoEmailCampaigns(forceRefresh = false): Promise<Bre
   brevoCampaignsCache = { ts: Date.now(), data: parsed };
   return parsed;
 }
+
+// ============================================================================
+// SYNCHRO BLACKLIST BREVO + ÉVÉNEMENTS PAR TAG DE CAMPAGNE (2 500+ ÉVÉNEMENTS)
+// ============================================================================
+
+let brevoBlacklistCache: { ts: number; emails: Set<string> } | null = null;
+const BREVO_BLACKLIST_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Récupère l'ensemble des adresses déjà désabonnées / blacklistées dans Brevo (`emailBlacklisted: true`)
+ * afin de ne JAMAIS renvoyer un e-mail via l'API transactionnelle à un contact déjà désinscrit (RGPD).
+ */
+export async function fetchBrevoBlacklistedEmails(forceRefresh = false): Promise<Set<string>> {
+  if (!forceRefresh && brevoBlacklistCache && Date.now() - brevoBlacklistCache.ts < BREVO_BLACKLIST_TTL_MS) {
+    return brevoBlacklistCache.emails;
+  }
+  const apiKey = getSecret('BREVO_API_KEY');
+  const headers = { accept: 'application/json', 'api-key': apiKey };
+  const result = new Set<string>();
+
+  try {
+    let offset = 0;
+    const limit = 500;
+    for (let page = 0; page < 10; page++) {
+      const res = await fetch(`${BREVO_API_BASE}/contacts?limit=${limit}&offset=${offset}`, {
+        method: 'GET',
+        headers,
+      });
+      if (!res.ok) break;
+      const json = (await res.json()) as {
+        contacts?: Array<{ email?: string | null; emailBlacklisted?: boolean }>;
+      };
+      const rows = json.contacts || [];
+      for (const c of rows) {
+        if (c.emailBlacklisted === true && typeof c.email === 'string' && c.email.includes('@')) {
+          result.add(c.email.trim().toLowerCase());
+        }
+      }
+      if (rows.length < limit) break;
+      offset += limit;
+    }
+    brevoBlacklistCache = { ts: Date.now(), emails: result };
+    return result;
+  } catch (err) {
+    logger.warn('Impossible de synchroniser la blacklist Brevo', {
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return brevoBlacklistCache?.emails || result;
+  }
+}
+
+const campaignEventsCache = new Map<string, { ts: number; byMessageId: Record<string, BrevoMessageTrackingSummary> }>();
+const CAMPAIGN_EVENTS_TTL_MS = 25_000;
+
+/**
+ * Récupère jusqu'à 2 500 événements Brevo filtrés spécifiquement sur le tag `camp:<campaignId>`
+ * (évite la troncature à 500 événements globaux lors des campagnes de 300+ destinataires).
+ */
+export async function fetchBrevoCampaignEventsByTag(
+  campaignId: string,
+  forceRefresh = false
+): Promise<Record<string, BrevoMessageTrackingSummary>> {
+  const cleanId = String(campaignId || '').trim();
+  if (!cleanId) return {};
+
+  const cached = campaignEventsCache.get(cleanId);
+  if (!forceRefresh && cached && Date.now() - cached.ts < CAMPAIGN_EVENTS_TTL_MS) {
+    return cached.byMessageId;
+  }
+
+  const apiKey = getSecret('BREVO_API_KEY');
+  const headers = { accept: 'application/json', 'api-key': apiKey };
+  const byMessageId: Record<string, BrevoMessageTrackingSummary> = {};
+
+  try {
+    const tagParam = encodeURIComponent(`camp:${cleanId}`);
+    const res = await fetch(
+      `${BREVO_API_BASE}/smtp/statistics/events?tags=${tagParam}&limit=2500&sort=desc`,
+      { method: 'GET', headers }
+    );
+    if (!res.ok) {
+      return cached?.byMessageId || {};
+    }
+    const evData = (await res.json()) as {
+      events?: Array<{
+        email?: string;
+        date?: string;
+        subject?: string;
+        event?: string;
+        link?: string;
+        messageId?: string;
+      }>;
+    };
+
+    for (const ev of evData.events || []) {
+      const msgId = String(ev.messageId || '').trim();
+      const email = String(ev.email || '').trim().toLowerCase();
+      if (!msgId || !email) continue;
+
+      const evType = String(ev.event || '').toLowerCase();
+      const subject = String(ev.subject || '').trim();
+      const dateStr = String(ev.date || '');
+      const linkStr = String(ev.link || '');
+
+      const isDelivered = evType === 'delivered';
+      const isAppleMpp =
+        evType === 'proxy_open' ||
+        evType === 'unique_proxy_open' ||
+        evType === 'unique_proxy_opened' ||
+        evType === 'loaded_by_proxy';
+      const isOpen =
+        evType === 'opened' ||
+        evType === 'unique_opened' ||
+        evType === 'first_opening' ||
+        isAppleMpp;
+      const isClick = evType === 'clicks' || evType === 'click';
+      const isSpam = evType === 'spam' || evType === 'complaint';
+      const isUnsub = evType === 'unsubscribed' || evType === 'unsubscribe' || isSpam;
+      const isSoftBounce = evType === 'soft_bounce' || evType === 'softbounces' || evType === 'deferred';
+      const isHardBounce =
+        evType === 'hard_bounce' ||
+        evType === 'hardbounces' ||
+        evType === 'hard_bounces' ||
+        evType === 'invalid_email' ||
+        evType === 'blocked' ||
+        evType === 'error';
+      const isBounce = isSoftBounce || isHardBounce;
+
+      if (!byMessageId[msgId]) {
+        byMessageId[msgId] = {
+          messageId: msgId,
+          email,
+          subject,
+          delivered: false,
+          opened: false,
+          appleMppOpen: false,
+          clicked: false,
+          unsubscribed: false,
+          spamComplaint: false,
+          bounced: false,
+          softBounce: false,
+          hardBounce: false,
+          openCount: 0,
+          clickCount: 0,
+        };
+      }
+      const m = byMessageId[msgId];
+      if (subject && !m.subject) m.subject = subject;
+      if (isDelivered) {
+        m.delivered = true;
+      } else if (isOpen) {
+        m.delivered = true;
+        m.opened = true;
+        if (isAppleMpp) m.appleMppOpen = true;
+        m.openCount += 1;
+        if (!m.firstOpenedAt || dateStr < m.firstOpenedAt) m.firstOpenedAt = dateStr;
+      } else if (isClick) {
+        m.delivered = true;
+        m.clicked = true;
+        m.opened = true;
+        m.clickCount += 1;
+        if (!m.lastClickedAt || dateStr > m.lastClickedAt) m.lastClickedAt = dateStr;
+        if (linkStr && !m.lastLink) m.lastLink = linkStr;
+      } else if (isUnsub) {
+        m.unsubscribed = true;
+        if (isSpam) m.spamComplaint = true;
+      } else if (isBounce) {
+        m.bounced = true;
+        if (isSoftBounce) m.softBounce = true;
+        if (isHardBounce) m.hardBounce = true;
+      }
+    }
+
+    campaignEventsCache.set(cleanId, { ts: Date.now(), byMessageId });
+    return byMessageId;
+  } catch (err) {
+    logger.warn('Impossible de récupérer les événements Brevo par tag campagne', {
+      campaignId: cleanId,
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return cached?.byMessageId || {};
+  }
+}

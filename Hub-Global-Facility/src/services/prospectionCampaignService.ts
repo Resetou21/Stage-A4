@@ -498,6 +498,8 @@ export interface CampaignResultsPayload {
   stats: CampaignStatsSummary;
   byGroup?: CampaignByGroupStats[];
   audienceTotal: number;
+  eligibleRemaining?: number;
+  excludedUnsubscribedCount?: number;
   recipients: CampaignRecipientState[];
 }
 

@@ -1,6 +1,8 @@
 import { Router, Request, Response } from 'express';
 import {
   BrevoInsightsResult,
+  fetchBrevoBlacklistedEmails,
+  fetchBrevoCampaignEventsByTag,
   fetchBrevoInsights,
   listBrevoEmailCampaigns,
   sendTransactionalTemplateEmail,
@@ -53,6 +55,30 @@ export const prospectionRouter = Router();
 
 const BOARD_TABLEAU_COMPLET_CHANTIER = '1976599627';
 const CLIENTS_BOARD_CACHE_TTL_MS = 60_000;
+const activeLaunchLocks = new Set<string>();
+
+/**
+ * Fusionne le registre interne des désabonnés avec la blacklist Brevo (`emailBlacklisted: true`)
+ * afin qu'un client déjà désinscrit sur une ancienne campagne Brevo ne soit JAMAIS relancé.
+ */
+async function loadMergedUnsubscribedMap(forceRefresh = false): Promise<Record<string, any>> {
+  const [localMap, brevoBlacklisted] = await Promise.all([
+    loadUnsubscribedMap(forceRefresh),
+    fetchBrevoBlacklistedEmails(forceRefresh).catch(() => new Set<string>()),
+  ]);
+  const merged: Record<string, any> = { ...localMap };
+  for (const email of brevoBlacklisted) {
+    const key = normalizeEmailKey(email);
+    if (key && !merged[key]) {
+      merged[key] = {
+        email: key,
+        reason: 'unsubscribed',
+        at: 'brevo-blacklist',
+      };
+    }
+  }
+  return merged;
+}
 let clientsBoardCache: { ts: number; data: GroupContactEntry[]; rawChantierCount: number } | null = null;
 
 function extractEmailsFromRaw(raw: string): string[] {
@@ -504,7 +530,7 @@ export async function runDueProspectionSteps(): Promise<{
     }
 
     // Avancement automatique des étapes suivantes (J+7, J+14...) sur les campagnes Brevo-like en cours
-    const unsubMap = await loadUnsubscribedMap(false);
+    const unsubMap = await loadMergedUnsubscribedMap(false);
     for (const camp of campaigns) {
       if (camp.status !== 'running') continue;
       const parcours = parcoursList.find((p) => p.id === camp.parcoursId && p.active);
@@ -989,7 +1015,7 @@ prospectionRouter.get('/api/prospection/clients-board', async (req: Request, res
   try {
     const [{ contacts, rawChantierCount }, unsubMap] = await Promise.all([
       fetchTableauCompletChantierContacts(forceRefresh),
-      loadUnsubscribedMap(forceRefresh),
+      loadMergedUnsubscribedMap(forceRefresh),
     ]);
     const unsubscribedCount = contacts.filter((c) => Boolean(unsubMap[normalizeEmailKey(c.email)])).length;
     return res.status(200).json({
@@ -1018,7 +1044,7 @@ prospectionRouter.get('/api/prospection/groups', async (req: Request, res: Respo
   try {
     const [groups, unsubMap, clientsRes] = await Promise.all([
       loadGroupsList(forceRefresh),
-      loadUnsubscribedMap(forceRefresh),
+      loadMergedUnsubscribedMap(forceRefresh),
       fetchTableauCompletChantierContacts(forceRefresh).catch(() => ({
         contacts: [] as GroupContactEntry[],
         rawChantierCount: 0,
@@ -1085,44 +1111,72 @@ prospectionRouter.post('/api/prospection/unsubscribed/clear', async (req: Reques
 async function resolveCampaignAudience(
   campaign: ProspectionCampaign,
   forceRefresh = false
-): Promise<{ audience: GroupContactEntry[]; unsubMap: Record<string, any> }> {
+): Promise<{
+  audience: Array<GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }>;
+  unsubMap: Record<string, any>;
+}> {
   const [groups, unsubMap] = await Promise.all([
     loadGroupsList(forceRefresh),
-    loadUnsubscribedMap(forceRefresh),
+    loadMergedUnsubscribedMap(forceRefresh),
   ]);
   const selectedIds = new Set(campaign.groupIds || []);
-  const combined: GroupContactEntry[] = [];
+  const combined: Array<GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }> = [];
 
   if (selectedIds.has(DYNAMIC_CLIENTS_GROUP_ID)) {
+    const dynGrp = groups.find((g) => g.id === DYNAMIC_CLIENTS_GROUP_ID);
+    const dynName = dynGrp?.name || 'Clients actifs (Tableau complet chantier)';
     const clientsRes = await fetchTableauCompletChantierContacts(forceRefresh);
-    combined.push(...clientsRes.contacts);
+    combined.push(
+      ...clientsRes.contacts.map((c) => ({
+        ...c,
+        sourceGroupId: DYNAMIC_CLIENTS_GROUP_ID,
+        sourceGroupName: dynName,
+      }))
+    );
   }
   for (const g of groups) {
     if (g.id === DYNAMIC_CLIENTS_GROUP_ID) continue;
     if (selectedIds.has(g.id)) {
-      combined.push(...(g.members || []));
+      combined.push(
+        ...(g.members || []).map((c) => ({
+          ...c,
+          sourceGroupId: g.id,
+          sourceGroupName: g.name,
+        }))
+      );
     }
   }
   if (Array.isArray(campaign.manualContacts)) {
-    combined.push(...campaign.manualContacts);
+    combined.push(
+      ...campaign.manualContacts.map((c) => ({
+        ...c,
+        sourceGroupId: 'manual',
+        sourceGroupName: 'Contacts manuels',
+      }))
+    );
   }
 
-  return { audience: dedupeGroupMembers(combined), unsubMap };
+  return {
+    audience: dedupeGroupMembers(combined) as Array<
+      GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }
+    >,
+    unsubMap,
+  };
 }
 
 /**
  * GET /api/prospection/campaigns/:campaignId/results
  * Retourne les résultats détaillés d'une campagne (façon Brevo : Envoyés, Reçus, Ouverts, Cliqués, Désabonnés, Bounces)
- * avec réconciliation live des événements Brevo par messageId.
+ * avec réconciliation live des événements Brevo par tag campagne (jusqu'à 2 500 événements) + messageId.
  */
 prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (req: Request, res: Response) => {
   const campaignId = String(req.params.campaignId || '').trim();
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
   try {
-    const [campaigns, parcoursList, unsubMap, insights] = await Promise.all([
+    const [campaigns, parcoursList, unsubMap, insights, taggedByMessageId] = await Promise.all([
       loadCampaignsList(forceRefresh),
       loadParcoursList(forceRefresh),
-      loadUnsubscribedMap(forceRefresh),
+      loadMergedUnsubscribedMap(forceRefresh),
       fetchBrevoInsights(forceRefresh).catch(
         (): BrevoInsightsResult => ({
           tags: [],
@@ -1133,7 +1187,10 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
           byMessageId: {},
         })
       ),
+      fetchBrevoCampaignEventsByTag(campaignId, forceRefresh).catch(() => ({} as Record<string, any>)),
     ]);
+
+    const mergedByMessageId = { ...(insights.byMessageId || {}), ...(taggedByMessageId || {}) };
 
     const campaign = campaigns.find((c) => c.id === campaignId);
     if (!campaign) {
@@ -1153,7 +1210,7 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
       }
       for (const st of Object.values(rec.stepStates || {})) {
         if (!st.messageId) continue;
-        const track = insights.byMessageId?.[st.messageId];
+        const track = mergedByMessageId[st.messageId];
         if (!track) continue;
 
         if (track.delivered && !rec.delivered) {
@@ -1268,6 +1325,23 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
     }
 
     const parcours = parcoursList.find((p) => p.id === campaign.parcoursId) || null;
+    const firstActiveStep = (parcours?.steps || []).find((s) => s.active && s.templateId);
+
+    // Calcul exact des destinataires réellement éligibles restants et des désabonnés Brevo déjà exclus
+    let excludedUnsubscribedCount = 0;
+    let eligibleRemaining = 0;
+    for (const member of audience) {
+      const ek = normalizeEmailKey(member.email);
+      if (unsubMap[ek]) {
+        excludedUnsubscribedCount++;
+        continue;
+      }
+      const existing = recipients[ek];
+      if (firstActiveStep && existing?.stepStates?.[firstActiveStep.id]?.sentAt) {
+        continue;
+      }
+      eligibleRemaining++;
+    }
 
     return res.status(200).json({
       ok: true,
@@ -1276,6 +1350,8 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
       stats,
       byGroup: Array.from(byGroupMap.values()),
       audienceTotal: audience.length,
+      eligibleRemaining,
+      excludedUnsubscribedCount,
       recipients: Object.values(recipients).sort((a, b) =>
         (b.updatedAt || b.startedAt || '').localeCompare(a.updatedAt || a.startedAt || '')
       ),
@@ -1353,180 +1429,213 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
       });
     }
 
-    // Mode LANCEMENT RÉEL (tout le groupe ou lot partiel ex: 40/130)
-    const { audience, unsubMap } = await resolveCampaignAudience(campaign, false);
-    const recipients = await loadCampaignRecipients(campaignId, false);
-
-    // Ajoute aussi d'éventuels contacts passés directement dans le body
-    const extraContacts = Array.isArray(req.body?.extraContacts)
-      ? dedupeGroupMembers(req.body.extraContacts as GroupContactEntry[])
-      : [];
-    const mergedAudience = dedupeGroupMembers([...audience, ...extraContacts]);
-
-    const skippedUnsubscribed: string[] = [];
-    const skippedAlreadySent: string[] = [];
-    const toSend: GroupContactEntry[] = [];
-
-    for (const member of mergedAudience) {
-      const ek = normalizeEmailKey(member.email);
-      if (selectedEmailsFilter && !selectedEmailsFilter.has(ek)) continue;
-
-      if (unsubMap[ek]) {
-        skippedUnsubscribed.push(ek);
-        // Garde trace dans la campagne qu'il est désabonné
-        if (!recipients[ek]) {
-          recipients[ek] = {
-            email: ek,
-            name: member.name,
-            company: member.company,
-            phone: member.phone,
-            ville: member.ville,
-            animateur: member.animateur,
-            sourceBoardId: member.sourceBoardId,
-            sourceItemId: member.sourceItemId,
-            goActive: false,
-            stepStates: {},
-            unsubscribed: unsubMap[ek].reason === 'unsubscribed',
-            bounced: unsubMap[ek].reason === 'hard_bounce',
-            updatedAt: new Date().toISOString(),
-          };
-        }
-        continue;
-      }
-
-      const existing = recipients[ek];
-      if (existing?.stepStates?.[firstStep.id]?.sentAt) {
-        skippedAlreadySent.push(ek);
-        continue;
-      }
-
-      toSend.push(member);
+    // Verrou anti double-clic / lancement concurrent sur la même campagne
+    if (activeLaunchLocks.has(campaignId)) {
+      return res.status(409).json({
+        ok: false,
+        error: 'Un envoi est déjà en cours sur cette campagne. Patientez quelques secondes.',
+      });
     }
+    activeLaunchLocks.add(campaignId);
 
-    const batch = batchLimit > 0 ? toSend.slice(0, batchLimit) : toSend;
-    const nowIso = new Date().toISOString();
-    let sentCount = 0;
-    const errors: Array<{ email: string; error: string }> = [];
+    try {
+      // Mode LANCEMENT RÉEL (tout le groupe ou lot partiel ex: 40/286)
+      const { audience, unsubMap } = await resolveCampaignAudience(campaign, false);
+      const recipients = await loadCampaignRecipients(campaignId, false);
 
-    // Envoi par petits paquets parallèles de 5 (rapide : ~260 mails en ~12-18s sans saturer Brevo)
-    const CONCURRENCY = 5;
-    for (let i = 0; i < batch.length; i += CONCURRENCY) {
-      const slice = batch.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        slice.map(async (member) => {
-          const ek = normalizeEmailKey(member.email);
-          const firstWord = (member.name || '').trim().split(/\s+/)[0] || '';
-          const extraTags = [`camp:${campaign.id}`, `parcours:${parcours.id}`, `step:${firstStep.id}`];
-          if (parcours.sectorTag) extraTags.push(parcours.sectorTag);
+      // Ajoute aussi d'éventuels contacts passés directement dans le body
+      const extraContacts = Array.isArray(req.body?.extraContacts)
+        ? (dedupeGroupMembers(req.body.extraContacts as GroupContactEntry[]) as Array<
+            GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }
+          >)
+        : [];
+      const mergedAudience = dedupeGroupMembers([...audience, ...extraContacts]) as Array<
+        GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }
+      >;
 
-          try {
-            const sendRes = await sendTransactionalTemplateEmail({
-              toEmail: ek,
-              toName: member.name || undefined,
-              templateId: firstStep.templateId!,
-              params: {
-                PRENOM: firstWord || member.name || 'Madame, Monsieur',
-                INTERLOCUTEUR: member.name || 'Madame, Monsieur',
-                SITE: member.company || '',
-                ENTREPRISE: member.company || '',
-              },
-              boardId: member.sourceBoardId || '0',
-              itemId: member.sourceItemId || '0',
-              extraTags,
-            });
-            const prev = recipients[ek];
+      const skippedUnsubscribed: string[] = [];
+      const skippedAlreadySent: string[] = [];
+      const toSend: Array<GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }> = [];
+
+      for (const member of mergedAudience) {
+        const ek = normalizeEmailKey(member.email);
+        if (selectedEmailsFilter && !selectedEmailsFilter.has(ek)) continue;
+
+        if (unsubMap[ek]) {
+          skippedUnsubscribed.push(ek);
+          // Garde trace dans la campagne qu'il est désabonné
+          if (!recipients[ek]) {
             recipients[ek] = {
-              ...(prev || {}),
               email: ek,
-              name: member.name || prev?.name,
-              company: member.company || prev?.company,
-              phone: member.phone || prev?.phone,
-              ville: member.ville || prev?.ville,
-              animateur: member.animateur || prev?.animateur,
-              sourceBoardId: member.sourceBoardId || prev?.sourceBoardId,
-              sourceItemId: member.sourceItemId || prev?.sourceItemId,
-              goActive: activeSteps.length > 1,
-              startedAt: prev?.startedAt || nowIso,
-              stepStates: {
-                ...(prev?.stepStates || {}),
-                [firstStep.id]: {
-                  stepId: firstStep.id,
-                  templateId: firstStep.templateId!,
-                  status: 'sent',
-                  sentAt: new Date().toISOString(),
-                  openCount: 0,
-                  clickCount: 0,
-                  messageId: sendRes.messageId || undefined,
-                },
-              },
-              updatedAt: new Date().toISOString(),
-            };
-            sentCount++;
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : 'Erreur envoi Brevo';
-            errors.push({ email: ek, error: msg });
-            const prev = recipients[ek];
-            recipients[ek] = {
-              ...(prev || {}),
-              email: ek,
-              name: member.name || prev?.name,
-              company: member.company || prev?.company,
-              phone: member.phone || prev?.phone,
+              name: member.name,
+              company: member.company,
+              phone: member.phone,
+              ville: member.ville,
+              animateur: member.animateur,
+              sourceBoardId: member.sourceBoardId,
+              sourceItemId: member.sourceItemId,
+              sourceGroupId: member.sourceGroupId,
+              sourceGroupName: member.sourceGroupName,
               goActive: false,
-              startedAt: prev?.startedAt || nowIso,
-              stepStates: {
-                ...(prev?.stepStates || {}),
-                [firstStep.id]: {
-                  stepId: firstStep.id,
-                  templateId: firstStep.templateId!,
-                  status: 'error',
-                  openCount: 0,
-                  clickCount: 0,
-                  error: msg,
-                },
-              },
-              bounced: true,
+              stepStates: {},
+              unsubscribed: unsubMap[ek].reason !== 'hard_bounce',
+              bounced: unsubMap[ek].reason === 'hard_bounce',
+              hardBounced: unsubMap[ek].reason === 'hard_bounce',
               updatedAt: new Date().toISOString(),
             };
           }
-        })
-      );
-      if (i + CONCURRENCY < batch.length) {
-        await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
+
+        const existing = recipients[ek];
+        if (existing?.stepStates?.[firstStep.id]?.sentAt) {
+          skippedAlreadySent.push(ek);
+          continue;
+        }
+
+        toSend.push(member);
       }
+
+      const batch = batchLimit > 0 ? toSend.slice(0, batchLimit) : toSend;
+      const nowIso = new Date().toISOString();
+      let sentCount = 0;
+      let processedSinceCheckpoint = 0;
+      const CHECKPOINT_EVERY = 25;
+      const errors: Array<{ email: string; error: string }> = [];
+
+      // Envoi par petits paquets parallèles de 5 avec sauvegarde checkpoint tous les 25 mails (zéro risque de doublon)
+      const CONCURRENCY = 5;
+      for (let i = 0; i < batch.length; i += CONCURRENCY) {
+        const slice = batch.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          slice.map(async (member) => {
+            const ek = normalizeEmailKey(member.email);
+            const firstWord = (member.name || '').trim().split(/\s+/)[0] || '';
+            const extraTags = [`camp:${campaign.id}`, `parcours:${parcours.id}`, `step:${firstStep.id}`];
+            if (parcours.sectorTag) extraTags.push(parcours.sectorTag);
+
+            try {
+              const sendRes = await sendTransactionalTemplateEmail({
+                toEmail: ek,
+                toName: member.name || undefined,
+                templateId: firstStep.templateId!,
+                params: {
+                  PRENOM: firstWord || member.name || 'Madame, Monsieur',
+                  INTERLOCUTEUR: member.name || 'Madame, Monsieur',
+                  SITE: member.company || '',
+                  ENTREPRISE: member.company || '',
+                },
+                boardId: member.sourceBoardId || '0',
+                itemId: member.sourceItemId || '0',
+                extraTags,
+              });
+              const prev = recipients[ek];
+              recipients[ek] = {
+                ...(prev || {}),
+                email: ek,
+                name: member.name || prev?.name,
+                company: member.company || prev?.company,
+                phone: member.phone || prev?.phone,
+                ville: member.ville || prev?.ville,
+                animateur: member.animateur || prev?.animateur,
+                sourceBoardId: member.sourceBoardId || prev?.sourceBoardId,
+                sourceItemId: member.sourceItemId || prev?.sourceItemId,
+                sourceGroupId: member.sourceGroupId || prev?.sourceGroupId,
+                sourceGroupName: member.sourceGroupName || prev?.sourceGroupName,
+                goActive: activeSteps.length > 1,
+                startedAt: prev?.startedAt || nowIso,
+                stepStates: {
+                  ...(prev?.stepStates || {}),
+                  [firstStep.id]: {
+                    stepId: firstStep.id,
+                    templateId: firstStep.templateId!,
+                    status: 'sent',
+                    sentAt: new Date().toISOString(),
+                    openCount: 0,
+                    clickCount: 0,
+                    messageId: sendRes.messageId || undefined,
+                  },
+                },
+                updatedAt: new Date().toISOString(),
+              };
+              sentCount++;
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Erreur envoi Brevo';
+              errors.push({ email: ek, error: msg });
+              const prev = recipients[ek];
+              recipients[ek] = {
+                ...(prev || {}),
+                email: ek,
+                name: member.name || prev?.name,
+                company: member.company || prev?.company,
+                phone: member.phone || prev?.phone,
+                sourceGroupId: member.sourceGroupId || prev?.sourceGroupId,
+                sourceGroupName: member.sourceGroupName || prev?.sourceGroupName,
+                goActive: false,
+                startedAt: prev?.startedAt || nowIso,
+                stepStates: {
+                  ...(prev?.stepStates || {}),
+                  [firstStep.id]: {
+                    stepId: firstStep.id,
+                    templateId: firstStep.templateId!,
+                    status: 'error',
+                    openCount: 0,
+                    clickCount: 0,
+                    error: msg,
+                  },
+                },
+                bounced: true,
+                softBounced: true,
+                updatedAt: new Date().toISOString(),
+              };
+            }
+          })
+        );
+
+        processedSinceCheckpoint += slice.length;
+        if (processedSinceCheckpoint >= CHECKPOINT_EVERY && i + CONCURRENCY < batch.length) {
+          processedSinceCheckpoint = 0;
+          await withStoreLock(() => saveCampaignRecipients(campaignId, recipients));
+        }
+        if (i + CONCURRENCY < batch.length) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+
+      const stats = computeCampaignStats(recipients, unsubMap);
+      const remainingUnsent = toSend.length - batch.length;
+      const isSingleStepAllSent = activeSteps.length === 1 && remainingUnsent <= 0;
+
+      await withStoreLock(async () => {
+        await saveCampaignRecipients(campaignId, recipients);
+        const allC = await loadCampaignsList(false);
+        const idx = allC.findIndex((c) => c.id === campaignId);
+        if (idx >= 0) {
+          allC[idx] = {
+            ...allC[idx],
+            status: isSingleStepAllSent ? 'completed' : 'running',
+            launchedAt: allC[idx].launchedAt || nowIso,
+            ...(isSingleStepAllSent ? { completedAt: nowIso } : {}),
+            recipientCount: Object.keys(recipients).length,
+            stats,
+          };
+          await saveCampaignsList(allC);
+        }
+      });
+
+      return res.status(200).json({
+        ok: true,
+        campaignId,
+        sentCount,
+        remainingInAudience: remainingUnsent,
+        skippedUnsubscribed: skippedUnsubscribed.length,
+        skippedAlreadySent: skippedAlreadySent.length,
+        errors,
+        stats,
+      });
+    } finally {
+      activeLaunchLocks.delete(campaignId);
     }
-
-    const stats = computeCampaignStats(recipients, unsubMap);
-    const remainingUnsent = toSend.length - batch.length;
-    const isSingleStepAllSent = activeSteps.length === 1 && remainingUnsent <= 0;
-
-    await withStoreLock(async () => {
-      await saveCampaignRecipients(campaignId, recipients);
-      const allC = await loadCampaignsList(false);
-      const idx = allC.findIndex((c) => c.id === campaignId);
-      if (idx >= 0) {
-        allC[idx] = {
-          ...allC[idx],
-          status: isSingleStepAllSent ? 'completed' : 'running',
-          launchedAt: allC[idx].launchedAt || nowIso,
-          ...(isSingleStepAllSent ? { completedAt: nowIso } : {}),
-          recipientCount: Object.keys(recipients).length,
-          stats,
-        };
-        await saveCampaignsList(allC);
-      }
-    });
-
-    return res.status(200).json({
-      ok: true,
-      campaignId,
-      sentCount,
-      remainingInAudience: remainingUnsent,
-      skippedUnsubscribed: skippedUnsubscribed.length,
-      skippedAlreadySent: skippedAlreadySent.length,
-      errors,
-      stats,
-    });
   } catch (err) {
     logger.error('Erreur POST /api/prospection/campaigns/:id/launch', {
       campaignId,

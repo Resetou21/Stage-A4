@@ -918,6 +918,7 @@ export default function BrevoCampaignsGroupsPanel({
   const [batchMode, setBatchMode] = useState<'all' | 'batch'>('all');
   const [batchSizeInput, setBatchSizeInput] = useState<number>(40);
   const [launching, setLaunching] = useState(false);
+  const [launchProgress, setLaunchProgress] = useState<{ sent: number; target: number; errors: number } | null>(null);
   const [confirmLaunchOpen, setConfirmLaunchOpen] = useState(false);
 
   // Ajout rapide 1 contact dans campagne existante (ex: M. Durand dans "Nouvel interlocuteur")
@@ -1160,22 +1161,64 @@ export default function BrevoCampaignsGroupsPanel({
     if (!selectedCampaignId) return;
     setConfirmLaunchOpen(false);
     setLaunching(true);
+
+    // Envoi automatique par tranches sécurisées de 40 mails (zéro timeout HTTP même sur 300+ clients, zéro doublon)
+    const CHUNK_SIZE = 40;
+    const eligibleNow =
+      resultsData?.eligibleRemaining !== undefined
+        ? resultsData.eligibleRemaining
+        : Math.max(0, (resultsData?.audienceTotal || 0) - (resultsData?.stats.sent || 0));
+    const totalTarget =
+      batchMode === 'batch' ? Math.max(1, Math.min(Number(batchSizeInput) || 40, Math.max(1, eligibleNow))) : Math.max(1, eligibleNow);
+
+    let totalSent = 0;
+    let totalErrors = 0;
+    let lastSkippedUnsub = 0;
+    let lastRemaining = 0;
+    setLaunchProgress({ sent: 0, target: totalTarget, errors: 0 });
+
     try {
-      const res = await launchCampaignRemote(selectedCampaignId, {
-        batchLimit: batchMode === 'batch' ? Math.max(1, Number(batchSizeInput) || 40) : undefined,
-      });
+      let leftToSend = totalTarget;
+      while (leftToSend > 0) {
+        const chunkLimit = Math.min(CHUNK_SIZE, leftToSend);
+        const res = await launchCampaignRemote(selectedCampaignId, { batchLimit: chunkLimit });
+        const sentNow = Number(res.sentCount || 0);
+        const errNow = Array.isArray(res.errors) ? res.errors.length : 0;
+        totalSent += sentNow;
+        totalErrors += errNow;
+        lastSkippedUnsub = Number(res.skippedUnsubscribed || lastSkippedUnsub);
+        lastRemaining = Number(res.remainingInAudience || 0);
+        leftToSend -= sentNow + errNow;
+
+        setLaunchProgress({ sent: totalSent, target: totalTarget, errors: totalErrors });
+
+        if (lastRemaining <= 0 || (sentNow === 0 && errNow === 0)) {
+          break;
+        }
+      }
+
       await loadCampaignResults(selectedCampaignId, true);
       await loadAll(true);
       onNotify({
-        type: 'ok',
-        text: `Campagne lancée : ${res.sentCount || 0} e-mail(s) envoyé(s)${
-          res.skippedUnsubscribed ? ` · ${res.skippedUnsubscribed} désabonné(s) exclu(s)` : ''
-        }${res.remainingInAudience ? ` · ${res.remainingInAudience} restant(s) dans le groupe` : ''}.`,
+        type: totalErrors > 0 && totalSent === 0 ? 'err' : 'ok',
+        text: `Campagne envoyée : ${totalSent} e-mail(s) parti(s)${
+          totalErrors > 0 ? ` · ${totalErrors} erreur(s)` : ''
+        }${lastSkippedUnsub > 0 ? ` · ${lastSkippedUnsub} désabonné(s) Brevo exclu(s) automatiquement` : ''}${
+          lastRemaining > 0 ? ` · ${lastRemaining} restant(s) dans le groupe` : ''
+        }.`,
       });
     } catch (err: any) {
-      onNotify({ type: 'err', text: err?.message || 'Erreur lors du lancement de la campagne.' });
+      // Même en cas de coupure réseau en plein milieu, les lots précédents sont déjà sauvegardés !
+      await loadCampaignResults(selectedCampaignId, true).catch(() => null);
+      onNotify({
+        type: 'err',
+        text: `${err?.message || 'Coupure pendant l’envoi.'}${
+          totalSent > 0 ? ` (${totalSent} e-mail(s) déjà envoyés et sauvegardés — cliquez sur « Poursuivre » sans risque de doublon.)` : ''
+        }`,
+      });
     } finally {
       setLaunching(false);
+      setLaunchProgress(null);
     }
   };
 
@@ -2231,8 +2274,13 @@ export default function BrevoCampaignsGroupsPanel({
           const parcours = resultsData.parcours;
           const status: CampaignStatus = camp.status || 'draft';
           const audTotal = Math.max(resultsData.audienceTotal, st.total);
-          const remaining = Math.max(0, audTotal - st.sent - st.unsubscribed);
-          const progressPct = pct(st.sent, audTotal || 1);
+          const excludedUnsub = resultsData.excludedUnsubscribedCount ?? st.unsubscribed;
+          const remaining =
+            resultsData.eligibleRemaining !== undefined
+              ? resultsData.eligibleRemaining
+              : Math.max(0, audTotal - st.sent - excludedUnsub);
+          const eligibleTotal = Math.max(st.sent + remaining, audTotal - excludedUnsub);
+          const progressPct = pct(st.sent, eligibleTotal || 1);
           const firstStepReady = Boolean(parcours?.steps?.some((s) => s.active && s.templateId));
 
           return (
@@ -2387,12 +2435,19 @@ export default function BrevoCampaignsGroupsPanel({
                   </div>
                 </div>
 
-                {/* Barre de progression audience (ex: 40 / 130 ou 260 / 260) */}
+                {/* Barre de progression audience (ex: 40 / 286 ou 286 / 286 + exclusion RGPD Brevo) */}
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '5px' }}>
-                    <span>Avancement de l’envoi sur le groupe</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '5px' }}>
                     <span>
-                      {st.sent} / {audTotal} envoyé{st.sent > 1 ? 's' : ''} ({progressPct} %)
+                      Avancement de l’envoi sur le groupe
+                      {excludedUnsub > 0 && (
+                        <span style={{ marginLeft: '8px', fontSize: '11px', fontWeight: 800, color: '#B91C1C', backgroundColor: '#FEF2F2', padding: '2px 8px', borderRadius: '999px', border: '1px solid #FECACA' }}>
+                          🔒 {excludedUnsub} désabonné{excludedUnsub > 1 ? 's' : ''} Brevo exclu{excludedUnsub > 1 ? 's' : ''} auto
+                        </span>
+                      )}
+                    </span>
+                    <span>
+                      {st.sent} / {eligibleTotal} envoyé{st.sent > 1 ? 's' : ''} ({progressPct} %)
                     </span>
                   </div>
                   <div style={{ height: '9px', backgroundColor: '#E2EEF5', borderRadius: '999px', overflow: 'hidden' }}>
@@ -2406,6 +2461,32 @@ export default function BrevoCampaignsGroupsPanel({
                       }}
                     />
                   </div>
+                  {launchProgress && (
+                    <div
+                      style={{
+                        marginTop: '8px',
+                        padding: '9px 12px',
+                        borderRadius: '10px',
+                        backgroundColor: '#EBF6FC',
+                        border: '1px solid #39A9DC',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '10px',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        color: '#1B4565',
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                        <Loader2 size={14} className="animate-spin" color="#39A9DC" />
+                        Envoi sécurisé par lots en cours : {launchProgress.sent} / {launchProgress.target} e-mails envoyés… (ne fermez pas cet onglet)
+                      </span>
+                      <span style={{ color: '#047857' }}>
+                        {pct(launchProgress.sent, launchProgress.target || 1)} %
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Ajout rapide 1 contact (ex : M. Durand dans "Nouvel interlocuteur") */}
@@ -2880,13 +2961,18 @@ export default function BrevoCampaignsGroupsPanel({
                     <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 900, color: '#1B4565' }}>
                       Confirmer le lancement de « {camp.name} » ?
                     </div>
-                    <div style={{ fontSize: '13px', color: '#334155', lineHeight: 1.5 }}>
+                    <div style={{ fontSize: '13px', color: '#334155', lineHeight: 1.55 }}>
                       Vous êtes sur le point d’envoyer l’étape 1 du parcours <strong>{parcours?.name}</strong> à{' '}
                       <strong style={{ color: '#047857' }}>
-                        {batchMode === 'batch' ? Math.min(batchSizeInput, remaining) : remaining} destinataire(s)
+                        {batchMode === 'batch' ? Math.min(batchSizeInput, remaining) : remaining} destinataire(s) éligible(s)
                       </strong>
                       .<br />
-                      Les contacts désabonnés et ceux déjà envoyés sont exclus automatiquement.
+                      {excludedUnsub > 0 ? (
+                        <>
+                          🔒 <strong>{excludedUnsub} contact(s) déjà désabonné(s) ou bouncé(s) sur Brevo</strong> sont automatiquement exclus (RGPD).<br />
+                        </>
+                      ) : null}
+                      Envoi sécurisé par tranches de 40 mails avec sauvegarde automatique anti-doublon.
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
                       <button
