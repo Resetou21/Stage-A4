@@ -12,6 +12,8 @@ import {
   ExternalLink,
   Folder,
   FolderOpen,
+  FolderPlus,
+  GripVertical,
   HelpCircle,
   Layers,
   Loader2,
@@ -187,6 +189,19 @@ export default function ParcoursManagerPanel({
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [parcoursSearch, setParcoursSearch] = useState('');
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [customFolders, setCustomFolders] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('facility_parcours_custom_folders_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string' && x.trim()) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [showNewFolderInput, setShowNewFolderInput] = useState(false);
+  const [newFolderInput, setNewFolderInput] = useState('');
+  const [draggingParcoursId, setDraggingParcoursId] = useState<string | null>(null);
+  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
   const [showTemplatesModal, setShowTemplatesModal] = useState(false);
   const [templateSearch, setTemplateSearch] = useState('');
   const [showBrandedCreator, setShowBrandedCreator] = useState(false);
@@ -296,16 +311,14 @@ export default function ParcoursManagerPanel({
     [parcoursList, selectedParcoursId]
   );
 
-  // Arborescence par dossiers (pensée pour 20+ parcours)
-  const folderOptions = useMemo(() => {
-    const set = new Set<string>(DEFAULT_PARCOURS_FOLDERS);
-    parcoursList.forEach((p) => set.add(inferParcoursFolder(p)));
-    return Array.from(set).map((f) => ({ value: f, label: f }));
-  }, [parcoursList]);
-
   const parcoursByFolder = useMemo(() => {
     const q = parcoursSearch.trim().toLowerCase();
     const grouped = new Map<string, ProspectionParcours[]>();
+    if (!q) {
+      customFolders.forEach((f) => {
+        if (f.trim() && !grouped.has(f.trim())) grouped.set(f.trim(), []);
+      });
+    }
     for (const p of parcoursList) {
       const folder = inferParcoursFolder(p);
       if (q) {
@@ -317,7 +330,34 @@ export default function ParcoursManagerPanel({
       grouped.set(folder, arr);
     }
     return Array.from(grouped.entries()).sort((a, b) => a[0].localeCompare(b[0], 'fr'));
-  }, [parcoursList, parcoursSearch]);
+  }, [parcoursList, parcoursSearch, customFolders]);
+
+  const handleCreateCustomFolder = () => {
+    const clean = newFolderInput.trim();
+    if (!clean) return;
+    const nextFolders = Array.from(new Set([...customFolders, clean]));
+    setCustomFolders(nextFolders);
+    try {
+      localStorage.setItem('facility_parcours_custom_folders_v1', JSON.stringify(nextFolders));
+    } catch {
+      // ignore
+    }
+    setNewFolderInput('');
+    setShowNewFolderInput(false);
+    setCollapsedFolders((prev) => ({ ...prev, [clean]: false }));
+    onNotify({ type: 'ok', text: `Dossier « ${clean} » créé ! Glissez-y un parcours ou cliquez sur « + ».` });
+  };
+
+  const moveParcoursToFolder = (parcoursId: string, targetFolder: string) => {
+    const target = parcoursList.find((p) => p.id === parcoursId);
+    if (!target) return;
+    if (inferParcoursFolder(target) === targetFolder) return;
+    const next = parcoursList.map((p) =>
+      p.id === parcoursId ? { ...p, folder: targetFolder, updatedAt: new Date().toISOString() } : p
+    );
+    setCollapsedFolders((prev) => ({ ...prev, [targetFolder]: false }));
+    void persistParcours(next, `« ${target.name} » rangé dans le dossier « ${targetFolder} ».`);
+  };
 
   const filteredTemplatesModal = useMemo(() => {
     const q = templateSearch.trim().toLowerCase();
@@ -361,13 +401,14 @@ export default function ParcoursManagerPanel({
     );
   };
 
-  const addParcours = () => {
+  const addParcours = (targetFolder?: string) => {
     const firstTpl = activeTemplates[0]?.id ?? null;
     const newId = `parcours_${Date.now().toString(36)}`;
     const firstStepId = createImmutableStepId();
     const newP: ProspectionParcours = {
       id: newId,
       name: 'Nouveau Parcours',
+      folder: targetFolder || undefined,
       sectorTag: '',
       description: '',
       active: true,
@@ -748,7 +789,7 @@ export default function ParcoursManagerPanel({
 
           <button
             type="button"
-            onClick={addParcours}
+            onClick={() => addParcours()}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -932,11 +973,80 @@ export default function ParcoursManagerPanel({
               gap: '8px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 4px 2px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', padding: '2px 4px 2px' }}>
               <span style={{ fontSize: '11px', fontWeight: 900, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#3989B7' }}>
                 Vos parcours ({parcoursList.length})
               </span>
+              <button
+                type="button"
+                onClick={() => setShowNewFolderInput((v) => !v)}
+                title="Créer un nouveau dossier pour classer vos parcours"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '3px 8px',
+                  borderRadius: '7px',
+                  border: '1px solid #C6DCEB',
+                  backgroundColor: showNewFolderInput ? '#1B4565' : '#F4F9FC',
+                  color: showNewFolderInput ? '#FFFFFF' : '#1B4565',
+                  fontSize: '10.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                <FolderPlus size={12} /> Dossier
+              </button>
             </div>
+
+            {showNewFolderInput && (
+              <div style={{ display: 'flex', gap: '5px' }}>
+                <input
+                  type="text"
+                  autoFocus
+                  value={newFolderInput}
+                  onChange={(e) => setNewFolderInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleCreateCustomFolder();
+                    } else if (e.key === 'Escape') {
+                      setShowNewFolderInput(false);
+                    }
+                  }}
+                  placeholder="Nom du dossier…"
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    height: '30px',
+                    padding: '0 9px',
+                    borderRadius: '8px',
+                    border: '1.5px solid #39A9DC',
+                    fontSize: '11.5px',
+                    color: '#1B4565',
+                    outline: 'none',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={handleCreateCustomFolder}
+                  disabled={!newFolderInput.trim()}
+                  style={{
+                    height: '30px',
+                    padding: '0 9px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    backgroundColor: newFolderInput.trim() ? '#39A9DC' : '#CBD5E1',
+                    color: '#FFFFFF',
+                    fontSize: '11.5px',
+                    fontWeight: 800,
+                    cursor: newFolderInput.trim() ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  <Check size={13} />
+                </button>
+              </div>
+            )}
 
             <div style={{ position: 'relative' }}>
               <Search size={13} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
@@ -960,6 +1070,10 @@ export default function ParcoursManagerPanel({
               />
             </div>
 
+            <div style={{ fontSize: '10.5px', color: '#64748B', padding: '0 3px' }}>
+              Astuce : glissez-déposez un parcours dans un dossier pour le classer.
+            </div>
+
             {parcoursByFolder.length === 0 ? (
               <div style={{ fontSize: '12px', color: '#64748B', padding: '12px 6px', textAlign: 'center' }}>
                 Aucun parcours ne correspond à « {parcoursSearch} ».
@@ -968,44 +1082,113 @@ export default function ParcoursManagerPanel({
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '620px', overflowY: 'auto' }}>
                 {parcoursByFolder.map(([folderName, items]) => {
                   const isCollapsed = Boolean(collapsedFolders[folderName]) && !parcoursSearch.trim();
+                  const isDropTarget = dragOverFolder === folderName;
                   return (
-                    <div key={folderName} style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCollapsedFolders((prev) => ({ ...prev, [folderName]: !prev[folderName] }))
+                    <div
+                      key={folderName}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        if (dragOverFolder !== folderName) setDragOverFolder(folderName);
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                          setDragOverFolder((cur) => (cur === folderName ? null : cur));
                         }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const droppedId = e.dataTransfer.getData('text/plain') || draggingParcoursId;
+                        setDragOverFolder(null);
+                        setDraggingParcoursId(null);
+                        if (droppedId) moveParcoursToFolder(droppedId, folderName);
+                      }}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '5px',
+                        padding: isDropTarget ? '4px' : '0',
+                        borderRadius: '11px',
+                        border: isDropTarget ? '2px dashed #39A9DC' : '2px solid transparent',
+                        backgroundColor: isDropTarget ? '#EBF6FC' : 'transparent',
+                        transition: 'all 0.14s ease',
+                      }}
+                    >
+                      <div
                         style={{
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
-                          gap: '6px',
+                          gap: '4px',
                           width: '100%',
-                          padding: '6px 8px',
+                          padding: '5px 7px',
                           borderRadius: '9px',
-                          border: 'none',
-                          backgroundColor: '#F4F9FC',
+                          backgroundColor: isDropTarget ? '#D6EFFA' : '#F4F9FC',
                           color: '#1B4565',
-                          cursor: 'pointer',
-                          textAlign: 'left',
+                          boxSizing: 'border-box',
                         }}
                       >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedFolders((prev) => ({ ...prev, [folderName]: !prev[folderName] }))
+                          }
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            minWidth: 0,
+                            flex: 1,
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#1B4565',
+                            cursor: 'pointer',
+                            padding: '1px 0',
+                            textAlign: 'left',
+                          }}
+                        >
                           {isCollapsed ? <ChevronRight size={13} color="#3989B7" /> : <ChevronDown size={13} color="#3989B7" />}
                           {isCollapsed ? <Folder size={13} color="#39A9DC" /> : <FolderOpen size={13} color="#39A9DC" />}
                           <span style={{ fontSize: '11.5px', fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {folderName}
                           </span>
-                        </span>
-                        <span style={{ fontSize: '10px', fontWeight: 800, color: '#3989B7', backgroundColor: '#E6F4FB', padding: '1px 6px', borderRadius: '999px' }}>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            addParcours(folderName);
+                          }}
+                          title={`Créer un parcours dans « ${folderName} »`}
+                          style={{
+                            width: '20px',
+                            height: '20px',
+                            borderRadius: '6px',
+                            border: 'none',
+                            backgroundColor: 'transparent',
+                            color: '#3989B7',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Plus size={12} />
+                        </button>
+                        <span style={{ fontSize: '10px', fontWeight: 800, color: '#3989B7', backgroundColor: '#E6F4FB', padding: '1px 6px', borderRadius: '999px', flexShrink: 0 }}>
                           {items.length}
                         </span>
-                      </button>
+                      </div>
 
                       {!isCollapsed && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', paddingLeft: '8px', borderLeft: '2px solid #E2EEF6', marginLeft: '11px' }}>
-                          {items.map((p) => {
+                          {items.length === 0 ? (
+                            <div style={{ fontSize: '11px', color: '#94A3B8', fontStyle: 'italic', padding: '6px 8px' }}>
+                              Déposez un parcours ici…
+                            </div>
+                          ) : items.map((p) => {
                             const isSelected = selectedParcours?.id === p.id;
+                            const isDragging = draggingParcoursId === p.id;
                             const missingCount = p.steps.filter(
                               (st) => !st.templateId || !activeTemplates.some((t) => t.id === st.templateId)
                             ).length;
@@ -1015,6 +1198,16 @@ export default function ParcoursManagerPanel({
                               <button
                                 key={p.id}
                                 type="button"
+                                draggable
+                                onDragStart={(e) => {
+                                  setDraggingParcoursId(p.id);
+                                  e.dataTransfer.setData('text/plain', p.id);
+                                  e.dataTransfer.effectAllowed = 'move';
+                                }}
+                                onDragEnd={() => {
+                                  setDraggingParcoursId(null);
+                                  setDragOverFolder(null);
+                                }}
                                 onClick={() => {
                                   setSelectedParcoursId(p.id);
                                   setEditingStepId(null);
@@ -1022,29 +1215,33 @@ export default function ParcoursManagerPanel({
                                 style={{
                                   width: '100%',
                                   textAlign: 'left',
-                                  padding: '10px 11px',
+                                  padding: '9px 10px',
                                   borderRadius: '11px',
                                   border: isSelected ? '2px solid #39A9DC' : '1px solid #E2EEF6',
                                   backgroundColor: isSelected ? '#F0F9FF' : '#FFFFFF',
-                                  cursor: 'pointer',
+                                  cursor: 'grab',
+                                  opacity: isDragging ? 0.5 : 1,
                                   display: 'flex',
                                   flexDirection: 'column',
                                   gap: '5px',
                                   transition: 'all 0.15s ease',
                                 }}
                               >
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                                  <span
-                                    style={{
-                                      fontSize: '12.5px',
-                                      fontWeight: 900,
-                                      color: isSelected ? '#1B4565' : '#1B4565',
-                                      overflow: 'hidden',
-                                      textOverflow: 'ellipsis',
-                                      whiteSpace: 'nowrap',
-                                    }}
-                                  >
-                                    {p.name}
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '5px' }}>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
+                                    <GripVertical size={12} color="#94A3B8" style={{ flexShrink: 0 }} />
+                                    <span
+                                      style={{
+                                        fontSize: '12.5px',
+                                        fontWeight: 900,
+                                        color: '#1B4565',
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                      }}
+                                    >
+                                      {p.name}
+                                    </span>
                                   </span>
                                   <span
                                     style={{
@@ -1176,23 +1373,6 @@ export default function ParcoursManagerPanel({
                           width: '135px',
                           outline: 'none',
                         }}
-                      />
-                    </div>
-
-                    <div style={{ minWidth: '175px' }}>
-                      <FacilitySelect
-                        value={inferParcoursFolder(selectedParcours)}
-                        options={folderOptions}
-                        onChange={(val) =>
-                          updateLocal(
-                            parcoursList.map((p) =>
-                              p.id === selectedParcours.id ? { ...p, folder: val } : p
-                            )
-                          )
-                        }
-                        icon={<Folder size={12} color="#39A9DC" />}
-                        placeholder="Dossier…"
-                        minWidth="175px"
                       />
                     </div>
 
