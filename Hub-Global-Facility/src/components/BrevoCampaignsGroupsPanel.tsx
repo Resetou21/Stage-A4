@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Download,
+  ExternalLink,
   Eye,
   Flame,
   Globe,
@@ -50,6 +51,9 @@ import {
   fetchContactGroupsRemote,
   fetchProspectionState,
   launchCampaignRemote,
+  readCachedBrevoNativeCampaigns,
+  readCachedContactGroups,
+  readCachedProspectionState,
   saveCampaignsRemote,
   saveContactGroupsRemote,
   saveRecipientCallbackRemote,
@@ -890,15 +894,27 @@ export default function BrevoCampaignsGroupsPanel({
   initialOpenCampaignId,
   onConsumedOpenCampaignId,
 }: BrevoCampaignsGroupsPanelProps) {
-  const [loading, setLoading] = useState(true);
+  const initialStateCache = useMemo(() => readCachedProspectionState(), []);
+  const initialGroupsCache = useMemo(() => readCachedContactGroups(), []);
+  const initialNativeCache = useMemo(() => readCachedBrevoNativeCampaigns(), []);
+
+  const [loading, setLoading] = useState(
+    () => !(initialStateCache && (initialStateCache.campaigns.length > 0 || initialStateCache.parcours.length > 0))
+  );
   const [refreshing, setRefreshing] = useState(false);
 
-  const [parcoursList, setParcoursList] = useState<ProspectionParcours[]>([]);
-  const [campaigns, setCampaigns] = useState<ProspectionCampaign[]>([]);
-  const [brevoNativeCampaigns, setBrevoNativeCampaigns] = useState<BrevoNativeEmailCampaign[]>([]);
-  const [groups, setGroups] = useState<ContactGroup[]>([]);
-  const [unsubscribedMap, setUnsubscribedMap] = useState<Record<string, UnsubscribedRecord>>({});
-  const [rawChantierCount, setRawChantierCount] = useState(0);
+  const [parcoursList, setParcoursList] = useState<ProspectionParcours[]>(() => initialStateCache?.parcours || []);
+  const [campaigns, setCampaigns] = useState<ProspectionCampaign[]>(() => initialStateCache?.campaigns || []);
+  const [brevoNativeCampaigns, setBrevoNativeCampaigns] = useState<BrevoNativeEmailCampaign[]>(
+    () => initialNativeCache || []
+  );
+  const [groups, setGroups] = useState<ContactGroup[]>(
+    () => initialGroupsCache?.groups || initialStateCache?.groups || []
+  );
+  const [unsubscribedMap, setUnsubscribedMap] = useState<Record<string, UnsubscribedRecord>>(
+    () => initialGroupsCache?.unsubscribed || initialStateCache?.unsubscribed || {}
+  );
+  const [rawChantierCount, setRawChantierCount] = useState(() => initialGroupsCache?.rawChantierCount || 0);
 
   // Filtres campagnes
   const [campStatusFilter, setCampStatusFilter] = useState<'all' | CampaignStatus>('all');
@@ -974,35 +990,69 @@ export default function BrevoCampaignsGroupsPanel({
 
   const loadAll = useCallback(
     async (force = false) => {
-      if (force) setRefreshing(true);
+      const hasWarmData =
+        campaigns.length > 0 ||
+        groups.length > 0 ||
+        Boolean(readCachedProspectionState()?.campaigns?.length);
+      if (force || hasWarmData) setRefreshing(true);
       else setLoading(true);
-      try {
-        const [stateRes, groupsRes, nativeCamps] = await Promise.all([
-          fetchProspectionState(force),
-          fetchContactGroupsRemote(force),
-          fetchBrevoNativeCampaignsRemote(force),
-        ]);
-        const pList = stateRes.parcours || [];
-        const cList = stateRes.campaigns || [];
-        setParcoursList(pList);
-        setCampaigns(cList);
-        setBrevoNativeCampaigns(nativeCamps || []);
-        setGroups(groupsRes.groups || []);
-        setUnsubscribedMap(groupsRes.unsubscribed || {});
-        setRawChantierCount(groupsRes.rawChantierCount || 0);
-        onCampaignsCountChange?.(cList.length + (nativeCamps?.length || 0));
-        onGroupsCountChange?.((groupsRes.groups || []).length);
-        if (!newCampParcoursId && pList[0]) {
-          setNewCampParcoursId(pList[0].id);
-        }
-      } catch (err: any) {
-        onNotify({ type: 'err', text: err?.message || 'Erreur lors du chargement des campagnes et groupes.' });
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
+
+      // Chargement progressif non-bloquant :
+      // 1) État léger (?light=1, ~150 ms, 0 appel Brevo/Monday) affiche campagnes & parcours immédiatement
+      // 2) Groupes (Clients actifs Monday) et Campagnes natives Brevo se mettent à jour en parallèle sans bloquer l'écran
+      let hubCampCount = campaigns.length;
+      let nativeCampCount = brevoNativeCampaigns.length;
+
+      const statePromise = fetchProspectionState(force, true)
+        .then((stateRes) => {
+          const pList = stateRes.parcours || [];
+          const cList = stateRes.campaigns || [];
+          hubCampCount = cList.length;
+          setParcoursList(pList);
+          setCampaigns(cList);
+          if (stateRes.groups && stateRes.groups.length > 0) {
+            setGroups((prev) => (prev.length > 0 ? prev : stateRes.groups!));
+          }
+          if (stateRes.unsubscribed && Object.keys(stateRes.unsubscribed).length > 0) {
+            setUnsubscribedMap((prev) => (Object.keys(prev).length > 0 ? prev : stateRes.unsubscribed!));
+          }
+          onCampaignsCountChange?.(hubCampCount + nativeCampCount);
+          if (!newCampParcoursId && pList[0]) {
+            setNewCampParcoursId(pList[0].id);
+          }
+          setLoading(false);
+        })
+        .catch((err: any) => {
+          onNotify({ type: 'err', text: err?.message || 'Erreur lors du chargement des campagnes.' });
+          setLoading(false);
+        });
+
+      const groupsPromise = fetchContactGroupsRemote(force)
+        .then((groupsRes) => {
+          setGroups(groupsRes.groups || []);
+          setUnsubscribedMap(groupsRes.unsubscribed || {});
+          setRawChantierCount(groupsRes.rawChantierCount || 0);
+          onGroupsCountChange?.((groupsRes.groups || []).length);
+        })
+        .catch((err: any) => {
+          if (groups.length === 0) {
+            onNotify({ type: 'err', text: err?.message || 'Erreur lors du chargement des groupes.' });
+          }
+        });
+
+      const nativePromise = fetchBrevoNativeCampaignsRemote(force)
+        .then((nativeCamps) => {
+          nativeCampCount = nativeCamps?.length || 0;
+          setBrevoNativeCampaigns(nativeCamps || []);
+          onCampaignsCountChange?.(hubCampCount + nativeCampCount);
+        })
+        .catch(() => undefined);
+
+      await Promise.allSettled([statePromise, groupsPromise, nativePromise]);
+      setLoading(false);
+      setRefreshing(false);
     },
-    [newCampParcoursId, onCampaignsCountChange, onGroupsCountChange, onNotify]
+    [brevoNativeCampaigns.length, campaigns.length, groups.length, newCampParcoursId, onCampaignsCountChange, onGroupsCountChange, onNotify]
   );
 
   useEffect(() => {
@@ -2210,6 +2260,50 @@ export default function BrevoCampaignsGroupsPanel({
                 </div>
               </div>
 
+              {viewingGroup.kind === 'dynamic_clients' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    padding: '9px 13px',
+                    borderRadius: '10px',
+                    backgroundColor: '#F0F8FD',
+                    border: '1px solid #C6E3F4',
+                    fontSize: '12px',
+                    color: '#1B4565',
+                  }}
+                >
+                  <span>
+                    🔒 <strong>Synchronisation live Monday</strong> : ce groupe reflète en direct le{' '}
+                    <strong>Tableau complet chantier</strong> (chantiers en cours). Pour ajouter ou modifier un client, mettez-le à jour sur Monday — pour des contacts externes, utilisez <strong>+ Nouveau groupe</strong>.
+                  </span>
+                  <a
+                    href="https://groupefacility.monday.com/boards/1976599627"
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '5px 10px',
+                      borderRadius: '8px',
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #39A9DC',
+                      color: '#1B4565',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      textDecoration: 'none',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <ExternalLink size={12} color="#39A9DC" /> Ouvrir sur Monday
+                  </a>
+                </div>
+              )}
+
               {viewingGroup.kind === 'static' && (
                 <BrevoContactImporter
                   key={`inline-${viewingGroup.id}`}
@@ -2298,7 +2392,51 @@ export default function BrevoCampaignsGroupsPanel({
                                 Ré-autoriser
                               </button>
                             )}
-                            {viewingGroup.kind === 'static' && (
+                            {viewingGroup.kind === 'dynamic_clients' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    padding: '9px 13px',
+                    borderRadius: '10px',
+                    backgroundColor: '#F0F8FD',
+                    border: '1px solid #C6E3F4',
+                    fontSize: '12px',
+                    color: '#1B4565',
+                  }}
+                >
+                  <span>
+                    🔒 <strong>Synchronisation live Monday</strong> : ce groupe reflète en direct le{' '}
+                    <strong>Tableau complet chantier</strong> (chantiers en cours). Pour ajouter ou modifier un client, mettez-le à jour sur Monday — pour des contacts externes, utilisez <strong>+ Nouveau groupe</strong>.
+                  </span>
+                  <a
+                    href="https://groupefacility.monday.com/boards/1976599627"
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '5px 10px',
+                      borderRadius: '8px',
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #39A9DC',
+                      color: '#1B4565',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      textDecoration: 'none',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <ExternalLink size={12} color="#39A9DC" /> Ouvrir sur Monday
+                  </a>
+                </div>
+              )}
+
+              {viewingGroup.kind === 'static' && (
                               <button
                                 type="button"
                                 onClick={() => void handleRemoveMemberFromGroup(viewingGroup, m.email)}

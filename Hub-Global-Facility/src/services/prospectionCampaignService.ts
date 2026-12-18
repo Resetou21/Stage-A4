@@ -337,11 +337,12 @@ function writeCachedProspectionState(state: ProspectionStatePayload): void {
   }
 }
 
-export async function fetchProspectionState(forceRefresh = false): Promise<ProspectionStatePayload> {
+export async function fetchProspectionState(forceRefresh = false, light = false): Promise<ProspectionStatePayload> {
   try {
-    const url = forceRefresh
-      ? `${BREVO_BRIDGE_URL}/api/prospection/state?refresh=1`
-      : `${BREVO_BRIDGE_URL}/api/prospection/state`;
+    const params: string[] = [];
+    if (forceRefresh) params.push('refresh=1');
+    if (light) params.push('light=1');
+    const url = `${BREVO_BRIDGE_URL}/api/prospection/state${params.length > 0 ? `?${params.join('&')}` : ''}`;
     const res = await bridgeFetch(url, {
       method: 'GET',
       headers: { accept: 'application/json' },
@@ -350,23 +351,32 @@ export async function fetchProspectionState(forceRefresh = false): Promise<Prosp
       throw new Error(`HTTP ${res.status}`);
     }
     const data = await res.json();
+    const prevCached = light ? readCachedProspectionState() : null;
     const payload: ProspectionStatePayload = {
       ok: Boolean(data?.ok),
       parcours: Array.isArray(data?.parcours) ? data.parcours : [],
       campaigns: Array.isArray(data?.campaigns) ? data.campaigns : [],
-      groups: Array.isArray(data?.groups) ? data.groups : undefined,
-      unsubscribed: data?.unsubscribed && typeof data.unsubscribed === 'object' ? data.unsubscribed : {},
-      contacts: data?.contacts && typeof data.contacts === 'object' ? data.contacts : {},
-      insights: {
-        tags: Array.isArray(data?.insights?.tags) ? data.insights.tags : [],
-        templateTags: Array.isArray(data?.insights?.templateTags) ? data.insights.templateTags : [],
-        templateTagsById:
-          data?.insights?.templateTagsById && typeof data.insights.templateTagsById === 'object'
-            ? data.insights.templateTagsById
+      groups: Array.isArray(data?.groups) ? data.groups : prevCached?.groups,
+      unsubscribed: data?.unsubscribed && typeof data.unsubscribed === 'object' ? data.unsubscribed : (prevCached?.unsubscribed || {}),
+      contacts:
+        light && prevCached?.contacts && Object.keys(prevCached.contacts).length > 0
+          ? prevCached.contacts
+          : data?.contacts && typeof data.contacts === 'object'
+            ? data.contacts
             : {},
-        lists: Array.isArray(data?.insights?.lists) ? data.insights.lists : [],
-        byEmail: data?.insights?.byEmail && typeof data.insights.byEmail === 'object' ? data.insights.byEmail : {},
-      },
+      insights:
+        light && prevCached?.insights
+          ? prevCached.insights
+          : {
+              tags: Array.isArray(data?.insights?.tags) ? data.insights.tags : [],
+              templateTags: Array.isArray(data?.insights?.templateTags) ? data.insights.templateTags : [],
+              templateTagsById:
+                data?.insights?.templateTagsById && typeof data.insights.templateTagsById === 'object'
+                  ? data.insights.templateTagsById
+                  : {},
+              lists: Array.isArray(data?.insights?.lists) ? data.insights.lists : [],
+              byEmail: data?.insights?.byEmail && typeof data.insights.byEmail === 'object' ? data.insights.byEmail : {},
+            },
     };
     writeCachedProspectionState(payload);
     return payload;
@@ -447,6 +457,57 @@ export async function saveCampaignsRemote(campaigns: ProspectionCampaign[]): Pro
   return data.campaigns as ProspectionCampaign[];
 }
 
+const GROUPS_CACHE_KEY = 'facility_prospection_groups_cache_v1';
+const NATIVE_CAMPS_CACHE_KEY = 'facility_brevo_native_camps_cache_v1';
+
+let groupsMemCache: {
+  groups: ContactGroup[];
+  unsubscribed: Record<string, UnsubscribedRecord>;
+  rawChantierCount: number;
+  ts: number;
+} | null = null;
+
+let nativeCampsMemCache: {
+  campaigns: BrevoNativeEmailCampaign[];
+  ts: number;
+} | null = null;
+
+export function readCachedContactGroups(): {
+  groups: ContactGroup[];
+  unsubscribed: Record<string, UnsubscribedRecord>;
+  rawChantierCount: number;
+} | null {
+  if (groupsMemCache) return groupsMemCache;
+  try {
+    const raw = sessionStorage.getItem(GROUPS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.groups)) {
+      groupsMemCache = parsed;
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function readCachedBrevoNativeCampaigns(): BrevoNativeEmailCampaign[] | null {
+  if (nativeCampsMemCache) return nativeCampsMemCache.campaigns;
+  try {
+    const raw = sessionStorage.getItem(NATIVE_CAMPS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.campaigns)) {
+      nativeCampsMemCache = parsed;
+      return parsed.campaigns;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 export async function fetchContactGroupsRemote(forceRefresh = false): Promise<{
   groups: ContactGroup[];
   unsubscribed: Record<string, UnsubscribedRecord>;
@@ -460,11 +521,18 @@ export async function fetchContactGroupsRemote(forceRefresh = false): Promise<{
   if (!res.ok || !data?.ok) {
     throw new Error(data?.error || `Impossible de charger les groupes de contacts (HTTP ${res.status}).`);
   }
-  return {
+  const result = {
     groups: Array.isArray(data.groups) ? (data.groups as ContactGroup[]) : [],
     unsubscribed: data.unsubscribed && typeof data.unsubscribed === 'object' ? data.unsubscribed : {},
     rawChantierCount: Number(data.rawChantierCount || 0),
   };
+  groupsMemCache = { ...result, ts: Date.now() };
+  try {
+    sessionStorage.setItem(GROUPS_CACHE_KEY, JSON.stringify(groupsMemCache));
+  } catch {
+    // ignore quota
+  }
+  return result;
 }
 
 export async function saveContactGroupsRemote(groups: ContactGroup[]): Promise<ContactGroup[]> {
@@ -511,11 +579,18 @@ export async function fetchBrevoNativeCampaignsRemote(
   try {
     const url = `${BREVO_BRIDGE_URL}/api/prospection/brevo-campaigns${forceRefresh ? '?refresh=1' : ''}`;
     const res = await bridgeFetch(url, { method: 'GET', headers: { accept: 'application/json' } });
-    if (!res.ok) return [];
+    if (!res.ok) return nativeCampsMemCache?.campaigns || [];
     const data = await res.json();
-    return Array.isArray(data?.campaigns) ? (data.campaigns as BrevoNativeEmailCampaign[]) : [];
+    const list = Array.isArray(data?.campaigns) ? (data.campaigns as BrevoNativeEmailCampaign[]) : [];
+    nativeCampsMemCache = { campaigns: list, ts: Date.now() };
+    try {
+      sessionStorage.setItem(NATIVE_CAMPS_CACHE_KEY, JSON.stringify(nativeCampsMemCache));
+    } catch {
+      // ignore
+    }
+    return list;
   } catch {
-    return [];
+    return nativeCampsMemCache?.campaigns || [];
   }
 }
 

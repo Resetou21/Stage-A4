@@ -127,20 +127,20 @@ export async function fetchTableauCompletChantierContacts(
               items {
                 id
                 name
-                group { id title }
                 column_values(ids: $colIds) { id text }
               }
             }
           }`
         : `query ($boardId: [ID!]!, $colIds: [String!]) {
             boards(ids: $boardId) {
-              items_page(limit: 500) {
-                cursor
-                items {
-                  id
-                  name
-                  group { id title }
-                  column_values(ids: $colIds) { id text }
+              groups(ids: ["topics"]) {
+                items_page(limit: 500) {
+                  cursor
+                  items {
+                    id
+                    name
+                    column_values(ids: $colIds) { id text }
+                  }
                 }
               }
             }
@@ -151,20 +151,16 @@ export async function fetchTableauCompletChantierContacts(
         : { boardId: [BOARD_TABLEAU_COMPLET_CHANTIER], colIds };
 
       const data: {
-        boards?: Array<{ items_page?: { cursor?: string | null; items?: any[] } }>;
+        boards?: Array<{ groups?: Array<{ items_page?: { cursor?: string | null; items?: any[] } }> }>;
         next_items_page?: { cursor?: string | null; items?: any[] };
       } = await mondayGraphQL(query, vars);
 
       const page: { cursor?: string | null; items?: any[] } | undefined = cursor
         ? data.next_items_page
-        : data.boards?.[0]?.items_page;
+        : data.boards?.[0]?.groups?.[0]?.items_page;
       const items = page?.items || [];
 
       for (const it of items) {
-        const grpId = String(it.group?.id || '');
-        const grpTitle = String(it.group?.title || '').toLowerCase();
-        const isEnCours = grpId === 'topics' || grpTitle.includes('en cours');
-        if (!isEnCours) continue;
         rawChantierCount++;
 
         const colText = (cid: string) =>
@@ -653,24 +649,26 @@ export async function runDueProspectionSteps(): Promise<{
  */
 prospectionRouter.get('/api/prospection/state', async (req: Request, res: Response) => {
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const lightMode = req.query.light === '1' || req.query.light === 'true';
   try {
     await ensureInterlocuteurPresetsSeeded().catch(() => undefined);
+    const emptyInsights: BrevoInsightsResult = {
+      tags: [],
+      templateTags: [],
+      templateTagsById: {},
+      lists: [],
+      byEmail: {},
+      byMessageId: {},
+    };
     const [parcours, campaigns, contacts, groups, unsubscribed, insights] = await Promise.all([
       loadParcoursList(forceRefresh),
       loadCampaignsList(forceRefresh),
-      loadContactsMap(forceRefresh),
+      lightMode ? Promise.resolve({} as Record<string, ContactCampaignMeta>) : loadContactsMap(forceRefresh),
       loadGroupsList(forceRefresh),
       loadUnsubscribedMap(forceRefresh),
-      fetchBrevoInsights(forceRefresh).catch(
-        (): BrevoInsightsResult => ({
-          tags: [],
-          templateTags: [],
-          templateTagsById: {},
-          lists: [],
-          byEmail: {},
-          byMessageId: {},
-        })
-      ),
+      lightMode
+        ? Promise.resolve(emptyInsights)
+        : fetchBrevoInsights(forceRefresh).catch((): BrevoInsightsResult => emptyInsights),
     ]);
 
     // Réconciliation automatique par messageId avec l'API Brevo (filet de sécurité en plus du webhook temps réel)

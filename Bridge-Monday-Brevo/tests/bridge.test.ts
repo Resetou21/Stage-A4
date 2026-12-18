@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { createApp } from '../src/index';
 import { isAllowedFacilityOrigin, createRateLimiter } from '../src/middleware/security';
 import { analyzeEmailTags } from '../src/routes/chantiersEmailSanitizer';
@@ -235,25 +237,39 @@ test('dedupeGroupMembers merges duplicate emails and computeCampaignStats tracks
 });
 
 test('ensureInterlocuteurPresetsSeeded creates shared parcours + 2 separate campaigns once only (idempotent)', async () => {
-  await ensureInterlocuteurPresetsSeeded();
-  const parcours = await loadParcoursList(true);
-  const campaigns = await loadCampaignsList(true);
+  const localDbPath = path.resolve(process.cwd(), 'local-secure-storage.db.json');
+  try {
+    if (fs.existsSync(localDbPath)) fs.unlinkSync(localDbPath);
+  } catch {
+    // ignore
+  }
+  try {
+    await ensureInterlocuteurPresetsSeeded();
+    const parcours = await loadParcoursList(true);
+    const campaigns = await loadCampaignsList(true);
 
-  const shared = parcours.find((p) => p.id === 'parcours_interlocuteur');
-  assert.ok(shared, 'Shared Interlocuteur parcours must be created');
-  assert.equal(shared.folder, 'Onboarding & Clients');
+    const shared = parcours.find((p) => p.id === 'parcours_interlocuteur');
+    assert.ok(shared, 'Shared Interlocuteur parcours must be created');
+    assert.equal(shared.folder, 'Onboarding & Clients');
 
-  const c1 = campaigns.find((c) => c.id === 'camp_nouvel_interlocuteur');
-  const c2 = campaigns.find((c) => c.id === 'camp_changement_interlocuteur');
-  assert.ok(c1, 'Nouvel interlocuteur campaign must be created');
-  assert.ok(c2, 'Changement d interlocuteur campaign must be created');
-  assert.equal(c1.parcoursId, shared.id);
-  assert.equal(c2.parcoursId, shared.id);
-  assert.notEqual(c1.id, c2.id);
+    const c1 = campaigns.find((c) => c.id === 'camp_nouvel_interlocuteur');
+    const c2 = campaigns.find((c) => c.id === 'camp_changement_interlocuteur');
+    assert.ok(c1, 'Nouvel interlocuteur campaign must be created');
+    assert.ok(c2, 'Changement d interlocuteur campaign must be created');
+    assert.equal(c1.parcoursId, shared.id);
+    assert.equal(c2.parcoursId, shared.id);
+    assert.notEqual(c1.id, c2.id);
 
-  // Supprimer une des 2 campagnes et relancer : ne doit JAMAIS la recréer !
-  await saveCampaignsList(campaigns.filter((c) => c.id !== 'camp_changement_interlocuteur'));
-  await ensureInterlocuteurPresetsSeeded();
-  const after = await loadCampaignsList(true);
-  assert.equal(after.some((c) => c.id === 'camp_changement_interlocuteur'), false);
+    // Supprimer une des 2 campagnes et relancer : ne doit JAMAIS la recréer !
+    await saveCampaignsList(campaigns.filter((c) => c.id !== 'camp_changement_interlocuteur'));
+    await ensureInterlocuteurPresetsSeeded();
+    const after = await loadCampaignsList(true);
+    assert.equal(after.some((c) => c.id === 'camp_changement_interlocuteur'), false);
+  } finally {
+    try {
+      if (fs.existsSync(localDbPath)) fs.unlinkSync(localDbPath);
+    } catch {
+      // ignore
+    }
+  }
 });

@@ -262,7 +262,7 @@ export default function ProspectionBrevoHubView({
       const [boardRes, metaRes, prospRes] = await Promise.all([
         fetchBrevoBoardDataset(monday, BREVO_BOARD_ID),
         fetchBrevoMeta(silent),
-        fetchProspectionState(false).catch(() => null),
+        fetchProspectionState(false, true).catch(() => null),
       ]);
       setDataset(boardRes);
       setMeta(metaRes);
