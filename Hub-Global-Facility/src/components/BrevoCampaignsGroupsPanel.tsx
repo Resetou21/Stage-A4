@@ -8,7 +8,6 @@ import {
   Check,
   CheckCircle2,
   Download,
-  ExternalLink,
   Eye,
   Flame,
   Globe,
@@ -2260,61 +2259,15 @@ export default function BrevoCampaignsGroupsPanel({
                 </div>
               </div>
 
-              {viewingGroup.kind === 'dynamic_clients' && (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '10px',
-                    padding: '9px 13px',
-                    borderRadius: '10px',
-                    backgroundColor: '#F0F8FD',
-                    border: '1px solid #C6E3F4',
-                    fontSize: '12px',
-                    color: '#1B4565',
-                  }}
-                >
-                  <span>
-                    🔒 <strong>Synchronisation live Monday</strong> : ce groupe reflète en direct le{' '}
-                    <strong>Tableau complet chantier</strong> (chantiers en cours). Pour ajouter ou modifier un client, mettez-le à jour sur Monday — pour des contacts externes, utilisez <strong>+ Nouveau groupe</strong>.
-                  </span>
-                  <a
-                    href="https://groupefacility.monday.com/boards/1976599627"
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '5px 10px',
-                      borderRadius: '8px',
-                      backgroundColor: '#FFFFFF',
-                      border: '1px solid #39A9DC',
-                      color: '#1B4565',
-                      fontSize: '11.5px',
-                      fontWeight: 800,
-                      textDecoration: 'none',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    <ExternalLink size={12} color="#39A9DC" /> Ouvrir sur Monday
-                  </a>
-                </div>
-              )}
-
-              {viewingGroup.kind === 'static' && (
-                <BrevoContactImporter
-                  key={`inline-${viewingGroup.id}`}
-                  mode="inline"
-                  groupLabel={viewingGroup.name}
-                  liveClients={liveClientsMembers}
-                  existingEmails={new Set(viewingGroup.members.map((m) => m.email))}
-                  onCommitInline={(incoming) => handleCommitContactsIntoGroup(viewingGroup, incoming)}
-                  onNotify={onNotify}
-                />
-              )}
+              <BrevoContactImporter
+                key={`inline-${viewingGroup.id}`}
+                mode="inline"
+                groupLabel={viewingGroup.name}
+                liveClients={liveClientsMembers}
+                existingEmails={new Set(viewingGroup.members.map((m) => m.email))}
+                onCommitInline={(incoming) => handleCommitContactsIntoGroup(viewingGroup, incoming)}
+                onNotify={onNotify}
+              />
 
               <div style={{ maxHeight: '380px', overflowY: 'auto', border: '1px solid #E2EEF6', borderRadius: '12px' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
@@ -2392,55 +2345,15 @@ export default function BrevoCampaignsGroupsPanel({
                                 Ré-autoriser
                               </button>
                             )}
-                            {viewingGroup.kind === 'dynamic_clients' && (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                    gap: '10px',
-                    padding: '9px 13px',
-                    borderRadius: '10px',
-                    backgroundColor: '#F0F8FD',
-                    border: '1px solid #C6E3F4',
-                    fontSize: '12px',
-                    color: '#1B4565',
-                  }}
-                >
-                  <span>
-                    🔒 <strong>Synchronisation live Monday</strong> : ce groupe reflète en direct le{' '}
-                    <strong>Tableau complet chantier</strong> (chantiers en cours). Pour ajouter ou modifier un client, mettez-le à jour sur Monday — pour des contacts externes, utilisez <strong>+ Nouveau groupe</strong>.
-                  </span>
-                  <a
-                    href="https://groupefacility.monday.com/boards/1976599627"
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '5px 10px',
-                      borderRadius: '8px',
-                      backgroundColor: '#FFFFFF',
-                      border: '1px solid #39A9DC',
-                      color: '#1B4565',
-                      fontSize: '11.5px',
-                      fontWeight: 800,
-                      textDecoration: 'none',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    <ExternalLink size={12} color="#39A9DC" /> Ouvrir sur Monday
-                  </a>
-                </div>
-              )}
-
-              {viewingGroup.kind === 'static' && (
+                            {(viewingGroup.kind === 'static' || String(m.sourceBoardId || '') !== '1976599627') && (
                               <button
                                 type="button"
                                 onClick={() => void handleRemoveMemberFromGroup(viewingGroup, m.email)}
-                                title="Retirer du groupe"
+                                title={
+                                  viewingGroup.kind === 'dynamic_clients'
+                                    ? 'Retirer cet ajout manuel du groupe'
+                                    : 'Retirer du groupe'
+                                }
                                 style={{ border: 'none', background: 'transparent', color: '#DC2626', cursor: 'pointer' }}
                               >
                                 <Trash2 size={13} />

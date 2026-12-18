@@ -1063,11 +1063,17 @@ prospectionRouter.get('/api/prospection/groups', async (req: Request, res: Respo
         rawChantierCount: 0,
       })),
     ]);
-    const enriched = groups.map((g) =>
-      g.id === DYNAMIC_CLIENTS_GROUP_ID
-        ? { ...g, members: clientsRes.contacts, updatedAt: new Date().toISOString() }
-        : g
-    );
+    const enriched = groups.map((g) => {
+      if (g.id !== DYNAMIC_CLIENTS_GROUP_ID) return g;
+      const extraMembers = (g.members || []).filter(
+        (m) => String(m.sourceBoardId || '') !== BOARD_TABLEAU_COMPLET_CHANTIER
+      );
+      return {
+        ...g,
+        members: dedupeGroupMembers([...clientsRes.contacts, ...extraMembers]),
+        updatedAt: new Date().toISOString(),
+      };
+    });
     return res.status(200).json({
       ok: true,
       groups: enriched,
@@ -1172,8 +1178,11 @@ async function resolveCampaignAudience(
     const dynGrp = groups.find((g) => g.id === DYNAMIC_CLIENTS_GROUP_ID);
     const dynName = dynGrp?.name || 'Clients actifs (Tableau complet chantier)';
     const clientsRes = await fetchTableauCompletChantierContacts(forceRefresh);
+    const extraMembers = (dynGrp?.members || []).filter(
+      (m) => String(m.sourceBoardId || '') !== BOARD_TABLEAU_COMPLET_CHANTIER
+    );
     combined.push(
-      ...clientsRes.contacts.map((c) => ({
+      ...[...clientsRes.contacts, ...extraMembers].map((c) => ({
         ...c,
         sourceGroupId: DYNAMIC_CLIENTS_GROUP_ID,
         sourceGroupName: dynName,

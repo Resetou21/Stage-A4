@@ -15,6 +15,8 @@ import {
   loadParcoursList,
   loadCampaignsList,
   saveCampaignsList,
+  saveGroupsList,
+  DYNAMIC_CLIENTS_GROUP_ID,
 } from '../src/services/prospectionStore';
 
 test('CORS whitelist accepts exact Groupe Facility origins and rejects third-party Monday apps', () => {
@@ -265,6 +267,25 @@ test('ensureInterlocuteurPresetsSeeded creates shared parcours + 2 separate camp
     await ensureInterlocuteurPresetsSeeded();
     const after = await loadCampaignsList(true);
     assert.equal(after.some((c) => c.id === 'camp_changement_interlocuteur'), false);
+
+    // saveGroupsList conserve les ajouts manuels/Excel sur Clients actifs sans stocker les lignes live 1976599627
+    const savedGroups = await saveGroupsList([
+      {
+        id: DYNAMIC_CLIENTS_GROUP_ID,
+        name: 'Clients actifs (Tableau complet chantier)',
+        kind: 'dynamic_clients',
+        members: [
+          { id: '1:live@client.fr', email: 'live@client.fr', sourceBoardId: '1976599627', company: 'Chantier Live' },
+          { id: 'manual@externe.fr', email: 'manual@externe.fr', name: 'M. Externe', company: 'Hors Tableau' },
+        ],
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ]);
+    const dyn = savedGroups.find((g) => g.id === DYNAMIC_CLIENTS_GROUP_ID);
+    assert.ok(dyn);
+    assert.equal(dyn.members.length, 1);
+    assert.equal(dyn.members[0].email, 'manual@externe.fr');
   } finally {
     try {
       if (fs.existsSync(localDbPath)) fs.unlinkSync(localDbPath);

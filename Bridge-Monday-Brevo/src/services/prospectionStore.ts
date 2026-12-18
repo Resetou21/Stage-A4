@@ -752,6 +752,19 @@ export async function loadGroupsList(forceRefresh = false): Promise<ContactGroup
 
 export async function saveGroupsList(groups: ContactGroup[]): Promise<ContactGroup[]> {
   const nowIso = new Date().toISOString();
+  const incomingDynamic = (groups || []).find(
+    (g) => g.id === DYNAMIC_CLIENTS_GROUP_ID || g.kind === 'dynamic_clients'
+  );
+  // Sur le groupe dynamique Clients actifs, on ne persiste QUE les contacts ajoutés à la main / Excel
+  // (hors chantiers live Monday `1976599627`, qui sont toujours relus en direct).
+  const dynamicExtraMembers = dedupeGroupMembers(
+    (incomingDynamic?.members || []).filter((m) => String(m.sourceBoardId || '') !== '1976599627')
+  );
+  const dynamicGroup: ContactGroup = {
+    ...DEFAULT_GROUPS[0],
+    members: dynamicExtraMembers,
+    updatedAt: nowIso,
+  };
   const staticOnly = (groups || [])
     .filter((g) => g.id !== DYNAMIC_CLIENTS_GROUP_ID && g.kind !== 'dynamic_clients')
     .map((g, idx) => ({
@@ -763,7 +776,7 @@ export async function saveGroupsList(groups: ContactGroup[]): Promise<ContactGro
       createdAt: g.createdAt || nowIso,
       updatedAt: nowIso,
     }));
-  const full = [DEFAULT_GROUPS[0], ...staticOnly];
+  const full = [dynamicGroup, ...staticOnly];
   await kvSet(KEY_GROUPS, { groups: full, updatedAt: nowIso });
   groupsMemCache = { ts: Date.now(), data: full };
   return full;

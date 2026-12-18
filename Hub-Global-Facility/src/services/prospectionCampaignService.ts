@@ -545,6 +545,12 @@ export async function saveContactGroupsRemote(groups: ContactGroup[]): Promise<C
   if (!res.ok || !data?.ok) {
     throw new Error(data?.error || `Impossible d'enregistrer les groupes (HTTP ${res.status}).`);
   }
+  groupsMemCache = null;
+  try {
+    sessionStorage.removeItem(GROUPS_CACHE_KEY);
+  } catch {
+    // ignore
+  }
   return data.groups as ContactGroup[];
 }
 
