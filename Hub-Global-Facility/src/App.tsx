@@ -1112,33 +1112,33 @@ export default function App() {
       });
     }
 
-    if (IS_TEST_ENV) {
-      cards.push({
-        key: 'plan_action_test',
-        title: "Plan d'Action Inter-Services (TEST)",
-        description:
-          'Suivi transversal des actions décidées avec chaque service (RH, Communication, Plannings, Magasin, Véhicules & Matériel), historique de points & PDF.',
-        image: './images/hub-direction.jpg',
-        accentColor: '#0B2D48',
-        bgLight: '#EBF6FC',
-        menuLabel: "Plan d'Action",
-        defaultView: 'plan_action',
-        icon: Target,
-        items: [
-          {
-            id: 'plan_action',
-            title: "Plan d'Action Inter-Services (TEST)",
-            description: 'Qui fait quoi, pour quand, mode Point 1-to-1 par service & compte-rendu PDF',
-            icon: Target,
-          },
-        ],
-      });
+    cards.push({
+      key: 'plan_action',
+      title: "Plan d'Action Inter-Services",
+      description:
+        'Suivi transversal des actions décidées avec chaque service (RH, Communication, Plannings, Magasin, Véhicules & Matériel), points 1-to-1 & PDF.',
+      image: './images/hub-direction.jpg',
+      accentColor: '#0B2D48',
+      bgLight: '#EBF6FC',
+      menuLabel: "Plan d'Action",
+      defaultView: 'plan_action',
+      icon: Target,
+      items: [
+        {
+          id: 'plan_action',
+          title: "Plan d'Action Inter-Services",
+          description: 'Qui fait quoi, pour quand, points 1-to-1 par interlocuteur & compte-rendu PDF',
+          icon: Target,
+        },
+      ],
+    });
 
+    if (permissions.secteurs || permissions.qhse || permissions.direction || isAdmin) {
       cards.push({
-        key: 'tournee_sanitaire_test',
-        title: 'Tournée Sanitaire (TEST)',
+        key: 'tournee_sanitaire',
+        title: 'Tournée Sanitaire',
         description:
-          'Prototype complet sur ton espace Guillaume TEST : QR Codes multi-passages (1er/2e/3e), cahier FO-COMMU003, anomalies & alertes fermeture.',
+          'Pilotage des tournées sanitaires, QR Codes multi-passages (1er/2e/3e), cahier FO-COMMU003, anomalies & alertes fermeture.',
         image: './images/hub-secteurs.jpg',
         accentColor: '#0097D7',
         bgLight: '#EBF6FC',
@@ -1148,7 +1148,7 @@ export default function App() {
         items: [
           {
             id: 'tournee_sanitaire',
-            title: 'Hub Tournée Sanitaire (TEST)',
+            title: 'Hub Tournée Sanitaire',
             description: 'Pilotage du jour, QR Codes scannables, FO-COMMU003 PDF & Anomalies',
             icon: QrCode,
           },
@@ -2016,7 +2016,10 @@ export default function App() {
     const isProspectionAllowed =
       (currentView === 'prospection_brevo' && (permissions.communication || isCommManager || isAdmin)) ||
       (currentView === 'hub_francois' && (permissions.commercial || isAdmin));
-    if (reqHub && !isQhseAllowed && !isBdeseAllowed && !isProspectionAllowed && !permissions[reqHub]) {
+    const isTourneeBlocked =
+      currentView === 'tournee_sanitaire' &&
+      !(permissions.secteurs || permissions.qhse || permissions.direction || isAdmin);
+    if (isTourneeBlocked || (reqHub && !isQhseAllowed && !isBdeseAllowed && !isProspectionAllowed && !permissions[reqHub])) {
       setCurrentView('home');
       try {
         localStorage.removeItem('hub_global_active_view');
@@ -2045,8 +2048,8 @@ export default function App() {
     if (v === 'news') return 'Journal & Actualités';
     if (v === 'comm_studio') return 'Studio Communication';
     if (v === 'comm_interne') return 'Communication Interne';
-    if (v === 'tournee_sanitaire') return 'Tournée Sanitaire (TEST)';
-    if (v === 'plan_action') return "Plan d'Action Inter-Services (TEST)";
+    if (v === 'tournee_sanitaire') return 'Tournée Sanitaire';
+    if (v === 'plan_action') return "Plan d'Action Inter-Services";
     for (const card of allHubCards) {
       const found = card.items.find((it) => it.id === v);
       if (found) return found.title;
@@ -2084,7 +2087,13 @@ export default function App() {
     const isProspectionAllowed =
       (view === 'prospection_brevo' && (permissions.communication || isCommManager || isAdmin)) ||
       (view === 'hub_francois' && (permissions.commercial || isAdmin));
-    if (reqHub && !isQhseAllowed && !isBdeseAllowed && !isProspectionAllowed && (!permissionsLoaded || !permissions[reqHub])) {
+    const isTourneeBlocked =
+      view === 'tournee_sanitaire' &&
+      (!permissionsLoaded || !(permissions.secteurs || permissions.qhse || permissions.direction || isAdmin));
+    if (
+      isTourneeBlocked ||
+      (reqHub && !isQhseAllowed && !isBdeseAllowed && !isProspectionAllowed && (!permissionsLoaded || !permissions[reqHub]))
+    ) {
       return;
     }
     setSearchFocused(false);
@@ -3391,6 +3400,8 @@ export default function App() {
                             ? 'Salariés'
                             : 'BDESE & RH',
                       bdese: 'BDESE',
+                      plan_action: "Plan d'Action",
+                      tournee_sanitaire: 'Sanitaires',
                     };
                     const shortName =
                       branding[card.key as BrandingSlotKey]?.title ||
@@ -4531,7 +4542,8 @@ export default function App() {
           </div>
         )}
 
-        {IS_TEST_ENV && currentView === 'tournee_sanitaire' && (
+        {(permissions.secteurs || permissions.qhse || permissions.direction || isAdmin) &&
+          currentView === 'tournee_sanitaire' && (
           <div className="hub-view-container" style={{ padding: '16px 24px', maxWidth: '1440px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
             <SanitaireHubView
               monday={monday}
@@ -4540,7 +4552,7 @@ export default function App() {
           </div>
         )}
 
-        {IS_TEST_ENV && currentView === 'plan_action' && (
+        {currentView === 'plan_action' && (
           <div className="hub-view-container" style={{ padding: '16px 24px', maxWidth: '1440px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
             <PlanActionHubView
               monday={monday}

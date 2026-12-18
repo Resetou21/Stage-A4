@@ -25,6 +25,7 @@ import {
   Send,
   ShieldAlert,
   Target,
+  Trash2,
   Upload,
   UserPlus,
   Users,
@@ -216,6 +217,8 @@ export default function PlanActionHubView({
   const [addingPersonCustomService, setAddingPersonCustomService] = useState(false);
   const [personCustomServiceInput, setPersonCustomServiceInput] = useState('');
   const [confirmArchivePerson, setConfirmArchivePerson] = useState(false);
+  const [confirmDeleteHeaderPersonId, setConfirmDeleteHeaderPersonId] = useState<string | null>(null);
+  const [deletingPersonId, setDeletingPersonId] = useState<string | null>(null);
   const [creatingPerson, setCreatingPerson] = useState(false);
 
   // États optimistes & archivage rapide sur les cartes
@@ -1167,16 +1170,38 @@ export default function PlanActionHubView({
     if (!editingPerson || isViewerAccount) return;
     setCreatingPerson(true);
     try {
-      await archivePlanActionItem(monday, editingPerson.id);
-      toast.success(`${editingPerson.name} archivé`);
+      const removedId = editingPerson.id;
+      const removedName = editingPerson.name;
+      await archivePlanActionItem(monday, removedId);
+      setPeopleMeetings((prev) => prev.filter((p) => p.id !== removedId));
+      setSelectedPersonId((cur) => (cur === removedId ? '' : cur));
+      toast.success(`Interlocuteur « ${removedName} » supprimé (récupérable dans les archives Monday)`);
       setAddPersonOpen(false);
       setEditingPerson(null);
       setConfirmArchivePerson(false);
+      setConfirmDeleteHeaderPersonId(null);
       await loadData(true);
     } catch (err: any) {
-      toast.error(err?.message || "Impossible d'archiver cet interlocuteur.");
+      toast.error(err?.message || "Impossible de supprimer cet interlocuteur.");
     } finally {
       setCreatingPerson(false);
+    }
+  };
+
+  const handleDeletePersonDirect = async (person: OneOnOnePerson) => {
+    if (!person || isViewerAccount) return;
+    setDeletingPersonId(person.id);
+    try {
+      await archivePlanActionItem(monday, person.id);
+      setPeopleMeetings((prev) => prev.filter((p) => p.id !== person.id));
+      setSelectedPersonId((cur) => (cur === person.id ? '' : cur));
+      setConfirmDeleteHeaderPersonId(null);
+      toast.success(`Interlocuteur « ${person.name} » supprimé (récupérable dans les archives Monday)`);
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Impossible de supprimer cet interlocuteur.");
+    } finally {
+      setDeletingPersonId(null);
     }
   };
 
@@ -2193,25 +2218,109 @@ export default function PlanActionHubView({
 
                     {!isViewerAccount && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          onClick={() => openEditPersonModal(selectedPerson)}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            padding: '7px 11px',
-                            borderRadius: '9px',
-                            border: '1px solid #CBD5E1',
-                            backgroundColor: '#FFFFFF',
-                            color: '#0B2D48',
-                            fontSize: '12px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <Pencil size={13} color="#0097D7" /> Modifier
-                        </button>
+                        {confirmDeleteHeaderPersonId === selectedPerson.id ? (
+                          <div
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '5px 10px',
+                              borderRadius: '9px',
+                              border: '1.5px solid #FECACA',
+                              backgroundColor: '#FEF2F2',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#B91C1C' }}>
+                              Supprimer « {selectedPerson.name} » ?
+                              {personOpenActions.length > 0 && (
+                                <span style={{ fontWeight: 600, color: '#7F1D1D' }}>
+                                  {' '}
+                                  ({personOpenActions.length} action{personOpenActions.length > 1 ? 's' : ''} conservée{personOpenActions.length > 1 ? 's' : ''})
+                                </span>
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={deletingPersonId === selectedPerson.id}
+                              onClick={() => void handleDeletePersonDirect(selectedPerson)}
+                              style={{
+                                padding: '4px 9px',
+                                borderRadius: '7px',
+                                border: 'none',
+                                backgroundColor: '#DC2626',
+                                color: '#FFFFFF',
+                                fontSize: '11.5px',
+                                fontWeight: 800,
+                                cursor: deletingPersonId === selectedPerson.id ? 'wait' : 'pointer',
+                              }}
+                            >
+                              {deletingPersonId === selectedPerson.id ? 'Suppression…' : 'Confirmer'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingPersonId === selectedPerson.id}
+                              onClick={() => setConfirmDeleteHeaderPersonId(null)}
+                              style={{
+                                padding: '4px 8px',
+                                borderRadius: '7px',
+                                border: '1px solid #CBD5E1',
+                                backgroundColor: '#FFFFFF',
+                                color: '#475569',
+                                fontSize: '11.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteHeaderPersonId(null);
+                                openEditPersonModal(selectedPerson);
+                              }}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '7px 11px',
+                                borderRadius: '9px',
+                                border: '1px solid #CBD5E1',
+                                backgroundColor: '#FFFFFF',
+                                color: '#0B2D48',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Pencil size={13} color="#0097D7" /> Modifier
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteHeaderPersonId(selectedPerson.id)}
+                              title="Supprimer cet interlocuteur de la liste (archivé dans Monday)"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '7px 11px',
+                                borderRadius: '9px',
+                                border: '1px solid #FECACA',
+                                backgroundColor: '#FEF2F2',
+                                color: '#B91C1C',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Trash2 size={13} /> Supprimer
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           disabled={savingPersonMeta}
@@ -3053,7 +3162,7 @@ export default function PlanActionHubView({
                   {editingPerson &&
                     (confirmArchivePerson ? (
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                        <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#B91C1C' }}>Archiver ?</span>
+                        <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#B91C1C' }}>Supprimer ?</span>
                         <button type="button" disabled={creatingPerson} onClick={() => void handleArchivePerson()} style={{ padding: '5px 9px', borderRadius: '7px', border: 'none', backgroundColor: '#DC2626', color: '#FFFFFF', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}>
                           Oui
                         </button>
@@ -3062,8 +3171,8 @@ export default function PlanActionHubView({
                         </button>
                       </div>
                     ) : (
-                      <button type="button" onClick={() => setConfirmArchivePerson(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#B91C1C', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>
-                        <Archive size={13} /> Archiver
+                      <button type="button" onClick={() => setConfirmArchivePerson(true)} title="Supprimer cet interlocuteur de la liste (archivé dans Monday)" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#B91C1C', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>
+                        <Trash2 size={13} /> Supprimer
                       </button>
                     ))}
                 </div>
