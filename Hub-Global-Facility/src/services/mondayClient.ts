@@ -166,7 +166,7 @@ export function createSmartMondayClient<T extends Record<string, any>>(rawMonday
     get(target, prop, receiver) {
       if (prop === 'api') return smartApi;
       const value = Reflect.get(target, prop, receiver);
-      return typeof value === 'function' ? value.bind(target) : value;
+      return typeof value === 'function' ? (value as (...args: any[]) => any).bind(target) : value;
     },
   });
 }
