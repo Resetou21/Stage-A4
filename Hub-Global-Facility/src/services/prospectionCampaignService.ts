@@ -521,9 +521,11 @@ export async function fetchBrevoNativeCampaignsRemote(
 
 export async function fetchCampaignResultsRemote(
   campaignId: string,
-  forceRefresh = false
+  forceRefresh = false,
+  fast = false
 ): Promise<CampaignResultsPayload> {
-  const url = `${BREVO_BRIDGE_URL}/api/prospection/campaigns/${encodeURIComponent(campaignId)}/results${forceRefresh ? '?refresh=1' : ''}`;
+  const qs = forceRefresh ? '?refresh=1' : fast ? '?fast=1' : '';
+  const url = `${BREVO_BRIDGE_URL}/api/prospection/campaigns/${encodeURIComponent(campaignId)}/results${qs}`;
   const res = await bridgeFetch(url, { method: 'GET', headers: { accept: 'application/json' } });
   const data = await res.json();
   if (!res.ok || !data?.ok) {

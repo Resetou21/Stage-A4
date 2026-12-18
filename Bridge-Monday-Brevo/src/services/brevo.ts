@@ -1312,6 +1312,7 @@ export async function listBrevoEmailCampaigns(forceRefresh = false): Promise<Bre
 // ============================================================================
 
 let brevoBlacklistCache: { ts: number; emails: Set<string> } | null = null;
+let brevoBlacklistInflight: Promise<Set<string>> | null = null;
 const BREVO_BLACKLIST_TTL_MS = 5 * 60 * 1000;
 
 /**
@@ -1322,39 +1323,49 @@ export async function fetchBrevoBlacklistedEmails(forceRefresh = false): Promise
   if (!forceRefresh && brevoBlacklistCache && Date.now() - brevoBlacklistCache.ts < BREVO_BLACKLIST_TTL_MS) {
     return brevoBlacklistCache.emails;
   }
-  const apiKey = getSecret('BREVO_API_KEY');
-  const headers = { accept: 'application/json', 'api-key': apiKey };
-  const result = new Set<string>();
-
-  try {
-    let offset = 0;
-    const limit = 500;
-    for (let page = 0; page < 10; page++) {
-      const res = await fetch(`${BREVO_API_BASE}/contacts?limit=${limit}&offset=${offset}`, {
-        method: 'GET',
-        headers,
-      });
-      if (!res.ok) break;
-      const json = (await res.json()) as {
-        contacts?: Array<{ email?: string | null; emailBlacklisted?: boolean }>;
-      };
-      const rows = json.contacts || [];
-      for (const c of rows) {
-        if (c.emailBlacklisted === true && typeof c.email === 'string' && c.email.includes('@')) {
-          result.add(c.email.trim().toLowerCase());
-        }
-      }
-      if (rows.length < limit) break;
-      offset += limit;
-    }
-    brevoBlacklistCache = { ts: Date.now(), emails: result };
-    return result;
-  } catch (err) {
-    logger.warn('Impossible de synchroniser la blacklist Brevo', {
-      error: err instanceof Error ? err.message : 'unknown',
-    });
-    return brevoBlacklistCache?.emails || result;
+  if (!forceRefresh && brevoBlacklistInflight) {
+    return brevoBlacklistInflight;
   }
+  const run = (async (): Promise<Set<string>> => {
+    const apiKey = getSecret('BREVO_API_KEY');
+    const headers = { accept: 'application/json', 'api-key': apiKey };
+    const result = new Set<string>();
+
+    try {
+      let offset = 0;
+      const limit = 500;
+      for (let page = 0; page < 10; page++) {
+        const res = await fetch(`${BREVO_API_BASE}/contacts?limit=${limit}&offset=${offset}`, {
+          method: 'GET',
+          headers,
+        });
+        if (!res.ok) break;
+        const json = (await res.json()) as {
+          contacts?: Array<{ email?: string | null; emailBlacklisted?: boolean }>;
+        };
+        const rows = json.contacts || [];
+        for (const c of rows) {
+          if (c.emailBlacklisted === true && typeof c.email === 'string' && c.email.includes('@')) {
+            result.add(c.email.trim().toLowerCase());
+          }
+        }
+        if (rows.length < limit) break;
+        offset += limit;
+      }
+      brevoBlacklistCache = { ts: Date.now(), emails: result };
+      return result;
+    } catch (err) {
+      logger.warn('Impossible de synchroniser la blacklist Brevo', {
+        error: err instanceof Error ? err.message : 'unknown',
+      });
+      return brevoBlacklistCache?.emails || result;
+    }
+  })().finally(() => {
+    if (brevoBlacklistInflight === run) brevoBlacklistInflight = null;
+  });
+
+  if (!forceRefresh) brevoBlacklistInflight = run;
+  return run;
 }
 
 export interface BrevoCampaignTagEventsResult {
@@ -1364,7 +1375,8 @@ export interface BrevoCampaignTagEventsResult {
 }
 
 const campaignEventsCache = new Map<string, { ts: number; data: BrevoCampaignTagEventsResult }>();
-const CAMPAIGN_EVENTS_TTL_MS = 20_000;
+const campaignEventsInflight = new Map<string, Promise<BrevoCampaignTagEventsResult>>();
+const CAMPAIGN_EVENTS_TTL_MS = 60_000;
 
 export function invalidateCampaignEventsCache(campaignId?: string): void {
   if (campaignId) {
@@ -1460,57 +1472,84 @@ export async function fetchBrevoCampaignEventsByTag(
   if (!forceRefresh && cached && Date.now() - cached.ts < CAMPAIGN_EVENTS_TTL_MS) {
     return cached.data;
   }
+  if (!forceRefresh) {
+    const existingInflight = campaignEventsInflight.get(cleanId);
+    if (existingInflight) return existingInflight;
+  }
 
-  const apiKey = getSecret('BREVO_API_KEY');
-  const headers = { accept: 'application/json', 'api-key': apiKey };
-  const result = createEmptyTagEventsResult();
+  const run = (async (): Promise<BrevoCampaignTagEventsResult> => {
+    const apiKey = getSecret('BREVO_API_KEY');
+    const headers = { accept: 'application/json', 'api-key': apiKey };
+    const result = createEmptyTagEventsResult();
 
-  try {
-    const tagParam = encodeURIComponent(`camp:${cleanId}`);
-    const PAGE_LIMIT = 2500;
-    const MAX_PAGES = 4;
+    try {
+      const tagParam = encodeURIComponent(`camp:${cleanId}`);
+      const PAGE_LIMIT = 2500;
+      const MAX_PAGES = 4;
 
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const offset = page * PAGE_LIMIT;
-      const res = await fetch(
-        `${BREVO_API_BASE}/smtp/statistics/events?tags=${tagParam}&limit=${PAGE_LIMIT}&offset=${offset}&sort=desc`,
-        { method: 'GET', headers }
-      );
-      if (!res.ok) {
-        if (page === 0) return cached?.data || result;
-        break;
-      }
-      const evData = (await res.json()) as {
-        events?: Array<{
-          email?: string;
-          date?: string;
-          subject?: string;
-          event?: string;
-          tag?: string;
-          link?: string;
-          messageId?: string;
-        }>;
-      };
-      const rows = evData.events || [];
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const offset = page * PAGE_LIMIT;
+        const res = await fetch(
+          `${BREVO_API_BASE}/smtp/statistics/events?tags=${tagParam}&limit=${PAGE_LIMIT}&offset=${offset}&sort=desc`,
+          { method: 'GET', headers }
+        );
+        if (!res.ok) {
+          if (page === 0) return cached?.data || result;
+          break;
+        }
+        const evData = (await res.json()) as {
+          events?: Array<{
+            email?: string;
+            date?: string;
+            subject?: string;
+            event?: string;
+            tag?: string;
+            link?: string;
+            messageId?: string;
+          }>;
+        };
+        const rows = evData.events || [];
 
-      for (const ev of rows) {
-        const rawTag = String(ev.tag || '').toLowerCase();
-        if (rawTag.includes('test:true')) continue;
+        for (const ev of rows) {
+          const rawTag = String(ev.tag || '').toLowerCase();
+          if (rawTag.includes('test:true')) continue;
 
-        const msgId = String(ev.messageId || '').trim();
-        const email = String(ev.email || '').trim().toLowerCase();
-        if (!email) continue;
+          const msgId = String(ev.messageId || '').trim();
+          const email = String(ev.email || '').trim().toLowerCase();
+          if (!email) continue;
 
-        const evType = String(ev.event || '').toLowerCase();
-        const subject = String(ev.subject || '').trim();
-        const dateStr = String(ev.date || '');
-        const linkStr = String(ev.link || '');
+          const evType = String(ev.event || '').toLowerCase();
+          const subject = String(ev.subject || '').trim();
+          const dateStr = String(ev.date || '');
+          const linkStr = String(ev.link || '');
 
-        result.sentEmails.add(email);
+          result.sentEmails.add(email);
 
-        if (msgId) {
-          if (!result.byMessageId[msgId]) {
-            result.byMessageId[msgId] = {
+          if (msgId) {
+            if (!result.byMessageId[msgId]) {
+              result.byMessageId[msgId] = {
+                messageId: msgId,
+                email,
+                subject,
+                sentAt: dateStr || undefined,
+                delivered: false,
+                opened: false,
+                appleMppOpen: false,
+                clicked: false,
+                unsubscribed: false,
+                spamComplaint: false,
+                bounced: false,
+                softBounce: false,
+                hardBounce: false,
+                openCount: 0,
+                clickCount: 0,
+              };
+            }
+            applyEventToTrackingSummary(result.byMessageId[msgId], evType, subject, dateStr, linkStr);
+          }
+
+          if (!result.byEmail[email]) {
+            result.byEmail[email] = {
               messageId: msgId,
               email,
               subject,
@@ -1527,46 +1566,32 @@ export async function fetchBrevoCampaignEventsByTag(
               openCount: 0,
               clickCount: 0,
             };
+          } else if (msgId && !result.byEmail[email].messageId) {
+            result.byEmail[email].messageId = msgId;
           }
-          applyEventToTrackingSummary(result.byMessageId[msgId], evType, subject, dateStr, linkStr);
+          applyEventToTrackingSummary(result.byEmail[email], evType, subject, dateStr, linkStr);
         }
 
-        if (!result.byEmail[email]) {
-          result.byEmail[email] = {
-            messageId: msgId,
-            email,
-            subject,
-            sentAt: dateStr || undefined,
-            delivered: false,
-            opened: false,
-            appleMppOpen: false,
-            clicked: false,
-            unsubscribed: false,
-            spamComplaint: false,
-            bounced: false,
-            softBounce: false,
-            hardBounce: false,
-            openCount: 0,
-            clickCount: 0,
-          };
-        } else if (msgId && !result.byEmail[email].messageId) {
-          result.byEmail[email].messageId = msgId;
-        }
-        applyEventToTrackingSummary(result.byEmail[email], evType, subject, dateStr, linkStr);
+        if (rows.length < PAGE_LIMIT) break;
       }
 
-      if (rows.length < PAGE_LIMIT) break;
+      campaignEventsCache.set(cleanId, { ts: Date.now(), data: result });
+      return result;
+    } catch (err) {
+      logger.warn('Impossible de récupérer les événements Brevo par tag campagne', {
+        campaignId: cleanId,
+        error: err instanceof Error ? err.message : 'unknown',
+      });
+      return cached?.data || result;
     }
+  })().finally(() => {
+    if (campaignEventsInflight.get(cleanId) === run) {
+      campaignEventsInflight.delete(cleanId);
+    }
+  });
 
-    campaignEventsCache.set(cleanId, { ts: Date.now(), data: result });
-    return result;
-  } catch (err) {
-    logger.warn('Impossible de récupérer les événements Brevo par tag campagne', {
-      campaignId: cleanId,
-      error: err instanceof Error ? err.message : 'unknown',
-    });
-    return cached?.data || result;
-  }
+  if (!forceRefresh) campaignEventsInflight.set(cleanId, run);
+  return run;
 }
 
 export interface BrevoTemplatePreview {

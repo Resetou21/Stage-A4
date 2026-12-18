@@ -33,6 +33,7 @@ import {
   clearUnsubscribedEmail,
   computeCampaignStats,
   dedupeGroupMembers,
+  ensureInterlocuteurPresetsSeeded,
   loadCampaignRecipients,
   loadCampaignsList,
   loadContactsMap,
@@ -56,7 +57,7 @@ import { logger } from '../utils/logger';
 export const prospectionRouter = Router();
 
 const BOARD_TABLEAU_COMPLET_CHANTIER = '1976599627';
-const CLIENTS_BOARD_CACHE_TTL_MS = 60_000;
+const CLIENTS_BOARD_CACHE_TTL_MS = 5 * 60_000;
 const activeLaunchLocks = new Set<string>();
 
 /**
@@ -82,6 +83,7 @@ async function loadMergedUnsubscribedMap(forceRefresh = false): Promise<Record<s
   return merged;
 }
 let clientsBoardCache: { ts: number; data: GroupContactEntry[]; rawChantierCount: number } | null = null;
+let clientsBoardInflight: Promise<{ contacts: GroupContactEntry[]; rawChantierCount: number }> | null = null;
 
 function extractEmailsFromRaw(raw: string): string[] {
   if (!raw) return [];
@@ -99,36 +101,28 @@ export async function fetchTableauCompletChantierContacts(
   if (!forceRefresh && clientsBoardCache && Date.now() - clientsBoardCache.ts < CLIENTS_BOARD_CACHE_TTL_MS) {
     return { contacts: clientsBoardCache.data, rawChantierCount: clientsBoardCache.rawChantierCount };
   }
+  if (!forceRefresh && clientsBoardInflight) {
+    return clientsBoardInflight;
+  }
 
-  const colIds = [
-    'dropdown_mkrb9ma', // Interlocuteur
-    'dropdown_mkrbwbya', // Email
-    'dropdown_mkrbfhrg', // Téléphone
-    'color_mkrb1yqe', // Ville
-    'color_mkrbk3jy', // Animateur
-    'color_mm0v1k6a', // Activité
-  ];
+  const run = (async (): Promise<{ contacts: GroupContactEntry[]; rawChantierCount: number }> => {
+    const colIds = [
+      'dropdown_mkrb9ma', // Interlocuteur
+      'dropdown_mkrbwbya', // Email
+      'dropdown_mkrbfhrg', // Téléphone
+      'color_mkrb1yqe', // Ville
+      'color_mkrbk3jy', // Animateur
+      'color_mm0v1k6a', // Activité
+    ];
 
-  const collected: GroupContactEntry[] = [];
-  let rawChantierCount = 0;
-  let cursor: string | null = null;
+    const collected: GroupContactEntry[] = [];
+    let rawChantierCount = 0;
+    let cursor: string | null = null;
 
-  do {
-    const query: string = cursor
-      ? `query ($cursor: String!, $colIds: [String!]) {
-          next_items_page(limit: 500, cursor: $cursor) {
-            cursor
-            items {
-              id
-              name
-              group { id title }
-              column_values(ids: $colIds) { id text }
-            }
-          }
-        }`
-      : `query ($boardId: [ID!]!, $colIds: [String!]) {
-          boards(ids: $boardId) {
-            items_page(limit: 500) {
+    do {
+      const query: string = cursor
+        ? `query ($cursor: String!, $colIds: [String!]) {
+            next_items_page(limit: 500, cursor: $cursor) {
               cursor
               items {
                 id
@@ -137,67 +131,85 @@ export async function fetchTableauCompletChantierContacts(
                 column_values(ids: $colIds) { id text }
               }
             }
-          }
-        }`;
+          }`
+        : `query ($boardId: [ID!]!, $colIds: [String!]) {
+            boards(ids: $boardId) {
+              items_page(limit: 500) {
+                cursor
+                items {
+                  id
+                  name
+                  group { id title }
+                  column_values(ids: $colIds) { id text }
+                }
+              }
+            }
+          }`;
 
-    const vars: Record<string, unknown> = cursor
-      ? { cursor, colIds }
-      : { boardId: [BOARD_TABLEAU_COMPLET_CHANTIER], colIds };
+      const vars: Record<string, unknown> = cursor
+        ? { cursor, colIds }
+        : { boardId: [BOARD_TABLEAU_COMPLET_CHANTIER], colIds };
 
-    const data: {
-      boards?: Array<{ items_page?: { cursor?: string | null; items?: any[] } }>;
-      next_items_page?: { cursor?: string | null; items?: any[] };
-    } = await mondayGraphQL(query, vars);
+      const data: {
+        boards?: Array<{ items_page?: { cursor?: string | null; items?: any[] } }>;
+        next_items_page?: { cursor?: string | null; items?: any[] };
+      } = await mondayGraphQL(query, vars);
 
-    const page: { cursor?: string | null; items?: any[] } | undefined = cursor
-      ? data.next_items_page
-      : data.boards?.[0]?.items_page;
-    const items = page?.items || [];
+      const page: { cursor?: string | null; items?: any[] } | undefined = cursor
+        ? data.next_items_page
+        : data.boards?.[0]?.items_page;
+      const items = page?.items || [];
 
-    for (const it of items) {
-      const grpId = String(it.group?.id || '');
-      const grpTitle = String(it.group?.title || '').toLowerCase();
-      const isEnCours = grpId === 'topics' || grpTitle.includes('en cours');
-      if (!isEnCours) continue;
-      rawChantierCount++;
+      for (const it of items) {
+        const grpId = String(it.group?.id || '');
+        const grpTitle = String(it.group?.title || '').toLowerCase();
+        const isEnCours = grpId === 'topics' || grpTitle.includes('en cours');
+        if (!isEnCours) continue;
+        rawChantierCount++;
 
-      const colText = (cid: string) =>
-        String((it.column_values || []).find((c: any) => c.id === cid)?.text || '').trim();
+        const colText = (cid: string) =>
+          String((it.column_values || []).find((c: any) => c.id === cid)?.text || '').trim();
 
-      const rawEmails = colText('dropdown_mkrbwbya');
-      const emails = extractEmailsFromRaw(rawEmails);
-      if (emails.length === 0) continue;
+        const rawEmails = colText('dropdown_mkrbwbya');
+        const emails = extractEmailsFromRaw(rawEmails);
+        if (emails.length === 0) continue;
 
-      const interlocuteur = colText('dropdown_mkrb9ma');
-      const phone = colText('dropdown_mkrbfhrg');
-      const ville = colText('color_mkrb1yqe');
-      const animateur = colText('color_mkrbk3jy');
-      const activite = colText('color_mm0v1k6a');
+        const interlocuteur = colText('dropdown_mkrb9ma');
+        const phone = colText('dropdown_mkrbfhrg');
+        const ville = colText('color_mkrb1yqe');
+        const animateur = colText('color_mkrbk3jy');
+        const activite = colText('color_mm0v1k6a');
 
-      for (const email of emails) {
-        collected.push({
-          id: `${it.id}:${email}`,
-          email,
-          name: interlocuteur || undefined,
-          company: String(it.name || '').trim() || undefined,
-          phone: phone || undefined,
-          ville: ville || undefined,
-          animateur: animateur || undefined,
-          activite: activite || undefined,
-          sourceBoardId: BOARD_TABLEAU_COMPLET_CHANTIER,
-          sourceItemId: String(it.id),
-        });
+        for (const email of emails) {
+          collected.push({
+            id: `${it.id}:${email}`,
+            email,
+            name: interlocuteur || undefined,
+            company: String(it.name || '').trim() || undefined,
+            phone: phone || undefined,
+            ville: ville || undefined,
+            animateur: animateur || undefined,
+            activite: activite || undefined,
+            sourceBoardId: BOARD_TABLEAU_COMPLET_CHANTIER,
+            sourceItemId: String(it.id),
+          });
+        }
       }
-    }
 
-    cursor = page?.cursor || null;
-  } while (cursor);
+      cursor = page?.cursor || null;
+    } while (cursor);
 
-  const deduped = dedupeGroupMembers(collected).sort((a, b) =>
-    (a.company || a.email).localeCompare(b.company || b.email, 'fr')
-  );
-  clientsBoardCache = { ts: Date.now(), data: deduped, rawChantierCount };
-  return { contacts: deduped, rawChantierCount };
+    const deduped = dedupeGroupMembers(collected).sort((a, b) =>
+      (a.company || a.email).localeCompare(b.company || b.email, 'fr')
+    );
+    clientsBoardCache = { ts: Date.now(), data: deduped, rawChantierCount };
+    return { contacts: deduped, rawChantierCount };
+  })().finally(() => {
+    if (clientsBoardInflight === run) clientsBoardInflight = null;
+  });
+
+  if (!forceRefresh) clientsBoardInflight = run;
+  return run;
 }
 
 /**
@@ -642,6 +654,7 @@ export async function runDueProspectionSteps(): Promise<{
 prospectionRouter.get('/api/prospection/state', async (req: Request, res: Response) => {
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
   try {
+    await ensureInterlocuteurPresetsSeeded().catch(() => undefined);
     const [parcours, campaigns, contacts, groups, unsubscribed, insights] = await Promise.all([
       loadParcoursList(forceRefresh),
       loadCampaignsList(forceRefresh),
@@ -1208,30 +1221,28 @@ async function resolveCampaignAudience(
 prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (req: Request, res: Response) => {
   const campaignId = String(req.params.campaignId || '').trim();
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const fastMode = !forceRefresh && (req.query.fast === '1' || req.query.fast === 'true');
   try {
     const emptyTagEvents: BrevoCampaignTagEventsResult = {
       byMessageId: {},
       byEmail: {},
       sentEmails: new Set<string>(),
     };
-    const [campaigns, parcoursList, unsubMap, insights, taggedEvents] = await Promise.all([
+
+    // En mode rapide (?fast=1), on lit uniquement le stockage local (0 appel Brevo, 0 appel GraphQL Monday, 0 écriture)
+    // pour un affichage instantané (< 300 ms), suivi d'une synchro live Brevo silencieuse côté client.
+    const [campaigns, parcoursList, unsubMap, taggedEvents, recipients, groupsAll] = await Promise.all([
       loadCampaignsList(forceRefresh),
       loadParcoursList(forceRefresh),
-      loadMergedUnsubscribedMap(forceRefresh),
-      fetchBrevoInsights(forceRefresh).catch(
-        (): BrevoInsightsResult => ({
-          tags: [],
-          templateTags: [],
-          templateTagsById: {},
-          lists: [],
-          byEmail: {},
-          byMessageId: {},
-        })
-      ),
-      fetchBrevoCampaignEventsByTag(campaignId, forceRefresh).catch(() => emptyTagEvents),
+      fastMode ? loadUnsubscribedMap(false) : loadMergedUnsubscribedMap(forceRefresh),
+      fastMode
+        ? Promise.resolve(emptyTagEvents)
+        : fetchBrevoCampaignEventsByTag(campaignId, forceRefresh).catch(() => emptyTagEvents),
+      loadCampaignRecipients(campaignId, forceRefresh),
+      loadGroupsList(false).catch(() => [] as ContactGroup[]),
     ]);
 
-    const mergedByMessageId = { ...(insights.byMessageId || {}), ...(taggedEvents.byMessageId || {}) };
+    const mergedByMessageId = taggedEvents.byMessageId || {};
     const taggedByEmail = taggedEvents.byEmail || {};
 
     let campaign = campaigns.find((c) => c.id === campaignId);
@@ -1251,20 +1262,38 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
     const activeSteps = (parcours?.steps || []).filter((s) => s.active && s.templateId);
     const firstActiveStep = activeSteps[0];
 
-    const [recipients, audienceRes, groupsAll] = await Promise.all([
-      loadCampaignRecipients(campaignId, forceRefresh),
-      resolveCampaignAudience(campaign, false).catch(() => ({
-        audience: [] as Array<GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }>,
-        unsubMap,
-      })),
-      loadGroupsList(false).catch(() => [] as ContactGroup[]),
-    ]);
-    const audience = audienceRes.audience;
+    const recipientValues = Object.values(recipients);
+    const hasStoredRecipients = recipientValues.length > 0;
+    const canSkipBoardAudienceFetch =
+      (fastMode && hasStoredRecipients) ||
+      (campaign.status === 'completed' && hasStoredRecipients && !forceRefresh);
+
+    const audience: Array<GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }> =
+      canSkipBoardAudienceFetch
+        ? recipientValues.map((r) => ({
+            id: r.email,
+            email: r.email,
+            name: r.name,
+            company: r.company,
+            phone: r.phone,
+            ville: r.ville,
+            animateur: r.animateur,
+            sourceBoardId: r.sourceBoardId,
+            sourceItemId: r.sourceItemId,
+            sourceGroupId: r.sourceGroupId,
+            sourceGroupName: r.sourceGroupName,
+          }))
+        : (
+            await resolveCampaignAudience(campaign, false).catch(() => ({
+              audience: [] as Array<GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }>,
+              unsubMap,
+            }))
+          ).audience;
     let dirty = false;
 
     // 1. Auto-rattrapage depuis Brevo : si un membre de l'audience a bien été envoyé sur Brevo (`camp:<id>`)
     // mais n'était pas encore enregistré en stockage local (ex: bascule multi-instances), on reconstitue sa fiche !
-    if (firstActiveStep && taggedEvents.sentEmails.size > 0) {
+    if (!fastMode && firstActiveStep && taggedEvents.sentEmails.size > 0) {
       for (const member of audience) {
         const ek = normalizeEmailKey(member.email);
         if (!ek || !taggedEvents.sentEmails.has(ek)) continue;
@@ -1309,77 +1338,79 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
     }
 
     // 2. Réconciliation live par messageId ET par e-mail (capture aussi les ouvertures/clics sur d'éventuels messageIds multiples)
-    for (const rec of Object.values(recipients)) {
-      const ek = normalizeEmailKey(rec.email);
-      if (unsubMap[ek]?.reason === 'unsubscribed' && !rec.unsubscribed) {
-        rec.unsubscribed = true;
-        rec.goActive = false;
-        dirty = true;
-      }
-
-      const stepList = Object.values(rec.stepStates || {});
-      const emailTrack = taggedByEmail[ek];
-
-      for (const st of stepList) {
-        const track = (st.messageId ? mergedByMessageId[st.messageId] : undefined) || emailTrack;
-        if (!track) continue;
-
-        if (track.delivered && !rec.delivered) {
-          rec.delivered = true;
-          if (rec.softBounced && !rec.hardBounced) {
-            rec.softBounced = false;
-            rec.bounced = false;
-          }
-          dirty = true;
-        }
-        if (track.clicked) {
-          const nextClicks = Math.max(st.clickCount || 0, track.clickCount || 1);
-          const nextOpens = Math.max(st.openCount || 0, track.openCount || 1);
-          if (!rec.clicked || st.status !== 'clicked' || nextClicks !== (st.clickCount || 0)) {
-            rec.delivered = true;
-            rec.opened = true;
-            rec.clicked = true;
-            st.status = 'clicked';
-            st.clickCount = nextClicks;
-            st.openCount = nextOpens;
-            if (track.lastClickedAt) st.clickedAt = track.lastClickedAt;
-            if (track.firstOpenedAt && !st.openedAt) st.openedAt = track.firstOpenedAt;
-            if (track.lastLink) st.lastLink = track.lastLink;
-            dirty = true;
-          }
-        } else if (track.opened) {
-          const nextOpens = Math.max(st.openCount || 0, track.openCount || 1);
-          if (!rec.opened || st.status === 'sent' || nextOpens !== (st.openCount || 0)) {
-            rec.delivered = true;
-            rec.opened = true;
-            if (st.status !== 'clicked') st.status = 'opened';
-            st.openCount = nextOpens;
-            if (track.firstOpenedAt && !st.openedAt) st.openedAt = track.firstOpenedAt;
-            dirty = true;
-          }
-        }
-        if (track.unsubscribed && !rec.unsubscribed) {
+    if (!fastMode) {
+      for (const rec of Object.values(recipients)) {
+        const ek = normalizeEmailKey(rec.email);
+        if (unsubMap[ek]?.reason === 'unsubscribed' && !rec.unsubscribed) {
           rec.unsubscribed = true;
-          if (track.spamComplaint) rec.spamComplaint = true;
           rec.goActive = false;
           dirty = true;
-          void recordUnsubscribedEmail(ek, 'unsubscribed', campaignId);
         }
-        if (track.appleMppOpen && !rec.appleMppOpened) {
-          rec.appleMppOpened = true;
-          dirty = true;
-        }
-        if (track.softBounce && !rec.delivered && !rec.softBounced) {
-          rec.bounced = true;
-          rec.softBounced = true;
-          dirty = true;
-        }
-        if ((track.hardBounce || (track.bounced && !track.softBounce)) && !rec.hardBounced) {
-          rec.bounced = true;
-          rec.hardBounced = true;
-          rec.goActive = false;
-          dirty = true;
-          void recordUnsubscribedEmail(ek, 'hard_bounce', campaignId);
+
+        const stepList = Object.values(rec.stepStates || {});
+        const emailTrack = taggedByEmail[ek];
+
+        for (const st of stepList) {
+          const track = (st.messageId ? mergedByMessageId[st.messageId] : undefined) || emailTrack;
+          if (!track) continue;
+
+          if (track.delivered && !rec.delivered) {
+            rec.delivered = true;
+            if (rec.softBounced && !rec.hardBounced) {
+              rec.softBounced = false;
+              rec.bounced = false;
+            }
+            dirty = true;
+          }
+          if (track.clicked) {
+            const nextClicks = Math.max(st.clickCount || 0, track.clickCount || 1);
+            const nextOpens = Math.max(st.openCount || 0, track.openCount || 1);
+            if (!rec.clicked || st.status !== 'clicked' || nextClicks !== (st.clickCount || 0)) {
+              rec.delivered = true;
+              rec.opened = true;
+              rec.clicked = true;
+              st.status = 'clicked';
+              st.clickCount = nextClicks;
+              st.openCount = nextOpens;
+              if (track.lastClickedAt) st.clickedAt = track.lastClickedAt;
+              if (track.firstOpenedAt && !st.openedAt) st.openedAt = track.firstOpenedAt;
+              if (track.lastLink) st.lastLink = track.lastLink;
+              dirty = true;
+            }
+          } else if (track.opened) {
+            const nextOpens = Math.max(st.openCount || 0, track.openCount || 1);
+            if (!rec.opened || st.status === 'sent' || nextOpens !== (st.openCount || 0)) {
+              rec.delivered = true;
+              rec.opened = true;
+              if (st.status !== 'clicked') st.status = 'opened';
+              st.openCount = nextOpens;
+              if (track.firstOpenedAt && !st.openedAt) st.openedAt = track.firstOpenedAt;
+              dirty = true;
+            }
+          }
+          if (track.unsubscribed && !rec.unsubscribed) {
+            rec.unsubscribed = true;
+            if (track.spamComplaint) rec.spamComplaint = true;
+            rec.goActive = false;
+            dirty = true;
+            void recordUnsubscribedEmail(ek, 'unsubscribed', campaignId);
+          }
+          if (track.appleMppOpen && !rec.appleMppOpened) {
+            rec.appleMppOpened = true;
+            dirty = true;
+          }
+          if (track.softBounce && !rec.delivered && !rec.softBounced) {
+            rec.bounced = true;
+            rec.softBounced = true;
+            dirty = true;
+          }
+          if ((track.hardBounce || (track.bounced && !track.softBounce)) && !rec.hardBounced) {
+            rec.bounced = true;
+            rec.hardBounced = true;
+            rec.goActive = false;
+            dirty = true;
+            void recordUnsubscribedEmail(ek, 'hard_bounce', campaignId);
+          }
         }
       }
     }
@@ -1398,7 +1429,7 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
       if (wasSent) {
         continue;
       }
-      if (unsubMap[ek]) {
+      if (unsubMap[ek] || existing?.unsubscribed || existing?.hardBounced) {
         excludedUnsubscribedCount++;
         continue;
       }
@@ -1407,18 +1438,19 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
 
     const stats = computeCampaignStats(recipients, unsubMap);
     const shouldMarkCompleted =
+      !fastMode &&
       activeSteps.length === 1 &&
       eligibleRemaining === 0 &&
       stats.sent > 0 &&
       campaign.status !== 'completed';
 
-    if (dirty || shouldMarkCompleted) {
+    if (!fastMode && (dirty || shouldMarkCompleted)) {
       await withStoreLock(async () => {
-        const latestRecips = await loadCampaignRecipients(campaignId, true);
-        const mergedSave = { ...latestRecips, ...recipients };
-        await saveCampaignRecipients(campaignId, mergedSave);
-        const allC = await loadCampaignsList(true);
+        const latestRecips = forceRefresh ? recipients : await loadCampaignRecipients(campaignId, true);
+        const mergedSave = latestRecips === recipients ? recipients : { ...latestRecips, ...recipients };
+        const allC = await loadCampaignsList(false);
         const idx = allC.findIndex((c) => c.id === campaignId);
+        const writes: Promise<unknown>[] = [saveCampaignRecipients(campaignId, mergedSave)];
         if (idx >= 0) {
           allC[idx] = {
             ...allC[idx],
@@ -1428,8 +1460,9 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
               ? { status: 'completed', completedAt: allC[idx].completedAt || new Date().toISOString() }
               : {}),
           };
-          await saveCampaignsList(allC);
+          writes.push(saveCampaignsList(allC));
         }
+        await Promise.all(writes);
       });
     }
 

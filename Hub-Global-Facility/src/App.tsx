@@ -274,6 +274,33 @@ export default function App() {
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 860px)').matches : false
   );
+  const [isNetworkOffline, setIsNetworkOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false
+  );
+  const [networkRestoredFlash, setNetworkRestoredFlash] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let restoreTimer: number | null = null;
+    const onOffline = () => {
+      if (restoreTimer) window.clearTimeout(restoreTimer);
+      setNetworkRestoredFlash(false);
+      setIsNetworkOffline(true);
+    };
+    const onOnline = () => {
+      setIsNetworkOffline(false);
+      setNetworkRestoredFlash(true);
+      if (restoreTimer) window.clearTimeout(restoreTimer);
+      restoreTimer = window.setTimeout(() => setNetworkRestoredFlash(false), 3200);
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+      if (restoreTimer) window.clearTimeout(restoreTimer);
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -987,31 +1014,67 @@ export default function App() {
       });
     }
 
-    if (permissions.salaries && canSeeSalariesRh) {
-      const b = branding.salaries;
+    const canAccessSalaries = Boolean(permissions.salaries && canSeeSalariesRh);
+    const canAccessBdese = Boolean(permissions.bdese || isAdmin);
+    if (canAccessSalaries || canAccessBdese) {
+      const b = canAccessSalaries ? (branding.salaries || branding.bdese) : (branding.bdese || branding.salaries);
+      const rhItems: HubCardData['items'] = [];
+      if (canAccessSalaries) {
+        rhItems.push({
+          id: 'salaries_rh',
+          title: 'Enchantement Salarié & Dossiers',
+          description: 'Annuaire salariés, suivi messages transmis & groupes de diffusion WhatsApp',
+          icon: Users,
+          sections: [
+            { label: 'Annuaire Salariés', section: 'annuaire' },
+            { label: 'Dossier & Suivi Salarié', section: 'dossier' },
+            { label: 'Groupes de Diffusion', section: 'groupes' },
+          ],
+        });
+      }
+      if (canAccessBdese) {
+        rhItems.push({
+          id: 'bdese_rh',
+          title: 'BDESE & Indicateurs Sociaux',
+          description: 'Effectifs, Turnover, Absentéisme, DOETH, Égalité Pro & Import Excel/ZIP (Confidentiel CSE)',
+          icon: BarChart3,
+          sections: [
+            { label: 'Effectifs & ETP', section: 'effectifs' },
+            { label: 'Mouvements & Turnover', section: 'mouvements' },
+            { label: 'Absentéisme', section: 'absenteisme' },
+            { label: 'DOETH & Seniors', section: 'doeth' },
+            { label: 'Égalité Pro (H/F)', section: 'egalite' },
+          ],
+        });
+      }
       cards.push({
         key: 'salaries',
-        title: b?.title || 'Enchantement Salarié',
-        description: b?.description || 'Annuaire centralisé Enchantement salarié, dossiers d’accompagnement et préparation groupes WhatsApp',
-        image: b?.imageUrl || getDef('salaries').image,
-        accentColor: '#0E7042',
-        bgLight: '#E6F9F1',
-        menuLabel: 'Onglets Salariés',
-        defaultView: 'salaries_rh',
-        icon: Users,
-        items: [
-          {
-            id: 'salaries_rh',
-            title: 'Enchantement Salarié & Dossiers',
-            description: 'Annuaire salariés, suivi messages transmis & cadrage groupes diffusion',
-            icon: Users,
-            sections: [
-              { label: 'Annuaire Salariés', section: 'annuaire' },
-              { label: 'Dossier & Suivi Salarié', section: 'dossier' },
-              { label: 'Groupes de Diffusion', section: 'groupes' },
-            ],
-          },
-        ],
+        title:
+          b?.title ||
+          (canAccessSalaries && canAccessBdese
+            ? 'Ressources Humaines & Salariés'
+            : canAccessSalaries
+              ? 'Enchantement Salarié'
+              : 'RH · BDESE & Indicateurs'),
+        description:
+          b?.description ||
+          (canAccessSalaries && canAccessBdese
+            ? 'Espace RH unifié : annuaire & suivi salariés, groupes WhatsApp et indicateurs sociaux BDESE (accès sécurisé par onglet)'
+            : canAccessSalaries
+              ? 'Annuaire centralisé Enchantement salarié, dossiers d’accompagnement et groupes WhatsApp'
+              : 'Indicateurs sociaux CSE 100 % anonymisés : Effectifs, ETP, Turnover, Absentéisme, DOETH & Égalité Pro'),
+        image: b?.imageUrl || getDef(canAccessSalaries ? 'salaries' : 'bdese').image,
+        accentColor: canAccessSalaries ? '#0E7042' : '#0F766E',
+        bgLight: canAccessSalaries ? '#E6F9F1' : '#F0FDFA',
+        menuLabel:
+          canAccessSalaries && canAccessBdese
+            ? 'Espace RH'
+            : canAccessSalaries
+              ? 'Onglets Salariés'
+              : 'Onglets BDESE',
+        defaultView: canAccessSalaries ? 'salaries_rh' : 'bdese_rh',
+        icon: canAccessSalaries ? Users : BarChart3,
+        items: rhItems,
       });
     }
 
@@ -1043,38 +1106,6 @@ export default function App() {
               { label: "Plan d'Action QSE", section: 'pa_qse' },
               { label: 'Plans de Prévention', section: 'pdp' },
               { label: 'Trousses & QR Codes', section: 'trousses' },
-            ],
-          },
-        ],
-      });
-    }
-
-    if (permissions.bdese || isAdmin) {
-      const b = branding.bdese;
-      cards.push({
-        key: 'bdese',
-        title: b?.title || 'Hub BDESE & RH',
-        description:
-          b?.description ||
-          'Indicateurs sociaux CSE 100 % anonymisés : Effectifs, ETP, Turnover, Absentéisme, DOETH & Égalité Pro',
-        image: b?.imageUrl || getDef('bdese').image,
-        accentColor: '#0F766E',
-        bgLight: '#F0FDFA',
-        menuLabel: 'Onglets BDESE',
-        defaultView: 'bdese_rh',
-        icon: BarChart3,
-        items: [
-          {
-            id: 'bdese_rh',
-            title: 'Hub BDESE & Indicateurs Sociaux',
-            description: 'Effectifs, Turnover, Absentéisme, DOETH, Égalité Pro & Import Excel/ZIP',
-            icon: BarChart3,
-            sections: [
-              { label: 'Effectifs & ETP', section: 'effectifs' },
-              { label: 'Mouvements & Turnover', section: 'mouvements' },
-              { label: 'Absentéisme', section: 'absenteisme' },
-              { label: 'DOETH & Seniors', section: 'doeth' },
-              { label: 'Égalité Pro (H/F)', section: 'egalite' },
             ],
           },
         ],
@@ -1281,9 +1312,10 @@ export default function App() {
       },
       {
         key: 'salaries',
-        label: 'Salariés',
-        defaultTitle: 'Enchantement Salarié',
-        defaultDescription: 'Annuaire centralisé Enchantement salarié, dossiers d’accompagnement et préparation groupes WhatsApp',
+        label: 'RH & Salariés',
+        defaultTitle: 'Ressources Humaines & Salariés',
+        defaultDescription:
+          'Espace RH unifié : annuaire & suivi salariés, groupes WhatsApp et indicateurs sociaux BDESE (accès sécurisé par onglet)',
         defaultImage: getDef('salaries').image,
         defaultSubItems: subItemsByKey.get('salaries'),
       },
@@ -1294,14 +1326,6 @@ export default function App() {
         defaultDescription: 'Accidents du travail, Plan d’Action QSE, Plans de Prévention et Trousses de secours',
         defaultImage: getDef('qhse').image,
         defaultSubItems: subItemsByKey.get('qhse'),
-      },
-      {
-        key: 'bdese',
-        label: 'BDESE & RH',
-        defaultTitle: 'Hub BDESE & RH',
-        defaultDescription: 'Indicateurs sociaux CSE 100 % anonymisés : Effectifs, ETP, Turnover, Absentéisme, DOETH & Égalité Pro',
-        defaultImage: getDef('bdese').image,
-        defaultSubItems: subItemsByKey.get('bdese'),
       },
     ];
   }, [greetingText, rawHubCards]);
@@ -2006,7 +2030,9 @@ export default function App() {
       const h = window.location.hash.replace('#', '') as ViewId;
       if (h && VALID_VIEWS.includes(h) && h !== currentView) {
         const reqHub = VIEW_TO_HUB_KEY[h];
-        if (reqHub && (!permissionsLoaded || !permissions[reqHub])) return;
+        const isQhseAllowed = reqHub === 'qhse' && (isAdmin || (userEmail || '').toLowerCase().includes('flucas'));
+        const isBdeseAllowed = reqHub === 'bdese' && isAdmin;
+        if (reqHub && !isQhseAllowed && !isBdeseAllowed && (!permissionsLoaded || !permissions[reqHub])) return;
         setCurrentView(h);
       }
     };
@@ -2661,6 +2687,41 @@ export default function App() {
         </div>
       </header>
 
+      {/* Bandeau discret et non-bloquant en cas de micro-coupure Wi-Fi / réseau (reprise automatique sans F5) */}
+      {(isNetworkOffline || networkRestoredFlash) && (
+        <div
+          role="status"
+          style={{
+            padding: '6px 16px',
+            backgroundColor: isNetworkOffline ? '#FFF7ED' : '#ECFDF5',
+            borderBottom: `1px solid ${isNetworkOffline ? '#FDBA74' : '#86EFAC'}`,
+            color: isNetworkOffline ? '#9A3412' : '#065F46',
+            fontSize: '12px',
+            fontWeight: 800,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '8px',
+            flexShrink: 0,
+            zIndex: 70,
+          }}
+        >
+          {isNetworkOffline ? (
+            <>
+              <AlertTriangle size={14} color="#D66927" />
+              <span>
+                Micro-coupure réseau détectée — reconnexion automatique en cours (ne rechargez pas la page)…
+              </span>
+            </>
+          ) : (
+            <>
+              <ShieldCheck size={14} color="#059669" />
+              <span>Connexion rétablie — vos données restent chargées et se synchronisent automatiquement.</span>
+            </>
+          )}
+        </div>
+      )}
+
       {/* ============================================================== */}
       {/* 2. BARRE CONTEXTUELLE FINE POUR LES SOUS-HUBS                  */}
       {/* ============================================================== */}
@@ -2732,6 +2793,61 @@ export default function App() {
             >
               {activeSubTitle}
             </span>
+
+            {/* Navigation unifiée de l'espace Ressources Humaines (Salariés ↔ BDESE, strictement filtrée par droits) */}
+            {permissions.salaries && canSeeSalariesRh && (permissions.bdese || isAdmin) && (currentView === 'salaries_rh' || currentView === 'bdese_rh') && (
+              <>
+                <div style={{ width: '1px', height: '18px', backgroundColor: '#D7EAF5', flexShrink: 0, marginLeft: '4px' }} />
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexWrap: 'nowrap', overflowX: 'auto' }}>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('salaries_rh')}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: '8px',
+                      border: currentView === 'salaries_rh' ? '1.5px solid #0E7042' : '1px solid #D7EAF5',
+                      backgroundColor: currentView === 'salaries_rh' ? '#0E7042' : '#F4F9FC',
+                      color: currentView === 'salaries_rh' ? '#FFFFFF' : '#1B4565',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Users size={12} />
+                    <span>Salariés &amp; Suivi RH</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('bdese_rh')}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: '8px',
+                      border: currentView === 'bdese_rh' ? '1.5px solid #0F766E' : '1px solid #CCFBF1',
+                      backgroundColor: currentView === 'bdese_rh' ? '#0F766E' : '#F0FDFA',
+                      color: currentView === 'bdese_rh' ? '#FFFFFF' : '#0F766E',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                    title="Indicateurs sociaux BDESE (accès restreint RH / CSE / Direction)"
+                  >
+                    <BarChart3 size={12} />
+                    <span>BDESE &amp; Indicateurs</span>
+                    <ShieldCheck size={11} />
+                  </button>
+                </div>
+              </>
+            )}
 
             {/* Navigation directe entre les espaces Communication & Intranet (Brevo / Studio / Actualités) */}
             {isCommManager && (currentView === 'prospection_brevo' || currentView === 'news') && (
@@ -3268,7 +3384,12 @@ export default function App() {
                       communication: 'Comm.',
                       direction: 'Véhicules',
                       finance: 'Finance',
-                      salaries: 'Salariés',
+                      salaries:
+                        permissions.salaries && canSeeSalariesRh && (permissions.bdese || isAdmin)
+                          ? 'RH & Salariés'
+                          : permissions.salaries && canSeeSalariesRh
+                            ? 'Salariés'
+                            : 'BDESE & RH',
                       bdese: 'BDESE',
                     };
                     const shortName =
@@ -4388,7 +4509,7 @@ export default function App() {
           />
         )}
 
-        {canSeeSalariesRh && currentView === 'salaries_rh' && (
+        {permissions.salaries && canSeeSalariesRh && currentView === 'salaries_rh' && (
           <SalariesHubView
             monday={monday}
             favoriteWidgets={prefs.favoriteWidgets}

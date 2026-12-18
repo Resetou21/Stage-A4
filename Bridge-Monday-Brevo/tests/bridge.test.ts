@@ -9,6 +9,10 @@ import {
   stepDelayToMs,
   dedupeGroupMembers,
   computeCampaignStats,
+  ensureInterlocuteurPresetsSeeded,
+  loadParcoursList,
+  loadCampaignsList,
+  saveCampaignsList,
 } from '../src/services/prospectionStore';
 
 test('CORS whitelist accepts exact Groupe Facility origins and rejects third-party Monday apps', () => {
@@ -228,4 +232,28 @@ test('dedupeGroupMembers merges duplicate emails and computeCampaignStats tracks
     softBounces: 0,
     hardBounces: 0,
   });
+});
+
+test('ensureInterlocuteurPresetsSeeded creates shared parcours + 2 separate campaigns once only (idempotent)', async () => {
+  await ensureInterlocuteurPresetsSeeded();
+  const parcours = await loadParcoursList(true);
+  const campaigns = await loadCampaignsList(true);
+
+  const shared = parcours.find((p) => p.id === 'parcours_interlocuteur');
+  assert.ok(shared, 'Shared Interlocuteur parcours must be created');
+  assert.equal(shared.folder, 'Onboarding & Clients');
+
+  const c1 = campaigns.find((c) => c.id === 'camp_nouvel_interlocuteur');
+  const c2 = campaigns.find((c) => c.id === 'camp_changement_interlocuteur');
+  assert.ok(c1, 'Nouvel interlocuteur campaign must be created');
+  assert.ok(c2, 'Changement d interlocuteur campaign must be created');
+  assert.equal(c1.parcoursId, shared.id);
+  assert.equal(c2.parcoursId, shared.id);
+  assert.notEqual(c1.id, c2.id);
+
+  // Supprimer une des 2 campagnes et relancer : ne doit JAMAIS la recréer !
+  await saveCampaignsList(campaigns.filter((c) => c.id !== 'camp_changement_interlocuteur'));
+  await ensureInterlocuteurPresetsSeeded();
+  const after = await loadCampaignsList(true);
+  assert.equal(after.some((c) => c.id === 'camp_changement_interlocuteur'), false);
 });

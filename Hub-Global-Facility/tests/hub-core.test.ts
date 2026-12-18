@@ -87,3 +87,23 @@ test('mondayClient automatically retries transient COMPLEXITY_BUDGET_EXHAUSTED e
   assert.equal(attempts, 2);
   assert.equal(res.data.ok, true);
 });
+
+test('mondayClient automatically recovers from transient Failed to fetch network micro-cuts', async () => {
+  invalidateMondayReadCache();
+  let attempts = 0;
+
+  const rawMonday = {
+    async api() {
+      attempts++;
+      if (attempts === 1) {
+        throw new TypeError('Failed to fetch');
+      }
+      return { data: { recovered: true } };
+    },
+  };
+
+  const client = createSmartMondayClient(rawMonday);
+  const res = await client.api('query { boards(ids: [5108553085]) { id } }');
+  assert.equal(attempts, 2);
+  assert.equal(res.data.recovered, true);
+});

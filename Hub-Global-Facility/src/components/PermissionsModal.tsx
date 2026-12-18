@@ -62,9 +62,9 @@ const PERMISSION_COLUMN_META: Record<
   direction: { short: 'Véhicules', title: 'Véhicules', subtitle: 'Flotte & GPS · Vincent', icon: Truck, color: '#1B4565' },
   commercial: { short: 'Commerc.', title: 'Commercial', subtitle: 'Portefeuille & Prospection', icon: Briefcase, color: '#B87414' },
   finance: { short: 'Finance', title: 'Finance', subtitle: 'Direction & Budget', icon: Landmark, color: '#7C3AED' },
-  salaries: { short: 'Salariés', title: 'Salariés', subtitle: 'Enchantement RH', icon: Users, color: '#0E7042' },
+  salaries: { short: 'RH Salariés', title: 'RH · Salariés', subtitle: 'Annuaire & WhatsApp', icon: Users, color: '#0E7042' },
   qhse: { short: 'QHSE', title: 'QHSE', subtitle: 'Sécurité · Fiona', icon: ShieldCheck, color: '#059669' },
-  bdese: { short: 'BDESE', title: 'BDESE & RH', subtitle: 'CSE · Océane', icon: BarChart3, color: '#0F766E' },
+  bdese: { short: 'RH BDESE', title: 'RH · BDESE', subtitle: 'Confidentiel · CSE', icon: BarChart3, color: '#0F766E' },
 };
 
 const AVATAR_PALETTE = [

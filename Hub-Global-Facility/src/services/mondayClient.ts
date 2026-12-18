@@ -40,7 +40,7 @@ function isRetryableMondayError(errOrRes: any): boolean {
       ? errOrRes
       : Array.isArray(errOrRes?.errors)
         ? errOrRes.errors.map((e: any) => `${e?.message || ''} ${e?.extensions?.code || ''}`).join(' ')
-        : `${errOrRes?.message || ''} ${errOrRes?.status || ''}`;
+        : `${errOrRes?.message || ''} ${errOrRes?.name || ''} ${errOrRes?.status || ''}`;
   const up = raw.toUpperCase();
   return (
     up.includes('COMPLEXITY_BUDGET_EXHAUSTED') ||
@@ -48,7 +48,16 @@ function isRetryableMondayError(errOrRes: any): boolean {
     up.includes('RATE_LIMIT') ||
     up.includes('RESOURCE_LOCKED') ||
     up.includes('429') ||
-    up.includes('INTERNAL_SERVER_ERROR')
+    up.includes('502') ||
+    up.includes('503') ||
+    up.includes('504') ||
+    up.includes('INTERNAL_SERVER_ERROR') ||
+    up.includes('FAILED TO FETCH') ||
+    up.includes('LOAD FAILED') ||
+    up.includes('NETWORKERROR') ||
+    up.includes('ERR_NETWORK') ||
+    up.includes('NETWORK_CHANGED') ||
+    up.includes('TIMEOUT')
   );
 }
 
@@ -56,22 +65,44 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function waitForOnlineOrDelay(ms: number): Promise<void> {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || navigator.onLine !== false) {
+    return sleep(ms);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('online', onBack);
+      clearTimeout(timer);
+      resolve();
+    };
+    const onBack = () => {
+      // Petit délai après retour réseau pour laisser le Wi-Fi/DNS se stabiliser
+      setTimeout(done, 350);
+    };
+    const timer = setTimeout(done, Math.max(ms, 4500));
+    window.addEventListener('online', onBack, { once: true });
+  });
+}
+
 async function callWithRetry(rawApi: (q: string, o?: any) => Promise<any>, query: string, options?: any): Promise<any> {
-  const delays = [750, 1800];
+  const delays = [550, 1500, 3000];
   let lastErr: unknown;
 
   for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
       const res = await rawApi(query, options);
       if (res?.errors?.length && isRetryableMondayError(res) && attempt < delays.length) {
-        await sleep(delays[attempt]);
+        await waitForOnlineOrDelay(delays[attempt]);
         continue;
       }
       return res;
     } catch (err) {
       lastErr = err;
       if (isRetryableMondayError(err) && attempt < delays.length) {
-        await sleep(delays[attempt]);
+        await waitForOnlineOrDelay(delays[attempt]);
         continue;
       }
       throw err;

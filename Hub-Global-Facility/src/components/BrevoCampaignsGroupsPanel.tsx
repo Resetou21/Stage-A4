@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -912,6 +912,9 @@ export default function BrevoCampaignsGroupsPanel({
   const [exportingReport, setExportingReport] = useState(false);
   const [resultsData, setResultsData] = useState<CampaignResultsPayload | null>(null);
   const [loadingResults, setLoadingResults] = useState(false);
+  const [syncingResults, setSyncingResults] = useState(false);
+  const resultsCacheRef = useRef<Map<string, CampaignResultsPayload>>(new Map());
+  const activeResultsReqRef = useRef(0);
   const [recipientFilter, setRecipientFilter] = useState<
     'all' | 'pending' | 'pre_excluded' | 'clicked' | 'opened' | 'delivered' | 'unsubscribed' | 'soft_bounce' | 'hard_bounce' | 'callback'
   >('all');
@@ -1127,27 +1130,84 @@ export default function BrevoCampaignsGroupsPanel({
 
   const loadCampaignResults = useCallback(
     async (campaignId: string, force = false) => {
-      setLoadingResults(true);
-      try {
-        let res: CampaignResultsPayload;
-        try {
-          res = await fetchCampaignResultsRemote(campaignId, force);
-        } catch (firstErr: any) {
-          if (!force && String(firstErr?.message || '').toLowerCase().includes('introuvable')) {
-            await new Promise((r) => setTimeout(r, 250));
-            res = await fetchCampaignResultsRemote(campaignId, true);
-          } else {
-            throw firstErr;
-          }
-        }
+      const reqId = ++activeResultsReqRef.current;
+
+      const applyResult = (res: CampaignResultsPayload) => {
+        if (activeResultsReqRef.current !== reqId) return;
+        resultsCacheRef.current.set(campaignId, res);
         setResultsData(res);
         setCampaigns((prev) =>
           prev.map((c) => (c.id === campaignId ? { ...c, ...res.campaign, stats: res.stats } : c))
         );
-      } catch (err: any) {
-        onNotify({ type: 'err', text: err?.message || 'Impossible de charger les résultats de la campagne.' });
-      } finally {
+      };
+
+      // Mode "Actualiser" explicite : on garde les stats affichées et on force la synchro Brevo live
+      if (force) {
+        setSyncingResults(true);
+        try {
+          const res = await fetchCampaignResultsRemote(campaignId, true, false);
+          applyResult(res);
+        } catch (err: any) {
+          if (activeResultsReqRef.current === reqId) {
+            onNotify({ type: 'err', text: err?.message || 'Impossible de rafraîchir les résultats de la campagne.' });
+          }
+        } finally {
+          if (activeResultsReqRef.current === reqId) {
+            setSyncingResults(false);
+            setLoadingResults(false);
+          }
+        }
+        return;
+      }
+
+      // Phase 1 : Affichage instantané (0 ms si déjà en cache client, sinon ?fast=1 en ~200 ms sans attendre Brevo)
+      const cached = resultsCacheRef.current.get(campaignId);
+      if (cached) {
+        setResultsData(cached);
         setLoadingResults(false);
+      } else {
+        setResultsData(null);
+        setLoadingResults(true);
+        try {
+          let fastRes: CampaignResultsPayload;
+          try {
+            fastRes = await fetchCampaignResultsRemote(campaignId, false, true);
+          } catch (firstErr: any) {
+            if (String(firstErr?.message || '').toLowerCase().includes('introuvable')) {
+              await new Promise((r) => setTimeout(r, 250));
+              fastRes = await fetchCampaignResultsRemote(campaignId, true, false);
+              applyResult(fastRes);
+              setLoadingResults(false);
+              return;
+            }
+            throw firstErr;
+          }
+          applyResult(fastRes);
+        } catch (err: any) {
+          if (activeResultsReqRef.current === reqId) {
+            onNotify({ type: 'err', text: err?.message || 'Impossible de charger les résultats de la campagne.' });
+            setLoadingResults(false);
+            return;
+          }
+        } finally {
+          if (activeResultsReqRef.current === reqId) {
+            setLoadingResults(false);
+          }
+        }
+      }
+
+      // Phase 2 : Réconciliation live Brevo silencieuse en arrière-plan (met à jour ouvertures/clics/délivrés sans bloquer l'écran)
+      if (activeResultsReqRef.current !== reqId) return;
+      setSyncingResults(true);
+      try {
+        const liveRes = await fetchCampaignResultsRemote(campaignId, false, false);
+        applyResult(liveRes);
+      } catch {
+        // En cas de micro-coupure pendant la synchro silencieuse, on conserve les stats déjà affichées sans perturber l'écran
+      } finally {
+        if (activeResultsReqRef.current === reqId) {
+          setSyncingResults(false);
+        }
       }
     },
     [onNotify]
@@ -1157,9 +1217,25 @@ export default function BrevoCampaignsGroupsPanel({
     if (selectedCampaignId) {
       void loadCampaignResults(selectedCampaignId, false);
     } else {
+      activeResultsReqRef.current++;
       setResultsData(null);
+      setLoadingResults(false);
+      setSyncingResults(false);
     }
   }, [selectedCampaignId, loadCampaignResults]);
+
+  // Reprise automatique silencieuse après une micro-coupure Wi-Fi (zéro F5 nécessaire)
+  useEffect(() => {
+    const onOnline = () => {
+      if (campaigns.length === 0 && !loading) {
+        void loadAll(false);
+      } else if (selectedCampaignId) {
+        void loadCampaignResults(selectedCampaignId, false);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [campaigns.length, loading, loadAll, selectedCampaignId, loadCampaignResults]);
 
   const parcoursById = useMemo(() => new Map(parcoursList.map((p) => [p.id, p])), [parcoursList]);
   const groupsById = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
@@ -2766,6 +2842,131 @@ export default function BrevoCampaignsGroupsPanel({
             </>
           );
         })()
+      ) : selectedCampaignId && !resultsData ? (
+        // Transition instantanée (frame 0) pendant la lecture rapide (~200 ms) des destinataires
+        (() => {
+          const previewCamp = campaigns.find((c) => c.id === selectedCampaignId);
+          const previewStats = previewCamp?.stats;
+          const previewParcours = previewCamp
+            ? previewCamp.directTemplateId
+              ? { name: `E-mail unique (#${previewCamp.directTemplateId})` }
+              : parcoursById.get(previewCamp.parcoursId)
+            : null;
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '16px',
+                  border: '1.5px solid #D9EAF4',
+                  padding: '16px 18px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCampaignId(null)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '7px 11px',
+                      borderRadius: '9px',
+                      border: '1px solid #C6DCEB',
+                      backgroundColor: '#F4F9FC',
+                      color: '#1B4565',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <ArrowLeft size={13} /> Campagnes
+                  </button>
+                  <div>
+                    <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '18px', fontWeight: 900, color: '#1B4565' }}>
+                      {previewCamp?.name || 'Chargement de la campagne…'}
+                    </div>
+                    {previewCamp && (
+                      <div style={{ fontSize: '12px', color: '#3989B7', marginTop: '2px' }}>
+                        Parcours : <strong>{previewParcours?.name || previewCamp.parcoursId}</strong>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    color: '#3989B7',
+                    backgroundColor: '#EBF6FC',
+                    padding: '6px 12px',
+                    borderRadius: '999px',
+                  }}
+                >
+                  <Loader2 size={14} className="animate-spin" /> Ouverture des statistiques…
+                </div>
+              </div>
+
+              {previewStats && (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+                    gap: '10px',
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: '14px',
+                    border: '1.5px solid #D9EAF4',
+                    padding: '14px 16px',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>Envoyés</div>
+                    <div style={{ fontSize: '22px', fontWeight: 900, color: '#1B4565' }}>{previewStats.sent}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>Délivrés</div>
+                    <div style={{ fontSize: '22px', fontWeight: 900, color: '#3989B7' }}>{previewStats.delivered}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>Ouvertures</div>
+                    <div style={{ fontSize: '22px', fontWeight: 900, color: '#047857' }}>{previewStats.opened}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>Clics</div>
+                    <div style={{ fontSize: '22px', fontWeight: 900, color: '#D66927' }}>{previewStats.clicked}</div>
+                  </div>
+                </div>
+              )}
+
+              <div
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '14px',
+                  border: '1.5px solid #D9EAF4',
+                  padding: '28px 18px',
+                  textAlign: 'center',
+                  color: '#3989B7',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                }}
+              >
+                <Loader2 size={16} className="animate-spin" /> Chargement de la liste des destinataires…
+              </div>
+            </div>
+          );
+        })()
       ) : selectedCampaignId && resultsData ? (
         // -------------------------------------------------------------------
         // ÉCRAN RÉSULTATS D'UNE CAMPAGNE (Style Brevo)
@@ -2953,7 +3154,7 @@ export default function BrevoCampaignsGroupsPanel({
                     <button
                       type="button"
                       onClick={() => void loadCampaignResults(camp.id, true)}
-                      disabled={loadingResults}
+                      disabled={loadingResults || syncingResults}
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -2965,10 +3166,11 @@ export default function BrevoCampaignsGroupsPanel({
                         color: '#1B4565',
                         fontSize: '12px',
                         fontWeight: 800,
-                        cursor: 'pointer',
+                        cursor: loadingResults || syncingResults ? 'wait' : 'pointer',
                       }}
                     >
-                      <RefreshCw size={13} className={loadingResults ? 'animate-spin' : ''} /> Stats Brevo
+                      <RefreshCw size={13} className={loadingResults || syncingResults ? 'animate-spin' : ''} />{' '}
+                      {syncingResults ? 'Synchro Brevo…' : 'Stats Brevo'}
                     </button>
                   </div>
                 </div>

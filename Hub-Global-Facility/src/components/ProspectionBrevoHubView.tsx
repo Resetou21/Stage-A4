@@ -282,11 +282,12 @@ export default function ProspectionBrevoHubView({
       }
     } catch (err: any) {
       const msg = String(err?.message || '');
-      // Micro-coupure Wi-Fi / bascule réseau (ERR_NETWORK_CHANGED) : 1 reprise automatique silencieuse
-      if (retryAttempt === 0 && /failed to fetch|network|load failed/i.test(msg)) {
+      // Micro-coupure Wi-Fi / bascule réseau (ERR_NETWORK_CHANGED) : jusqu'à 2 reprises automatiques silencieuses
+      if (retryAttempt < 2 && /failed to fetch|network|load failed/i.test(msg)) {
+        const nextDelay = retryAttempt === 0 ? 800 : 2200;
         window.setTimeout(() => {
-          void loadAll(true, 1);
-        }, 800);
+          void loadAll(true, retryAttempt + 1);
+        }, nextDelay);
         return;
       }
       setError(msg || 'Impossible de charger les données de campagne.');
@@ -299,6 +300,17 @@ export default function ProspectionBrevoHubView({
   useEffect(() => {
     void loadAll(false);
   }, []);
+
+  // Reprise automatique sans F5 dès que le réseau revient après une micro-coupure
+  useEffect(() => {
+    const onOnline = () => {
+      if (error || !dataset) {
+        void loadAll(true, 0);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [error, dataset]);
 
   const rows = dataset?.rows || [];
 

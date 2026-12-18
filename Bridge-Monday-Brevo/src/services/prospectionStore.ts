@@ -184,6 +184,7 @@ const KEY_PARCOURS = 'prospection_parcours_v1';
 const KEY_CAMPAIGNS = 'prospection_campaigns_v1';
 const KEY_GROUPS = 'prospection_groups_v1';
 const KEY_UNSUBSCRIBED = 'prospection_unsubscribed_v1';
+const KEY_SEED_INTERLOCUTEUR_V1 = 'prospection_seed_interlocuteur_v1';
 const KEY_CAMP_RECIPS_META_PREFIX = 'prospection_camp_recips_meta_v1_';
 const KEY_CAMP_RECIPS_CHUNK_PREFIX = 'prospection_camp_recips_chunk_v1_';
 const KEY_CONTACTS_META = 'prospection_contacts_meta_v1';
@@ -371,6 +372,141 @@ let groupsMemCache: { ts: number; data: ContactGroup[] } | null = null;
 let unsubMemCache: { ts: number; data: Record<string, UnsubscribedRecord> } | null = null;
 const campRecipsMemCache = new Map<string, { ts: number; data: Record<string, CampaignRecipientState> }>();
 let contactsMemCache: { ts: number; data: Record<string, ContactCampaignMeta> } | null = null;
+let interlocuteurSeedChecked = false;
+
+/**
+ * Initialisation unique et idempotente (1 seule fois par compte) :
+ * crée le parcours partagé « Nouvel / Changement d'interlocuteur » + 2 campagnes brouillons séparées
+ * (« Nouvel interlocuteur » et « Changement d'interlocuteur ») pointant sur ce même parcours
+ * pour obtenir des statistiques indépendantes tout en ne maintenant qu'un seul parcours.
+ * Ne ré-écrase jamais les campagnes existantes et ne recrée jamais une campagne supprimée ensuite.
+ */
+export async function ensureInterlocuteurPresetsSeeded(): Promise<void> {
+  if (interlocuteurSeedChecked) return;
+  await withStoreLock(async () => {
+    if (interlocuteurSeedChecked) return;
+    const marker = await kvGet<{ done?: boolean }>(KEY_SEED_INTERLOCUTEUR_V1);
+    if (marker?.done) {
+      interlocuteurSeedChecked = true;
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const parcours = await loadParcoursList(true);
+    const campaigns = await loadCampaignsList(true);
+
+    const existingInterlocParcours = parcours.find(
+      (p) => p.id === 'parcours_interlocuteur' || /interlocuteur/i.test(p.name || '')
+    );
+
+    let targetParcoursId = existingInterlocParcours?.id || 'parcours_interlocuteur';
+    if (!existingInterlocParcours) {
+      const sharedParcours: ProspectionParcours = {
+        id: 'parcours_interlocuteur',
+        name: "Nouvel / Changement d'interlocuteur",
+        folder: 'Onboarding & Clients',
+        sectorTag: 'Interlocuteur',
+        description:
+          "Parcours partagé utilisé à la fois par « Nouvel interlocuteur » et « Changement d'interlocuteur » (stats indépendantes par campagne).",
+        active: true,
+        updatedAt: nowIso,
+        steps: [
+          {
+            id: 'st_interloc_1',
+            label: 'Bienvenue & Présentation Groupe Facility',
+            templateId: null,
+            delayValue: 0,
+            delayUnit: 'days',
+            condition: 'always',
+            active: true,
+            retroactive: false,
+            note: "Envoi immédiat lors de l'ajout du contact (associez le template Brevo dans Parcours)",
+            updatedAt: nowIso,
+          },
+          {
+            id: 'st_interloc_2',
+            label: 'Vos contacts clés & suivi qualité',
+            templateId: null,
+            delayValue: 7,
+            delayUnit: 'days',
+            condition: 'always',
+            active: true,
+            retroactive: false,
+            note: 'Rappel J+7 : animatrice de secteur, suivi qualité et interlocuteurs',
+            updatedAt: nowIso,
+          },
+          {
+            id: 'st_interloc_3',
+            label: 'Point satisfaction & proximité',
+            templateId: null,
+            delayValue: 21,
+            delayUnit: 'days',
+            condition: 'always',
+            active: true,
+            retroactive: false,
+            note: 'Suivi J+21 après prise de poste du nouvel interlocuteur',
+            updatedAt: nowIso,
+          },
+        ],
+      };
+      await saveParcoursList([...parcours, sharedParcours]);
+      targetParcoursId = sharedParcours.id;
+    }
+
+    const hasNouvel = campaigns.some(
+      (c) => c.id === 'camp_nouvel_interlocuteur' || /nouvel\s+interlocuteur/i.test(c.name || '')
+    );
+    const hasChangement = campaigns.some(
+      (c) => c.id === 'camp_changement_interlocuteur' || /changement\s+d['’]interlocuteur/i.test(c.name || '')
+    );
+
+    const toAdd: ProspectionCampaign[] = [];
+    if (!hasNouvel) {
+      toAdd.push({
+        id: 'camp_nouvel_interlocuteur',
+        name: 'Nouvel interlocuteur',
+        parcoursId: targetParcoursId,
+        groupIds: [],
+        manualContacts: [],
+        status: 'draft',
+        description:
+          "Arrivée d'un nouvel interlocuteur chez un client (ex : M. Durand) — statistiques dédiées, même parcours partagé.",
+        active: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        recipientCount: 0,
+      });
+    }
+    if (!hasChangement) {
+      toAdd.push({
+        id: 'camp_changement_interlocuteur',
+        name: "Changement d'interlocuteur",
+        parcoursId: targetParcoursId,
+        groupIds: [],
+        manualContacts: [],
+        status: 'draft',
+        description:
+          "Changement d'interlocuteur sur un chantier existant — statistiques séparées sur le même parcours partagé.",
+        active: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        recipientCount: 0,
+      });
+    }
+
+    if (toAdd.length > 0) {
+      await saveCampaignsList([...campaigns, ...toAdd]);
+    }
+
+    await kvSet(KEY_SEED_INTERLOCUTEUR_V1, {
+      done: true,
+      at: nowIso,
+      parcoursId: targetParcoursId,
+      addedCampaignIds: toAdd.map((c) => c.id),
+    });
+    interlocuteurSeedChecked = true;
+  });
+}
 
 export function normalizeEmailKey(raw?: string): string {
   return String(raw || '').trim().toLowerCase();
