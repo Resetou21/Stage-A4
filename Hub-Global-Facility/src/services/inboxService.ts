@@ -680,6 +680,8 @@ export async function fetchInboxFeed(
             myUserId && (post.mentionedUserIds || []).includes(String(myUserId))
           );
           const isDirect = det.isDirect || isMentionedByList || isMentionedById;
+          // Seules les vraies @mentions personnelles remontent dans Notifs (les discussions générales restent dans l'espace Discussions)
+          if (!isDirect) continue;
           const latestReply = post.replies.length > 0 ? post.replies[post.replies.length - 1] : null;
           const lastActivity = latestReply?.createdAt || post.createdAt || post.date;
 
@@ -2523,6 +2525,8 @@ export async function fetchInboxMentionsOnly(
             myUserId && (post.mentionedUserIds || []).includes(String(myUserId))
           );
           const isDirect = det.isDirect || isMentionedByList || isMentionedById;
+          // Seules les vraies @mentions personnelles remontent dans Notifs (les discussions générales restent dans l'espace Discussions)
+          if (!isDirect) continue;
           const latestReply = post.replies.length > 0 ? post.replies[post.replies.length - 1] : null;
           const lastActivity = latestReply?.createdAt || post.createdAt || post.date;
 

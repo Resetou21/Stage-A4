@@ -9,7 +9,6 @@ import {
   Eye,
   Info,
   Loader2,
-  MessageSquare,
   MessageSquareReply,
   RefreshCw,
   Search,
@@ -128,7 +127,6 @@ export default function InboxDrawer({
   onOpenRoadmap,
 }: InboxDrawerProps) {
   const [activeTab, setActiveTab] = useState<InboxTab>('alerts');
-  const [mentionScope, setMentionScope] = useState<'direct' | 'internal'>('direct');
   const [todoAuthorFilter, setTodoAuthorFilter] = useState<string>('all');
   const [authorDropdownOpen, setAuthorDropdownOpen] = useState(false);
   const [authorSearch, setAuthorSearch] = useState('');
@@ -198,16 +196,6 @@ export default function InboxDrawer({
     return counts;
   }, [visibleItems, readSet]);
 
-  const directMentionsCount = useMemo(
-    () => visibleItems.filter((it) => it.tab === 'mentions' && it.isDirectMention).length,
-    [visibleItems]
-  );
-
-  const internalDiscussionsCount = useMemo(
-    () => visibleItems.filter((it) => it.tab === 'mentions' && it.isInternalDiscussion).length,
-    [visibleItems]
-  );
-
   const todoAuthorOptions = useMemo(() => {
     const counts = new Map<string, number>();
     let total = 0;
@@ -234,17 +222,14 @@ export default function InboxDrawer({
   const visibleTabItems = useMemo(() => {
     return visibleItems.filter((it) => {
       if (it.tab !== activeTab) return false;
-      if (activeTab === 'mentions') {
-        if (mentionScope === 'direct' && !it.isDirectMention) return false;
-        if (mentionScope === 'internal' && !it.isInternalDiscussion) return false;
-      }
+      if (activeTab === 'mentions' && !it.isDirectMention) return false;
       if (activeTab === 'todo' && todoAuthorFilter !== 'all') {
         const key = (it.author || '').trim() || '__none__';
         if (key !== todoAuthorFilter) return false;
       }
       return true;
     });
-  }, [visibleItems, activeTab, mentionScope, todoAuthorFilter]);
+  }, [visibleItems, activeTab, todoAuthorFilter]);
 
   const markRead = (id: string, isRead = true) => {
     const next = new Set(settings.readIds || []);
@@ -750,80 +735,6 @@ export default function InboxDrawer({
               );
             })()}
 
-            {/* Sous-onglets @ Mentions : Mes @mentions | Discussions internes (plus de Mention d'équipe !) */}
-            {activeTab === 'mentions' && (
-              <div
-                style={{
-                  padding: '10px 18px 6px 18px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '6px',
-                  flexWrap: 'wrap',
-                  flexShrink: 0,
-                }}
-              >
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setMentionScope('direct')}
-                    style={{
-                      padding: '5px 11px',
-                      borderRadius: '999px',
-                      border: mentionScope === 'direct' ? '1px solid #1B4565' : '1px solid #E2E8F0',
-                      backgroundColor: mentionScope === 'direct' ? '#1B4565' : '#F8FAFC',
-                      color: mentionScope === 'direct' ? '#FFFFFF' : '#475569',
-                      fontSize: '11.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Mes @mentions ({directMentionsCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMentionScope('internal')}
-                    style={{
-                      padding: '5px 11px',
-                      borderRadius: '999px',
-                      border: mentionScope === 'internal' ? '1px solid #1B4565' : '1px solid #E2E8F0',
-                      backgroundColor: mentionScope === 'internal' ? '#1B4565' : '#F8FAFC',
-                      color: mentionScope === 'internal' ? '#FFFFFF' : '#475569',
-                      fontSize: '11.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Discussions internes ({internalDiscussionsCount})
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onNavigateView('comm_interne');
-                  }}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    padding: '4px 9px',
-                    borderRadius: '8px',
-                    border: '1px solid #B7D8EA',
-                    backgroundColor: '#EBF6FC',
-                    color: '#1B4565',
-                    fontSize: '11px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <MessageSquare size={11} />
-                  <span>Écrire →</span>
-                </button>
-              </div>
-            )}
-
             {/* LISTE DES NOTIFICATIONS */}
             <div style={{ flex: 1, overflowY: 'auto', padding: '12px 16px 24px 16px', display: 'flex', flexDirection: 'column', gap: '9px' }}>
               {loading && items.length === 0 ? (
@@ -838,34 +749,10 @@ export default function InboxDrawer({
                     Vous êtes à jour !
                   </div>
                   <p style={{ margin: 0, fontSize: '12.5px', color: '#64748B', maxWidth: '280px', lineHeight: 1.5 }}>
-                    {activeTab === 'mentions' && mentionScope === 'internal'
-                      ? 'Aucune discussion interne publiée pour le moment.'
-                      : activeTab === 'mentions'
-                        ? 'Aucune nouvelle @mention personnelle pour le moment.'
-                        : 'Rien à signaler dans cet onglet pour vos Hubs affichés.'}
+                    {activeTab === 'mentions'
+                      ? 'Aucune nouvelle @mention personnelle pour le moment.'
+                      : 'Rien à signaler dans cet onglet pour vos Hubs affichés.'}
                   </p>
-                  {activeTab === 'mentions' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onNavigateView('comm_interne');
-                      }}
-                      style={{
-                        marginTop: '4px',
-                        padding: '7px 14px',
-                        borderRadius: '9px',
-                        border: 'none',
-                        backgroundColor: '#1B4565',
-                        color: '#FFFFFF',
-                        fontSize: '12px',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Ouvrir Communication Interne →
-                    </button>
-                  )}
                 </div>
               ) : (
                 visibleTabItems.map((item) => {
