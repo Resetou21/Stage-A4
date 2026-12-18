@@ -53,7 +53,6 @@ import {
   saveCampaignsRemote,
   saveContactGroupsRemote,
   saveRecipientCallbackRemote,
-  updateCampaignStatusRemote,
 } from '../services/prospectionCampaignService';
 
 interface BrevoCampaignsGroupsPanelProps {
@@ -923,8 +922,6 @@ export default function BrevoCampaignsGroupsPanel({
   // Lancement & test 1 mail
   const [testEmailInput, setTestEmailInput] = useState('');
   const [sendingTest, setSendingTest] = useState(false);
-  const [batchMode, setBatchMode] = useState<'all' | 'batch'>('all');
-  const [batchSizeInput, setBatchSizeInput] = useState<number>(40);
   const [launching, setLaunching] = useState(false);
   const [launchProgress, setLaunchProgress] = useState<{ sent: number; target: number; errors: number } | null>(null);
   const [confirmLaunchOpen, setConfirmLaunchOpen] = useState(false);
@@ -1384,8 +1381,7 @@ export default function BrevoCampaignsGroupsPanel({
       resultsData?.eligibleRemaining !== undefined
         ? resultsData.eligibleRemaining
         : Math.max(0, (resultsData?.audienceTotal || 0) - (resultsData?.stats.sent || 0));
-    const totalTarget =
-      batchMode === 'batch' ? Math.max(1, Math.min(Number(batchSizeInput) || 50, Math.max(1, eligibleNow))) : Math.max(1, eligibleNow);
+    const totalTarget = Math.max(1, eligibleNow);
 
     let totalSent = 0;
     let totalErrors = 0;
@@ -1473,10 +1469,17 @@ export default function BrevoCampaignsGroupsPanel({
         company: quickCompany.trim() || undefined,
         addedAt: new Date().toISOString(),
       };
-      // Persiste le contact manuel sur la campagne
+      // Persiste le contact manuel sur la campagne et la repasse automatiquement "En cours"
+      // s'il reste un envoi à effectuer (envoi différé ou parcours multi-étapes)
+      const activeStepsCount = (resultsData.parcours?.steps || []).filter((s) => s.active && s.templateId).length;
+      const shouldReopenRunning = !quickSendNow || activeStepsCount > 1;
       const updatedCamps = campaigns.map((c) =>
         c.id === selectedCampaignId
-          ? { ...c, manualContacts: dedupeContacts([...(c.manualContacts || []), newEntry]).unique }
+          ? {
+              ...c,
+              manualContacts: dedupeContacts([...(c.manualContacts || []), newEntry]).unique,
+              ...(shouldReopenRunning ? { status: 'running' as CampaignStatus, completedAt: undefined } : {}),
+            }
           : c
       );
       await saveCampaignsRemote(updatedCamps);
@@ -1532,21 +1535,6 @@ export default function BrevoCampaignsGroupsPanel({
       onNotify({ type: 'err', text: err?.message || 'Impossible de sauvegarder le rappel.' });
     } finally {
       setSavingCallbackEmail(null);
-    }
-  };
-
-  const handleToggleCampaignStatus = async (status: CampaignStatus) => {
-    if (!selectedCampaignId) return;
-    try {
-      const updated = await updateCampaignStatusRemote(selectedCampaignId, status);
-      setCampaigns((prev) => prev.map((c) => (c.id === selectedCampaignId ? { ...c, ...updated } : c)));
-      setResultsData((prev) => (prev ? { ...prev, campaign: { ...prev.campaign, ...updated } } : prev));
-      onNotify({
-        type: 'ok',
-        text: status === 'completed' ? 'Campagne marquée comme terminée.' : 'Campagne repassée en cours.',
-      });
-    } catch (err: any) {
-      onNotify({ type: 'err', text: err?.message || 'Impossible de modifier le statut.' });
     }
   };
 
@@ -3062,30 +3050,6 @@ export default function BrevoCampaignsGroupsPanel({
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
-                    {firstStepTemplateId && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPreviewContextLabel(`Campagne « ${camp.name} »`);
-                          setPreviewTemplateId(firstStepTemplateId);
-                        }}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px',
-                          padding: '8px 12px',
-                          borderRadius: '10px',
-                          border: '1px solid #39A9DC',
-                          backgroundColor: '#FFFFFF',
-                          color: '#1B4565',
-                          fontSize: '12px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <Eye size={13} color="#39A9DC" /> Aperçu du mail
-                      </button>
-                    )}
                     <button
                       type="button"
                       onClick={() => setQuickAddOpen((v) => !v)}
@@ -3104,22 +3068,6 @@ export default function BrevoCampaignsGroupsPanel({
                       }}
                     >
                       <UserPlus size={13} /> + Ajouter 1 contact
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleCampaignStatus(status === 'completed' ? 'running' : 'completed')}
-                      style={{
-                        padding: '8px 12px',
-                        borderRadius: '10px',
-                        border: '1px solid #C6DCEB',
-                        backgroundColor: '#FFFFFF',
-                        color: '#1B4565',
-                        fontSize: '12px',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {status === 'completed' ? 'Repasser en cours' : 'Marquer terminée'}
                     </button>
                     <button
                       type="button"
@@ -3378,59 +3326,8 @@ export default function BrevoCampaignsGroupsPanel({
                     </button>
                   </div>
 
-                  {/* Lancer / Poursuivre (Tout ou Lot partiel) */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <div style={{ display: 'inline-flex', borderRadius: '9px', border: '1px solid #C6DCEB', overflow: 'hidden' }}>
-                      <button
-                        type="button"
-                        onClick={() => setBatchMode('all')}
-                        style={{
-                          padding: '7px 10px',
-                          border: 'none',
-                          backgroundColor: batchMode === 'all' ? '#1B4565' : '#FFFFFF',
-                          color: batchMode === 'all' ? '#FFFFFF' : '#3989B7',
-                          fontSize: '11.5px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Tout ({remaining})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setBatchMode('batch')}
-                        style={{
-                          padding: '7px 10px',
-                          border: 'none',
-                          backgroundColor: batchMode === 'batch' ? '#1B4565' : '#FFFFFF',
-                          color: batchMode === 'batch' ? '#FFFFFF' : '#3989B7',
-                          fontSize: '11.5px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Par lot
-                      </button>
-                    </div>
-                    {batchMode === 'batch' && (
-                      <input
-                        type="number"
-                        min={1}
-                        max={Math.max(1, remaining)}
-                        value={batchSizeInput}
-                        onChange={(e) => setBatchSizeInput(Math.max(1, Number(e.target.value) || 1))}
-                        style={{
-                          width: '66px',
-                          height: '36px',
-                          borderRadius: '9px',
-                          border: '1.5px solid #39A9DC',
-                          textAlign: 'center',
-                          fontWeight: 900,
-                          fontSize: '13px',
-                          color: '#1B4565',
-                        }}
-                      />
-                    )}
+                  {/* Lancement en 1 clic façon Brevo (uniquement s'il reste des contacts à envoyer) */}
+                  {(remaining > 0 || launching) && (
                     <button
                       type="button"
                       disabled={launching || remaining <= 0 || !firstStepReady}
@@ -3454,10 +3351,10 @@ export default function BrevoCampaignsGroupsPanel({
                       {launching
                         ? 'Envoi en cours…'
                         : st.sent > 0
-                          ? `Poursuivre (${batchMode === 'batch' ? Math.min(batchSizeInput, remaining) : remaining})`
-                          : `Lancer (${batchMode === 'batch' ? Math.min(batchSizeInput, remaining) : remaining})`}
+                          ? `Envoyer aux ${remaining} restant${remaining > 1 ? 's' : ''}`
+                          : `Lancer la campagne (${remaining})`}
                     </button>
-                  </div>
+                  )}
                 </div>
 
                 {!firstStepReady && (
@@ -3776,7 +3673,7 @@ export default function BrevoCampaignsGroupsPanel({
                     <div style={{ fontSize: '13px', color: '#334155', lineHeight: 1.55 }}>
                       Vous êtes sur le point d’envoyer l’étape 1 du parcours <strong>{parcours?.name}</strong> à{' '}
                       <strong style={{ color: '#047857' }}>
-                        {batchMode === 'batch' ? Math.min(batchSizeInput, remaining) : remaining} destinataire(s) éligible(s)
+                        {remaining} destinataire(s) éligible(s)
                       </strong>
                       .<br />
                       {excludedUnsub > 0 ? (
