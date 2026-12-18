@@ -254,7 +254,7 @@ export default function ProspectionBrevoHubView({
     () => readCachedProspectionState()?.groups?.length || 1
   );
 
-  const loadAll = async (silent = false) => {
+  const loadAll = async (silent = false, retryAttempt = 0) => {
     if (silent) setRefreshing(true);
     else setLoading(true);
     setError(null);
@@ -281,7 +281,15 @@ export default function ProspectionBrevoHubView({
         if (firstActive) setSelectedTemplateId(String(firstActive.id));
       }
     } catch (err: any) {
-      setError(err?.message || 'Impossible de charger les données de campagne.');
+      const msg = String(err?.message || '');
+      // Micro-coupure Wi-Fi / bascule réseau (ERR_NETWORK_CHANGED) : 1 reprise automatique silencieuse
+      if (retryAttempt === 0 && /failed to fetch|network|load failed/i.test(msg)) {
+        window.setTimeout(() => {
+          void loadAll(true, 1);
+        }, 800);
+        return;
+      }
+      setError(msg || 'Impossible de charger les données de campagne.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -855,9 +863,49 @@ export default function ProspectionBrevoHubView({
         style={{ marginBottom: 0 }}
       />
 
-      {error && (
-        <div style={{ backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '12px', padding: '14px', color: '#991B1B', fontSize: '13px', fontWeight: 700 }}>
-          {error}
+      {error && (activeTab === 'contacts' || activeTab === 'kpi' || activeTab === 'presets') && (
+        <div
+          style={{
+            backgroundColor: '#FEF2F2',
+            border: '1px solid #FECACA',
+            borderRadius: '12px',
+            padding: '11px 14px',
+            color: '#991B1B',
+            fontSize: '12.5px',
+            fontWeight: 700,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>Micro-coupure réseau détectée ({error}).</span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <button
+              type="button"
+              onClick={() => void loadAll(true, 1)}
+              style={{
+                padding: '5px 10px',
+                borderRadius: '8px',
+                border: '1px solid #FCA5A5',
+                backgroundColor: '#FFFFFF',
+                color: '#991B1B',
+                fontSize: '11.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              Réessayer
+            </button>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              style={{ border: 'none', background: 'transparent', color: '#991B1B', cursor: 'pointer', padding: '2px' }}
+            >
+              <X size={14} />
+            </button>
+          </div>
         </div>
       )}
 

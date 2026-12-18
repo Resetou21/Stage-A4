@@ -44,7 +44,21 @@ export async function bridgeFetch(input: string, init: RequestInit = {}): Promis
   };
 
   const token = await getMondaySessionToken(false);
-  const res = await fetch(input, buildInit(token));
+  const method = String(init.method || 'GET').toUpperCase();
+  const isIdempotent = method === 'GET' || method === 'HEAD';
+
+  let res: Response;
+  try {
+    res = await fetch(input, buildInit(token));
+  } catch (netErr) {
+    // Micro-bascule Wi-Fi / réseau (ERR_NETWORK_CHANGED) : 1 reprise silencieuse pour les lectures GET
+    if (isIdempotent) {
+      await new Promise((r) => setTimeout(r, 650));
+      res = await fetch(input, buildInit(token));
+    } else {
+      throw netErr;
+    }
+  }
 
   if (res.status === 401 && token) {
     const freshToken = await getMondaySessionToken(true);
