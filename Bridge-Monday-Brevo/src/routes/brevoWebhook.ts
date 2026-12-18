@@ -190,7 +190,9 @@ brevoWebhookRouter.post('/brevo-webhook', async (req: Request, res: Response) =>
     return res.status(200).json({ ok: true, ignored: true, event: rawEvent });
   }
 
-  if (!boardId || !itemId) {
+  // Les campagnes de masse (boardId = 0 ou Tableau complet chantier 1976599627) sont suivies 100 % côté Brevo :
+  // on n'effectue AUCUNE requête GraphQL Monday sur ces événements (zéro consommation de quota API Monday !).
+  if (!boardId || !itemId || boardId === '0' || itemId === '0' || boardId === '1976599627') {
     return res.status(200).json({ ok: true, campaignId: campaignId || null, event: rawEvent });
   }
 

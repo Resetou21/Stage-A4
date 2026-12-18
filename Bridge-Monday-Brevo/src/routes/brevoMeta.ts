@@ -6,6 +6,7 @@ import {
   fetchBrevoInsights,
   fetchBrevoTemplatePreview,
   fetchContactBrevoHistory,
+  listAllBrevoTemplatePreviews,
   listBrevoTemplates,
   listBrevoWebhooksSafe,
 } from '../services/brevo';
@@ -166,6 +167,23 @@ brevoMetaRouter.post('/api/brevo/templates/create-branded', async (req: Request,
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to create Brevo template',
     });
+  }
+});
+
+/**
+ * GET /api/brevo/templates/previews
+ * Retourne les aperçus HTML de tous les templates en 1 seul appel (miniatures visuelles façon Brevo).
+ */
+brevoMetaRouter.get('/api/brevo/templates/previews', async (req: Request, res: Response) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  try {
+    const previews = await listAllBrevoTemplatePreviews(forceRefresh);
+    return res.status(200).json({ ok: true, previews });
+  } catch (err) {
+    logger.error('Erreur GET /api/brevo/templates/previews', {
+      error: err instanceof Error ? err.message : 'Unknown error',
+    });
+    return res.status(500).json({ ok: false, error: 'Impossible de charger les miniatures Brevo.' });
   }
 });
 

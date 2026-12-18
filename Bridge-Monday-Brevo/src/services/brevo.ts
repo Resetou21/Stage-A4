@@ -222,26 +222,56 @@ export async function listBrevoTemplates(forceRefresh = false): Promise<BrevoTem
       tag?: string;
       isActive?: boolean;
       modifiedAt?: string;
+      htmlContent?: string;
+      sender?: { name?: string; email?: string };
+      replyTo?: string;
     }>;
   };
 
+  const nowTs = Date.now();
   const list = (data.templates || [])
     .filter((t) => typeof t.id === 'number')
     .map((t) => {
+      const id = Number(t.id);
       const rawTag = String(t.tag || '').trim();
+      const name = String(t.name || `Template #${id}`).trim();
+      const subject = String(t.subject || '').trim();
+      const tags = parseTemplateTags(rawTag);
+      const isActive = Boolean(t.isActive);
+      const modifiedAt = String(t.modifiedAt || '');
+
+      if (typeof t.htmlContent === 'string' && t.htmlContent.length > 0) {
+        templatePreviewCache.set(id, {
+          ts: nowTs,
+          data: {
+            id,
+            name,
+            subject,
+            htmlContent: t.htmlContent,
+            senderName: String(t.sender?.name || 'GROUPE FACILITY').trim(),
+            senderEmail: String(t.sender?.email || '').trim(),
+            replyTo: String(t.replyTo || '').trim(),
+            isActive,
+            tag: rawTag,
+            tags,
+            modifiedAt,
+          },
+        });
+      }
+
       return {
-        id: Number(t.id),
-        name: String(t.name || `Template #${t.id}`).trim(),
-        subject: String(t.subject || '').trim(),
+        id,
+        name,
+        subject,
         tag: rawTag,
-        tags: parseTemplateTags(rawTag),
-        isActive: Boolean(t.isActive),
-        modifiedAt: String(t.modifiedAt || ''),
+        tags,
+        isActive,
+        modifiedAt,
       };
     })
     .sort((a, b) => Number(b.isActive) - Number(a.isActive) || b.id - a.id);
 
-  templatesCache = { ts: Date.now(), data: list };
+  templatesCache = { ts: nowTs, data: list };
   return list;
 }
 
@@ -1620,4 +1650,39 @@ export async function fetchBrevoTemplatePreview(
 
   templatePreviewCache.set(id, { ts: Date.now(), data: preview });
   return preview;
+}
+
+/**
+ * Retourne les aperçus HTML de tous les templates Brevo en 1 seul appel (alimente la galerie visuelle façon Brevo).
+ */
+export async function listAllBrevoTemplatePreviews(
+  forceRefresh = false
+): Promise<BrevoTemplatePreview[]> {
+  const summaries = await listBrevoTemplates(forceRefresh);
+  const results: BrevoTemplatePreview[] = [];
+  for (const s of summaries) {
+    const cached = templatePreviewCache.get(s.id);
+    if (cached && cached.data.htmlContent) {
+      results.push(cached.data);
+    } else {
+      try {
+        results.push(await fetchBrevoTemplatePreview(s.id, forceRefresh));
+      } catch {
+        results.push({
+          id: s.id,
+          name: s.name,
+          subject: s.subject,
+          htmlContent: '',
+          senderName: 'GROUPE FACILITY',
+          senderEmail: '',
+          replyTo: '',
+          isActive: s.isActive,
+          tag: s.tag,
+          tags: s.tags,
+          modifiedAt: s.modifiedAt,
+        });
+      }
+    }
+  }
+  return results;
 }

@@ -589,8 +589,8 @@ export async function runDueProspectionSteps(): Promise<{
                 SITE: rec.company || '',
                 ENTREPRISE: rec.company || '',
               },
-              boardId: rec.sourceBoardId || '0',
-              itemId: rec.sourceItemId || '0',
+              boardId: '0',
+              itemId: '0',
               extraTags,
             });
             rec.stepStates[plan.step.id] = {
@@ -1712,8 +1712,8 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
                   SITE: member.company || '',
                   ENTREPRISE: member.company || '',
                 },
-                boardId: member.sourceBoardId || '0',
-                itemId: member.sourceItemId || '0',
+                boardId: '0',
+                itemId: '0',
                 extraTags,
               });
               const prev = recipients[ek];

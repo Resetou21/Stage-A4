@@ -33,9 +33,11 @@ import {
 } from 'lucide-react';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import BrevoEmailPreviewModal from './BrevoEmailPreviewModal';
+import BrevoEmailThumbnail from './BrevoEmailThumbnail';
 import {
   BrevoTemplateInfo,
   createBrandedBrevoTemplate,
+  fetchAllBrevoTemplatePreviews,
 } from '../services/brevoCampaignService';
 import {
   ContactCampaignMeta,
@@ -286,6 +288,15 @@ export default function ParcoursManagerPanel({
   useEffect(() => {
     void loadState(Boolean(initialCache?.parcours?.length));
   }, [initialCache]);
+
+  // Précharge en 1 seul appel les miniatures HTML de tous les templates dès l'ouverture du catalogue
+  const [previewsReadyNonce, setPreviewsReadyNonce] = useState(0);
+  useEffect(() => {
+    if (!showTemplatesModal) return;
+    void fetchAllBrevoTemplatePreviews(false).then(() => {
+      setPreviewsReadyNonce((n) => n + 1);
+    });
+  }, [showTemplatesModal]);
 
   const activeTemplates = useMemo(() => templates.filter((t) => t.isActive), [templates]);
   const templateMap = useMemo(() => new Map(templates.map((t) => [t.id, t])), [templates]);
@@ -1283,13 +1294,13 @@ export default function ParcoursManagerPanel({
                   </div>
                 </div>
 
-                {/* Bandeau visuel : Groupes & Campagnes liés à ce parcours */}
+                {/* Sélecteur compact des campagnes liées (scalable même avec 20+ campagnes) */}
                 <div
                   style={{
                     backgroundColor: '#F4F9FC',
                     border: '1px solid #DCEBF5',
                     borderRadius: '12px',
-                    padding: '10px 13px',
+                    padding: '9px 13px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
@@ -1297,74 +1308,46 @@ export default function ParcoursManagerPanel({
                     gap: '10px',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: 1, minWidth: '220px' }}>
-                    <span style={{ fontSize: '11.5px', fontWeight: 900, color: '#1B4565', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                      <Users size={13} color="#39A9DC" /> Groupes &amp; Campagnes liés :
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                    <Users size={14} color="#39A9DC" />
+                    <span style={{ fontSize: '12px', fontWeight: 900, color: '#1B4565' }}>
+                      Campagnes liées ({linkedCampaigns.length})
                     </span>
-                    {linkedCampaigns.length === 0 ? (
-                      <span style={{ fontSize: '11.5px', color: '#4E7694' }}>
-                        Modèle réutilisable (non encore lancé) — cliquez sur <strong>« Lancer sur un groupe »</strong> pour associer un groupe de contacts et suivre ses stats.
-                      </span>
-                    ) : (
-                      linkedCampaigns.map((camp) => {
-                        const groupNames = (camp.groupIds || [])
-                          .map((gid) => groups.find((g) => g.id === gid)?.name || gid)
-                          .filter(Boolean);
-                        const stLabel =
-                          camp.status === 'completed' ? 'Terminée' : camp.status === 'running' ? 'En cours' : 'Brouillon';
-                        return (
-                          <button
-                            key={camp.id}
-                            type="button"
-                            onClick={() => onOpenCampaign?.(camp.id)}
-                            title="Ouvrir le rapport 5 onglets de cette campagne"
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              padding: '5px 10px',
-                              borderRadius: '999px',
-                              border: '1px solid #B4DDF0',
-                              backgroundColor: '#FFFFFF',
-                              color: '#1B4565',
-                              fontSize: '11.5px',
-                              fontWeight: 800,
-                              cursor: onOpenCampaign ? 'pointer' : 'default',
-                            }}
-                          >
-                            <span>{camp.name}</span>
-                            {groupNames.length > 0 && (
-                              <span style={{ color: '#3989B7', fontWeight: 700 }}>
-                                → {groupNames.join(', ')}
-                              </span>
-                            )}
-                            <span
-                              style={{
-                                fontSize: '10px',
-                                fontWeight: 800,
-                                padding: '1px 7px',
-                                borderRadius: '999px',
-                                backgroundColor:
-                                  camp.status === 'completed'
-                                    ? '#DCFCE7'
-                                    : camp.status === 'running'
-                                      ? '#E6F4FB'
-                                      : '#FEF3DF',
-                                color:
-                                  camp.status === 'completed'
-                                    ? '#047857'
-                                    : camp.status === 'running'
-                                      ? '#1B4565'
-                                      : '#9A4312',
-                              }}
-                            >
-                              {stLabel}
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
                   </div>
+                  {linkedCampaigns.length === 0 ? (
+                    <span style={{ fontSize: '11.5px', color: '#4E7694', flex: 1, minWidth: '220px' }}>
+                      Modèle réutilisable — cliquez sur <strong>« Lancer sur un groupe »</strong> pour associer un groupe et suivre ses stats.
+                    </span>
+                  ) : (
+                    <div style={{ flex: '1 1 280px', maxWidth: '460px' }}>
+                      <FacilitySelect
+                        value=""
+                        options={linkedCampaigns.map((camp) => {
+                          const groupNames = (camp.groupIds || [])
+                            .map((gid) => groups.find((g) => g.id === gid)?.name || gid)
+                            .filter(Boolean);
+                          const stLabel =
+                            camp.status === 'completed'
+                              ? 'Terminée'
+                              : camp.status === 'running'
+                                ? 'En cours'
+                                : 'Brouillon';
+                          return {
+                            value: camp.id,
+                            label: `${camp.name}${groupNames.length > 0 ? ` → ${groupNames.join(', ')}` : ''}`,
+                            badge: stLabel,
+                          };
+                        })}
+                        onChange={(campId) => {
+                          if (campId) onOpenCampaign?.(campId);
+                        }}
+                        searchable
+                        icon={<Mail size={13} color="#39A9DC" />}
+                        placeholder={`Ouvrir une campagne liée (${linkedCampaigns.length})…`}
+                        minWidth="100%"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* Point de départ visuel : Clic "Go" par un commercial */}
@@ -2215,7 +2198,18 @@ export default function ParcoursManagerPanel({
                           gap: '6px',
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                        {/* Vignette visuelle live du template façon Brevo (cliquable pour agrandir) */}
+                        <BrevoEmailThumbnail
+                          key={`tpl-thumb-${tpl.id}-${previewsReadyNonce}`}
+                          templateId={tpl.id}
+                          variant="card"
+                          onClick={() => {
+                            setPreviewContextLabel('Catalogue Templates Brevo');
+                            setPreviewTemplateId(tpl.id);
+                          }}
+                          title={`Cliquer pour agrandir l'aperçu de #${tpl.id} · ${tpl.name}`}
+                        />
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginTop: '2px' }}>
                           <span
                             style={{
                               fontSize: '11px',

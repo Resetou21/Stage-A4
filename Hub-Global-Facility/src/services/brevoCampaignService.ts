@@ -535,6 +535,53 @@ export interface BrevoTemplatePreview {
 
 const templatePreviewMemCache = new Map<number, { ts: number; data: BrevoTemplatePreview }>();
 const TEMPLATE_PREVIEW_CLIENT_TTL_MS = 120_000;
+let allPreviewsInflight: Promise<BrevoTemplatePreview[]> | null = null;
+
+export function getCachedBrevoTemplatePreview(templateId: number): BrevoTemplatePreview | null {
+  const id = Math.floor(Number(templateId));
+  if (!Number.isFinite(id) || id <= 0) return null;
+  const cached = templatePreviewMemCache.get(id);
+  if (cached && Date.now() - cached.ts < TEMPLATE_PREVIEW_CLIENT_TTL_MS) {
+    return cached.data;
+  }
+  return null;
+}
+
+export async function fetchAllBrevoTemplatePreviews(
+  forceRefresh = false
+): Promise<BrevoTemplatePreview[]> {
+  if (!forceRefresh && allPreviewsInflight) {
+    return allPreviewsInflight;
+  }
+  const run = (async (): Promise<BrevoTemplatePreview[]> => {
+    const url = forceRefresh
+      ? `${BREVO_BRIDGE_URL}/api/brevo/templates/previews?refresh=1`
+      : `${BREVO_BRIDGE_URL}/api/brevo/templates/previews`;
+    const res = await bridgeFetch(url, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.ok || !Array.isArray(data?.previews)) {
+      return [];
+    }
+    const now = Date.now();
+    const list = data.previews as BrevoTemplatePreview[];
+    for (const p of list) {
+      if (p && typeof p.id === 'number' && p.id > 0) {
+        templatePreviewMemCache.set(p.id, { ts: now, data: p });
+      }
+    }
+    return list;
+  })();
+
+  allPreviewsInflight = run;
+  try {
+    return await run;
+  } finally {
+    if (allPreviewsInflight === run) allPreviewsInflight = null;
+  }
+}
 
 export async function fetchBrevoTemplatePreview(
   templateId: number,

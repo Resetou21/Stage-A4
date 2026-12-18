@@ -30,6 +30,7 @@ import {
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import BrevoContactImporter, { dedupeGroupContacts } from './BrevoContactImporter';
 import BrevoEmailPreviewModal from './BrevoEmailPreviewModal';
+import BrevoEmailThumbnail from './BrevoEmailThumbnail';
 import { BrevoTemplateInfo, fetchBrevoMeta } from '../services/brevoCampaignService';
 import {
   BrevoNativeEmailCampaign,
@@ -2820,6 +2821,17 @@ export default function BrevoCampaignsGroupsPanel({
                     >
                       <ArrowLeft size={13} /> Campagnes
                     </button>
+                    {firstStepTemplateId && (
+                      <BrevoEmailThumbnail
+                        templateId={firstStepTemplateId}
+                        variant="mini"
+                        onClick={() => {
+                          setPreviewContextLabel(`Campagne « ${camp.name} »`);
+                          setPreviewTemplateId(firstStepTemplateId);
+                        }}
+                        title="Cliquer pour agrandir l'aperçu de l'e-mail (Ordinateur / Mobile)"
+                      />
+                    )}
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '18px', fontWeight: 900, color: '#1B4565' }}>
@@ -3544,6 +3556,21 @@ export default function BrevoCampaignsGroupsPanel({
                     <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 900, color: '#1B4565' }}>
                       Confirmer le lancement de « {camp.name} » ?
                     </div>
+                    {firstStepTemplateId && (
+                      <div>
+                        <div style={{ fontSize: '11px', fontWeight: 800, color: '#3989B7', marginBottom: '5px' }}>
+                          Aperçu visuel de l’e-mail qui va partir (cliquez pour agrandir) :
+                        </div>
+                        <BrevoEmailThumbnail
+                          templateId={firstStepTemplateId}
+                          variant="confirm"
+                          onClick={() => {
+                            setPreviewContextLabel(`Vérification avant envoi — « ${camp.name} »`);
+                            setPreviewTemplateId(firstStepTemplateId);
+                          }}
+                        />
+                      </div>
+                    )}
                     <div style={{ fontSize: '13px', color: '#334155', lineHeight: 1.55 }}>
                       Vous êtes sur le point d’envoyer l’étape 1 du parcours <strong>{parcours?.name}</strong> à{' '}
                       <strong style={{ color: '#047857' }}>
@@ -4216,10 +4243,20 @@ export default function BrevoCampaignsGroupsPanel({
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          <Eye size={13} color="#39A9DC" /> Aperçu du mail
+                          <Eye size={13} color="#39A9DC" /> Agrandir
                         </button>
                       )}
                     </div>
+                    {chosenTplId > 0 && (
+                      <BrevoEmailThumbnail
+                        templateId={chosenTplId}
+                        variant="card"
+                        onClick={() => {
+                          setPreviewContextLabel('Aperçu avant envoi unique');
+                          setPreviewTemplateId(chosenTplId);
+                        }}
+                      />
+                    )}
                   </div>
                 )}
 
