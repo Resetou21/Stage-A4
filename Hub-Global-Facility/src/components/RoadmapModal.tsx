@@ -1164,7 +1164,7 @@ export default function RoadmapModal({
 
       const res: any = await monday.api(mutation, {
         variables: {
-          name: formattedTitle,
+          name: formattedTitle.slice(0, 240),
           colVals,
         },
       });
@@ -1194,7 +1194,7 @@ export default function RoadmapModal({
         for (const subName of initialSubs) {
           try {
             await monday.api(subMut, {
-              variables: { parentId: newItemId, name: subName, vals: subColVals },
+              variables: { parentId: newItemId, name: subName.slice(0, 240), vals: subColVals },
             });
           } catch (subErr) {
             console.warn('Erreur création sous-tâche à la soumission:', subErr);

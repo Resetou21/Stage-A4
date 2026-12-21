@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
+import { isValidMondayDate } from '../services/planActionUtils';
 import {
   addDaysLocalIso,
   addPlanActionUpdate,
@@ -198,6 +199,7 @@ export default function PlanActionHubView({
   const [showPersonHistory, setShowPersonHistory] = useState(false);
   const [personDoneOpen, setPersonDoneOpen] = useState(false);
   const [uploadingPersonFile, setUploadingPersonFile] = useState(false);
+  const [personNextDateDraft, setPersonNextDateDraft] = useState('');
 
   // Ajout express (1 ligne, zéro modale)
   const [quickTitle, setQuickTitle] = useState('');
@@ -357,6 +359,7 @@ export default function PlanActionHubView({
   useEffect(() => {
     const baseNotes = selectedPerson?.notes || '';
     setPersonNotesDraft(baseNotes);
+    setPersonNextDateDraft(selectedPerson?.prochainPoint || '');
     lastSavedNotesRef.current = baseNotes.trim();
     setNotesSaveStatus('idle');
     setShowPersonHistory(false);
@@ -365,7 +368,7 @@ export default function PlanActionHubView({
       window.clearTimeout(notesDebounceRef.current);
       notesDebounceRef.current = null;
     }
-  }, [selectedPerson?.id, selectedPerson?.notes]);
+  }, [selectedPerson?.id, selectedPerson?.notes, selectedPerson?.prochainPoint]);
 
   useEffect(() => {
     return () => {
@@ -794,6 +797,10 @@ export default function PlanActionHubView({
                 ? `Action ajoutée (${payload.service}) · texte long rangé en Description`
                 : `Action ajoutée (${payload.service})`
           );
+        }
+        if (quickTitle.trim() && quickTitle.trim() === draft.name.trim()) {
+          setQuickTitle('');
+          setQuickDue('');
         }
       }
       closeModal();
@@ -1319,12 +1326,14 @@ export default function PlanActionHubView({
             <div
               style={{
                 fontSize: '12.5px',
-                color: '#64748B',
-                lineHeight: 1.4,
-                marginTop: '3px',
-                whiteSpace: 'nowrap',
+                color: '#475569',
+                lineHeight: 1.45,
+                marginTop: '4px',
+                whiteSpace: 'pre-line',
+                display: '-webkit-box',
+                WebkitLineClamp: 3,
+                WebkitBoxOrient: 'vertical',
                 overflow: 'hidden',
-                textOverflow: 'ellipsis',
               }}
             >
               {item.avancement}
@@ -2360,14 +2369,28 @@ export default function PlanActionHubView({
                       <input
                         type="date"
                         disabled={isViewerAccount || savingPersonMeta}
-                        value={selectedPerson.prochainPoint}
-                        onChange={(e) =>
-                          void handleSavePersonPatch(
-                            selectedPerson,
-                            { prochainPoint: e.target.value },
-                            `Prochain point fixé au ${formatShortFrDate(e.target.value)}`
-                          )
-                        }
+                        value={personNextDateDraft}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setPersonNextDateDraft(val);
+                          if (!val) {
+                            if (selectedPerson.prochainPoint) {
+                              void handleSavePersonPatch(
+                                selectedPerson,
+                                { prochainPoint: '' },
+                                'Date du prochain point effacée'
+                              );
+                            }
+                            return;
+                          }
+                          if (isValidMondayDate(val) && val !== selectedPerson.prochainPoint) {
+                            void handleSavePersonPatch(
+                              selectedPerson,
+                              { prochainPoint: val },
+                              `Prochain point fixé au ${formatShortFrDate(val)}`
+                            );
+                          }
+                        }}
                         style={{
                           width: '100%',
                           boxSizing: 'border-box',
@@ -2526,7 +2549,7 @@ export default function PlanActionHubView({
                         boxSizing: 'border-box',
                         padding: '9px 11px',
                         borderRadius: '10px',
-                        border: personNotesDirty ? '1.5px solid #0097D7' : '1px solid #E2E8F0',
+                        border: personNotesDraft.length > 1950 ? '1.5px solid #D97706' : personNotesDirty ? '1.5px solid #0097D7' : '1px solid #E2E8F0',
                         backgroundColor: '#FCFDFE',
                         fontSize: '13px',
                         color: '#1E293B',
@@ -2535,6 +2558,13 @@ export default function PlanActionHubView({
                         fontFamily: 'inherit',
                       }}
                     />
+                    {personNotesDraft.length > 1500 && (
+                      <div style={{ marginTop: '4px', fontSize: '11.5px', fontWeight: 600, color: personNotesDraft.length > 1950 ? '#B45309' : '#64748B' }}>
+                        {personNotesDraft.length > 1950
+                          ? `⚠️ ${personNotesDraft.length} / 1 950 car. (plafond Monday sur la zone Notes) : cliquez sur « Clôturer le point » pour archiver l'intégralité dans l'historique illimité.`
+                          : `${personNotesDraft.length} / 1 950 caractères`}
+                      </div>
+                    )}
 
                     {selectedPerson.updates.length > 0 && (
                       <div style={{ marginTop: '7px' }}>
@@ -2654,6 +2684,11 @@ export default function PlanActionHubView({
                     >
                       <Paperclip size={13} color="#0097D7" /> PDF
                     </button>
+                    {quickTitle.trim().length > 220 && (
+                      <div style={{ flexBasis: '100%', fontSize: '11.5px', fontWeight: 600, color: '#0369A1', paddingLeft: '24px' }}>
+                        ℹ️ Texte long ({quickTitle.trim().length} car.) : pas de limite — le titre court et tout le détail seront automatiquement enregistrés sans aucune perte.
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2933,6 +2968,11 @@ export default function PlanActionHubView({
               >
                 Ajouter
               </button>
+              {quickTitle.trim().length > 220 && (
+                <div style={{ flexBasis: '100%', fontSize: '11.5px', fontWeight: 600, color: '#0369A1', paddingLeft: '24px' }}>
+                  ℹ️ Texte long ({quickTitle.trim().length} car.) : pas de limite — le titre court et tout le détail seront automatiquement enregistrés sans aucune perte.
+                </div>
+              )}
             </div>
           )}
 
@@ -3524,6 +3564,13 @@ export default function PlanActionHubView({
                     placeholder="Détails, décision, point de blocage…"
                     style={{ width: '100%', boxSizing: 'border-box', padding: '9px 11px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '13px', color: '#0B2D48', resize: 'vertical', fontFamily: 'inherit' }}
                   />
+                  {draft.avancement.length > 1500 && (
+                    <div style={{ marginTop: '4px', fontSize: '11.5px', fontWeight: 600, color: '#0369A1' }}>
+                      {draft.avancement.length > 1950
+                        ? `ℹ️ ${draft.avancement.length} car. : l'intégralité du texte sera aussi archivée automatiquement dans l'Historique (aucune coupure).`
+                        : `${draft.avancement.length} / 1 950 caractères`}
+                    </div>
+                  )}
                 </div>
 
                 {/* Pièces jointes PDF */}

@@ -866,7 +866,11 @@ function buildColumnValuesPayload(
   if (input.avancement !== undefined) {
     const cleanAv = sanitizeMondayText(input.avancement, true);
     if (!isCreate || cleanAv.length > 0) {
-      cols[PLAN_ACTION_COLS.avancement] = { text: cleanAv.slice(0, 1950) };
+      const safeAv =
+        cleanAv.length > 1950
+          ? `${cleanAv.slice(0, 1915).trim()}…\n(texte complet dans Historique)`
+          : cleanAv;
+      cols[PLAN_ACTION_COLS.avancement] = { text: safeAv };
     }
   }
   if (input.dateCloture !== undefined) {
@@ -1019,6 +1023,16 @@ export async function createPlanActionItem(
   let uploadedCount = 0;
   const failedFiles: string[] = [];
 
+  // Si la description dépasse la limite Monday de 2 000 car. sur colonne texte long,
+  // on sauvegarde automatiquement l'intégralité dans le fil Historique (jusqu'à 50 000 car.) -> zéro perte !
+  if (createdId && normalized.avancement.length > 1950) {
+    try {
+      await addPlanActionUpdate(monday, createdId, `📝 Détail complet de l'action :\n\n${normalized.avancement}`);
+    } catch {
+      // non-blocking
+    }
+  }
+
   if (createdId && filesToUpload.length > 0) {
     for (const f of filesToUpload) {
       const ok = await uploadPlanActionFile(monday, createdId, f);
@@ -1075,14 +1089,14 @@ export async function updatePlanActionItem(
   }
 
   if (Object.keys(cols).length > 0) {
-    const runUpdate = (colObj: Record<string, any>) =>
+    const runUpdate = (colObj: Record<string, any>, createLabels = true) =>
       monday.api(
         `mutation ($boardId: ID!, $itemId: ID!, $colVals: JSON!) {
           change_multiple_column_values(
             board_id: $boardId
             item_id: $itemId
             column_values: $colVals
-            create_labels_if_missing: true
+            create_labels_if_missing: ${createLabels ? 'true' : 'false'}
           ) {
             id
           }
@@ -1096,7 +1110,7 @@ export async function updatePlanActionItem(
         }
       );
 
-    let res: any = await runUpdate(cols);
+    let res: any = await runUpdate(cols, true);
     if (
       res?.errors?.length &&
       JSON.stringify(res.errors).includes('invalidPersonAssignment') &&
@@ -1104,10 +1118,28 @@ export async function updatePlanActionItem(
     ) {
       const retryCols = { ...cols };
       delete retryCols[PLAN_ACTION_COLS.responsable];
-      res = await runUpdate(retryCols);
+      res = await runUpdate(retryCols, true);
+    }
+    if (res?.errors?.length && cols[PLAN_ACTION_COLS.service]) {
+      const errText = JSON.stringify(res.errors).toLowerCase();
+      if (errText.includes('label') || errText.includes('permission') || errText.includes('status')) {
+        const retryCols = { ...cols, [PLAN_ACTION_COLS.service]: { label: 'Direction / Autre' } };
+        res = await runUpdate(retryCols, false);
+      }
     }
     if (res?.errors?.length) {
       throw new Error(formatMondayGraphError(res.errors, "Impossible de mettre à jour l'action."));
+    }
+  }
+
+  const fullAvancement = normalizedUpdate?.wasSplit
+    ? normalizedUpdate.avancement
+    : sanitizeMondayText(patch.avancement || '', true);
+  if (fullAvancement.length > 1950) {
+    try {
+      await addPlanActionUpdate(monday, itemId, `📝 Détail complet mis à jour :\n\n${fullAvancement}`);
+    } catch {
+      // non-blocking
     }
   }
 
@@ -1164,7 +1196,7 @@ export async function createOneOnOnePerson(
     }
   }
 
-  const runCreate = (colObj: Record<string, any>) =>
+  const runCreate = (colObj: Record<string, any>, createLabels = true) =>
     monday.api(
       `mutation ($boardId: ID!, $groupId: String!, $itemName: String!, $colVals: JSON!) {
         create_item(
@@ -1172,7 +1204,7 @@ export async function createOneOnOnePerson(
           group_id: $groupId
           item_name: $itemName
           column_values: $colVals
-          create_labels_if_missing: true
+          create_labels_if_missing: ${createLabels ? 'true' : 'false'}
         ) {
           id
         }
@@ -1187,7 +1219,7 @@ export async function createOneOnOnePerson(
       }
     );
 
-  let res: any = await runCreate(cols);
+  let res: any = await runCreate(cols, true);
   if (
     res?.errors?.length &&
     JSON.stringify(res.errors).includes('invalidPersonAssignment') &&
@@ -1195,7 +1227,14 @@ export async function createOneOnOnePerson(
   ) {
     const retryCols = { ...cols };
     delete retryCols[PLAN_ACTION_COLS.responsable];
-    res = await runCreate(retryCols);
+    res = await runCreate(retryCols, true);
+  }
+  if (res?.errors?.length && cols[PLAN_ACTION_COLS.service]) {
+    const errText = JSON.stringify(res.errors).toLowerCase();
+    if (errText.includes('label') || errText.includes('permission') || errText.includes('status')) {
+      const retryCols = { ...cols, [PLAN_ACTION_COLS.service]: { label: 'Direction / Autre' } };
+      res = await runCreate(retryCols, false);
+    }
   }
   if (res?.errors?.length) {
     throw new Error(formatMondayGraphError(res.errors, "Impossible d'ajouter cet interlocuteur."));
@@ -1236,14 +1275,14 @@ export async function updateOneOnOnePerson(
   }
   if (Object.keys(cols).length === 0) return;
 
-  const runUpdate = (colObj: Record<string, any>) =>
+  const runUpdate = (colObj: Record<string, any>, createLabels = true) =>
     monday.api(
       `mutation ($boardId: ID!, $itemId: ID!, $colVals: JSON!) {
         change_multiple_column_values(
           board_id: $boardId
           item_id: $itemId
           column_values: $colVals
-          create_labels_if_missing: true
+          create_labels_if_missing: ${createLabels ? 'true' : 'false'}
         ) {
           id
         }
@@ -1257,7 +1296,7 @@ export async function updateOneOnOnePerson(
       }
     );
 
-  let res: any = await runUpdate(cols);
+  let res: any = await runUpdate(cols, true);
   if (
     res?.errors?.length &&
     JSON.stringify(res.errors).includes('invalidPersonAssignment') &&
@@ -1265,7 +1304,14 @@ export async function updateOneOnOnePerson(
   ) {
     const retryCols = { ...cols };
     delete retryCols[PLAN_ACTION_COLS.responsable];
-    res = await runUpdate(retryCols);
+    res = await runUpdate(retryCols, true);
+  }
+  if (res?.errors?.length && cols[PLAN_ACTION_COLS.service]) {
+    const errText = JSON.stringify(res.errors).toLowerCase();
+    if (errText.includes('label') || errText.includes('permission') || errText.includes('status')) {
+      const retryCols = { ...cols, [PLAN_ACTION_COLS.service]: { label: 'Direction / Autre' } };
+      res = await runUpdate(retryCols, false);
+    }
   }
   if (res?.errors?.length) {
     throw new Error(formatMondayGraphError(res.errors, 'Impossible de mettre à jour la fiche 1-to-1.'));
@@ -1277,7 +1323,7 @@ export async function addPlanActionUpdate(
   itemId: string,
   noteText: string
 ): Promise<PlanActionUpdateEntry> {
-  const clean = noteText.trim();
+  const clean = sanitizeMondayText(noteText, true).slice(0, 50000);
   if (!clean) throw new Error('Le commentaire est vide.');
 
   const safeHtml = clean
@@ -1305,7 +1351,7 @@ export async function addPlanActionUpdate(
   );
 
   if (res?.errors?.length) {
-    throw new Error(res.errors[0]?.message || "Impossible d'ajouter la note de suivi.");
+    throw new Error(formatMondayGraphError(res.errors, "Impossible d'ajouter la note de suivi."));
   }
 
   const u = res?.data?.create_update;
@@ -1329,7 +1375,7 @@ export async function archivePlanActionItem(monday: any, itemId: string): Promis
     { variables: { itemId: String(itemId) } }
   );
   if (res?.errors?.length) {
-    throw new Error(res.errors[0]?.message || "Impossible d'archiver l'élément.");
+    throw new Error(formatMondayGraphError(res.errors, "Impossible d'archiver l'élément."));
   }
 }
 

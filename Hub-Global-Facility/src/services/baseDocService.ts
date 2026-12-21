@@ -796,11 +796,11 @@ export async function createBaseDocument(
     [BASE_DOC_COLS.type]: { label: input.typeCode },
     [BASE_DOC_COLS.service]: { label: input.serviceCode },
     [BASE_DOC_COLS.numero]: String(input.numero),
-    [BASE_DOC_COLS.titre]: input.titre.trim(),
-    [BASE_DOC_COLS.dateCreation]: input.dateCreation ? { date: input.dateCreation } : {},
-    [BASE_DOC_COLS.indice]: (input.indice || 'A').trim(),
-    [BASE_DOC_COLS.creePar]: input.creePar.trim(),
-    [BASE_DOC_COLS.emailCreateur]: input.emailCreateur.trim().toLowerCase(),
+    [BASE_DOC_COLS.titre]: input.titre.trim().slice(0, 240),
+    [BASE_DOC_COLS.dateCreation]: input.dateCreation && /^\d{4}-\d{2}-\d{2}$/.test(input.dateCreation) ? { date: input.dateCreation } : {},
+    [BASE_DOC_COLS.indice]: (input.indice || 'A').trim().slice(0, 30),
+    [BASE_DOC_COLS.creePar]: input.creePar.trim().slice(0, 200),
+    [BASE_DOC_COLS.emailCreateur]: input.emailCreateur.trim().toLowerCase().slice(0, 200),
     [BASE_DOC_COLS.servicesDestinataires]: { labels: input.servicesDestinataires },
   };
 
@@ -818,7 +818,7 @@ export async function createBaseDocument(
     {
       variables: {
         boardId: String(BASE_DOC_BOARD_ID),
-        itemName: fullName,
+        itemName: fullName.slice(0, 240),
         colVals: JSON.stringify(colVals),
       },
     }

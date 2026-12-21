@@ -212,9 +212,9 @@ export async function createCustomNews(
   const todayIso = new Date().toISOString().slice(0, 10);
   const cleanExp = payload.expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(payload.expiresAt.trim()) ? payload.expiresAt.trim() : undefined;
   const colVals = JSON.stringify({
-    [NEWS_COLS.content]: { text: encodeNewsContent(payload.content, cleanExp) },
+    [NEWS_COLS.content]: { text: encodeNewsContent(payload.content, cleanExp).slice(0, 1950) },
     [NEWS_COLS.category]: payload.category,
-    [NEWS_COLS.author]: payload.author,
+    [NEWS_COLS.author]: payload.author.slice(0, 200),
     [NEWS_COLS.date]: { date: todayIso },
     [NEWS_COLS.active]: { checked: 'true' },
   });
@@ -224,7 +224,7 @@ export async function createCustomNews(
       id
     }
   }`;
-  const res: any = await monday.api(mut, { variables: { name: payload.title.trim(), vals: colVals } });
+  const res: any = await monday.api(mut, { variables: { name: payload.title.trim().slice(0, 240), vals: colVals } });
   const newId = String(res?.data?.create_item?.id || '');
   if (!newId) {
     throw new Error('Impossible de créer l’actualité sur Monday.');

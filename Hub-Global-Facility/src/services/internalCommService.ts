@@ -298,9 +298,9 @@ export async function createInternalCommPost(
   const todayIso = new Date().toISOString().slice(0, 10);
 
   const colPayload: Record<string, any> = {
-    [INTERNAL_COMM_COLS.message]: { text: cleanMsg },
-    [INTERNAL_COMM_COLS.author]: params.author.trim() || 'Collaborateur',
-    [INTERNAL_COMM_COLS.mentioned]: mentionedNames.join(', '),
+    [INTERNAL_COMM_COLS.message]: { text: cleanMsg.slice(0, 1950) },
+    [INTERNAL_COMM_COLS.author]: (params.author.trim() || 'Collaborateur').slice(0, 200),
+    [INTERNAL_COMM_COLS.mentioned]: mentionedNames.join(', ').slice(0, 240),
     [INTERNAL_COMM_COLS.category]: params.category || 'Général',
     [INTERNAL_COMM_COLS.date]: { date: todayIso },
   };
@@ -325,7 +325,7 @@ export async function createInternalCommPost(
   const res: any = await monday.api(mCreate, {
     variables: {
       boardId: String(BOARD_INTERNAL_COMM_ID),
-      name: cleanTitle,
+      name: cleanTitle.slice(0, 240),
       colVals: colValues,
     },
   });
