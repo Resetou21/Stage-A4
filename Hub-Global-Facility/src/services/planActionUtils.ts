@@ -75,22 +75,66 @@ export interface ActionMatchLike {
   ownerTokens: string[];
   responsableNames: string;
   pilote: string;
+  groupTag?: string;
 }
 
 export interface PersonMatchLike {
   name: string;
   personIds: string[];
+  isGroup?: boolean;
+  memberNames?: string[];
 }
 
-export function doesActionMatchPerson(action: ActionMatchLike, person: PersonMatchLike): boolean {
-  if (
-    person.personIds.length > 0 &&
-    action.responsableIds.some((id) => person.personIds.includes(id))
-  ) {
-    return true;
-  }
+export function encodeOneOnOnePilote(frequence: string, memberNames?: string[]): string {
+  const freq = sanitizeMondayText(frequence || 'Hebdomadaire', false) || 'Hebdomadaire';
+  const cleanMembers = Array.from(
+    new Set((memberNames || []).map((m) => sanitizeMondayText(m, false)).filter(Boolean))
+  );
+  if (cleanMembers.length === 0) return freq.slice(0, 240);
+  return `${freq} | Membres: ${cleanMembers.join(', ')}`.slice(0, 240);
+}
 
-  const pFull = normStr(person.name);
+export function parseOneOnOnePilote(raw: string): {
+  frequence: string;
+  memberNames: string[];
+  isGroup: boolean;
+} {
+  const clean = sanitizeMondayText(raw || '', false);
+  const match = clean.match(/^(.*?)\s*\|\s*Membres\s*:\s*(.+)$/i);
+  if (!match) {
+    return { frequence: clean || 'Hebdomadaire', memberNames: [], isGroup: false };
+  }
+  const frequence = match[1].trim() || 'Hebdomadaire';
+  const memberNames = Array.from(
+    new Set(
+      match[2]
+        .split(/[,;]+/)
+        .map((m) => m.trim())
+        .filter(Boolean)
+    )
+  );
+  return { frequence, memberNames, isGroup: memberNames.length > 0 };
+}
+
+export function parseActionDemandeur(raw: string): { demandeur: string; groupTag: string } {
+  const clean = sanitizeMondayText(raw || '', false);
+  const m = clean.match(/^(.*?)(?:\s*[·\-]\s*)?\[Groupe\s*:\s*([^\]]+)\]\s*$/i);
+  if (!m) return { demandeur: clean, groupTag: '' };
+  return {
+    demandeur: m[1].trim(),
+    groupTag: m[2].trim(),
+  };
+}
+
+export function encodeActionDemandeur(author: string, groupTag?: string): string {
+  const baseAuthor = parseActionDemandeur(author || '').demandeur || 'Direction';
+  const cleanGroup = sanitizeMondayText(groupTag || '', false);
+  if (!cleanGroup) return baseAuthor.slice(0, 240);
+  return `${baseAuthor} · [Groupe: ${cleanGroup}]`.slice(0, 240);
+}
+
+export function doesActionMatchSingleName(action: ActionMatchLike, targetName: string): boolean {
+  const pFull = normStr(targetName);
   if (!pFull || pFull.length < 2) return false;
 
   const pParts = pFull
@@ -98,7 +142,6 @@ export function doesActionMatchPerson(action: ActionMatchLike, person: PersonMat
     .map((t) => t.trim())
     .filter((t) => t.length >= 2 && !['service', 'direction', 'autre', 'parc'].includes(t));
 
-  // Comparaison propre token par token pour éviter toute collision d'homonymes (ex: Christine Guillou vs Laurent Guillou)
   const ownerList =
     action.ownerTokens.length > 0
       ? action.ownerTokens
@@ -134,6 +177,31 @@ export function doesActionMatchPerson(action: ActionMatchLike, person: PersonMat
   }
 
   return false;
+}
+
+export function doesActionMatchPerson(
+  action: ActionMatchLike,
+  person: PersonMatchLike,
+  opts?: { includeGroupMembers?: boolean }
+): boolean {
+  if (person.isGroup) {
+    const groupNorm = normStr(person.name);
+    if (groupNorm && normStr(action.groupTag || '') === groupNorm) return true;
+    if (doesActionMatchSingleName(action, person.name)) return true;
+    if (opts?.includeGroupMembers && person.memberNames?.length) {
+      return person.memberNames.some((member) => doesActionMatchSingleName(action, member));
+    }
+    return false;
+  }
+
+  if (
+    person.personIds.length > 0 &&
+    action.responsableIds.some((id) => person.personIds.includes(id))
+  ) {
+    return true;
+  }
+
+  return doesActionMatchSingleName(action, person.name);
 }
 
 export function formatMondayGraphError(errors: any[], fallback: string): string {

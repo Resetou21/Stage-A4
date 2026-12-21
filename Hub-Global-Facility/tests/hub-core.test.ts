@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import { createSmartMondayClient, invalidateMondayReadCache } from '../src/services/mondayClient.ts';
 import {
   doesActionMatchPerson,
+  doesActionMatchSingleName,
+  encodeActionDemandeur,
+  encodeOneOnOnePilote,
   isValidMondayDate,
   normalizeActionTitleAndDescription,
+  parseActionDemandeur,
+  parseOneOnOnePilote,
   sanitizeMondayText,
 } from '../src/services/planActionUtils.ts';
 
@@ -146,6 +151,46 @@ test('isValidMondayDate and sanitizeMondayText block invalid dates & control cha
   assert.equal(isValidMondayDate(''), false);
   assert.equal(sanitizeMondayText('Bonjour\u0000\n\tmonde', false), 'Bonjour monde');
   assert.equal(sanitizeMondayText('Ligne 1\r\nLigne 2\u0007', true), 'Ligne 1\nLigne 2');
+});
+
+test('multi-person group encoding/parsing and member-level action matching work seamlessly', () => {
+  const encodedPilote = encodeOneOnOnePilote('Hebdomadaire', ['Vincent RIVIÈRE', 'Christine Guillou', 'Christophe Le Mauff']);
+  const parsedPilote = parseOneOnOnePilote(encodedPilote);
+  assert.equal(parsedPilote.isGroup, true);
+  assert.equal(parsedPilote.frequence, 'Hebdomadaire');
+  assert.deepEqual(parsedPilote.memberNames, ['Vincent RIVIÈRE', 'Christine Guillou', 'Christophe Le Mauff']);
+
+  const soloPilote = parseOneOnOnePilote('Mensuel');
+  assert.equal(soloPilote.isGroup, false);
+  assert.equal(soloPilote.frequence, 'Mensuel');
+  assert.deepEqual(soloPilote.memberNames, []);
+
+  const encDem = encodeActionDemandeur('Laurent Guillou', 'CODIR Direction');
+  const parDem = parseActionDemandeur(encDem);
+  assert.equal(parDem.demandeur, 'Laurent Guillou');
+  assert.equal(parDem.groupTag, 'CODIR Direction');
+
+  const groupAction = {
+    responsableIds: [],
+    ownerTokens: ['Vincent RIVIÈRE'],
+    responsableNames: '',
+    pilote: 'Vincent RIVIÈRE',
+    groupTag: 'CODIR Direction',
+  };
+  const codirGroup = {
+    name: 'CODIR Direction',
+    personIds: [],
+    isGroup: true,
+    memberNames: ['Vincent RIVIÈRE', 'Christine Guillou'],
+  };
+  const vincentSolo = { name: 'Vincent RIVIÈRE', personIds: [], isGroup: false, memberNames: [] };
+  const christineSolo = { name: 'Christine Guillou', personIds: [], isGroup: false, memberNames: [] };
+
+  // L'action créée dans CODIR et attribuée à Vincent apparaît DANS CODIR ET chez Vincent (pas chez Christine)
+  assert.equal(doesActionMatchPerson(groupAction, codirGroup), true);
+  assert.equal(doesActionMatchPerson(groupAction, vincentSolo), true);
+  assert.equal(doesActionMatchPerson(groupAction, christineSolo), false);
+  assert.equal(doesActionMatchSingleName(groupAction, 'Vincent RIVIÈRE'), true);
 });
 
 test('doesActionMatchPerson avoids Guillou surname collisions while matching exact/single-word owners', () => {

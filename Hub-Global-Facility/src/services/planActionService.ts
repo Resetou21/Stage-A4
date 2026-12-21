@@ -1,14 +1,25 @@
 import { fetchMondayUsers, MondayDirectoryUser, notifyMentionedUsers } from './inboxService';
 import {
   doesActionMatchPerson,
+  doesActionMatchSingleName,
+  encodeActionDemandeur,
+  encodeOneOnOnePilote,
   formatMondayGraphError,
   isValidMondayDate,
   normalizeActionTitleAndDescription,
   normStr,
+  parseActionDemandeur,
+  parseOneOnOnePilote,
   sanitizeMondayText,
 } from './planActionUtils';
 
-export { doesActionMatchPerson, normalizeActionTitleAndDescription, normStr };
+export {
+  doesActionMatchPerson,
+  doesActionMatchSingleName,
+  encodeActionDemandeur,
+  normalizeActionTitleAndDescription,
+  normStr,
+};
 
 export const BOARD_PLAN_ACTION_ID = 5110263163;
 export const BOARD_PLAN_ACTION_URL = `https://groupefacility.monday.com/boards/${BOARD_PLAN_ACTION_ID}`;
@@ -141,6 +152,7 @@ export interface PlanActionItem {
   responsableNames: string;
   pilote: string;
   demandeur: string;
+  groupTag: string;
   echeance: string;
   avancement: string;
   dateCloture: string;
@@ -164,6 +176,8 @@ export interface OneOnOnePerson {
   personIds: string[];
   personMondayNames: string;
   frequence: string;
+  isGroup: boolean;
+  memberNames: string[];
   suiviPar: string;
   prochainPoint: string;
   dernierPoint: string;
@@ -192,6 +206,7 @@ export interface PlanActionInput {
   responsableIds?: string[];
   pilote: string;
   demandeur: string;
+  groupTag?: string;
   echeance: string;
   avancement: string;
 }
@@ -200,6 +215,7 @@ export interface OneOnOneInput {
   name: string;
   service: string;
   personIds?: string[];
+  memberNames?: string[];
   frequence: string;
   suiviPar?: string;
   prochainPoint: string;
@@ -522,7 +538,9 @@ function parseRawActionItem(raw: any): PlanActionItem {
   const responsableIds = extractPersonIds(respCol);
   const responsableNames = respCol?.text || '';
   const pilote = colMap.get(PLAN_ACTION_COLS.pilote)?.text || '';
-  const demandeur = prettifyMondayUserName(colMap.get(PLAN_ACTION_COLS.demandeur)?.text || '');
+  const parsedDemandeur = parseActionDemandeur(colMap.get(PLAN_ACTION_COLS.demandeur)?.text || '');
+  const demandeur = prettifyMondayUserName(parsedDemandeur.demandeur);
+  const groupTag = parsedDemandeur.groupTag;
   const echeance = (colMap.get(PLAN_ACTION_COLS.echeance)?.text || '').slice(0, 10);
   const avancement = extractLongText(colMap.get(PLAN_ACTION_COLS.avancement));
   const dateCloture = (colMap.get(PLAN_ACTION_COLS.dateCloture)?.text || '').slice(0, 10);
@@ -548,6 +566,7 @@ function parseRawActionItem(raw: any): PlanActionItem {
     responsableNames,
     pilote,
     demandeur,
+    groupTag,
     echeance,
     avancement,
     dateCloture,
@@ -572,13 +591,18 @@ function parseRawOneOnOne(raw: any): OneOnOnePerson {
   const dernierPoint = (colMap.get(PLAN_ACTION_COLS.dateCloture)?.text || '').slice(0, 10);
   const daysUntilNext = diffDaysFromToday(prochainPoint);
 
+  const parsedPilote = parseOneOnOnePilote(colMap.get(PLAN_ACTION_COLS.pilote)?.text || '');
+  const memberNames = parsedPilote.memberNames.map((m) => prettifyMondayUserName(m));
+
   return {
     id: String(raw.id),
     name: String(raw.name || '').trim(),
     service: colMap.get(PLAN_ACTION_COLS.service)?.text || 'Direction / Autre',
     personIds: extractPersonIds(respCol),
     personMondayNames: respCol?.text || '',
-    frequence: colMap.get(PLAN_ACTION_COLS.pilote)?.text || 'Hebdomadaire',
+    frequence: parsedPilote.frequence,
+    isGroup: parsedPilote.isGroup,
+    memberNames,
     suiviPar: prettifyMondayUserName(colMap.get(PLAN_ACTION_COLS.demandeur)?.text || ''),
     prochainPoint,
     dernierPoint,
@@ -852,8 +876,11 @@ function buildColumnValuesPayload(
   if (input.pilote !== undefined) {
     cols[PLAN_ACTION_COLS.pilote] = sanitizeMondayText(input.pilote, false).slice(0, 240);
   }
-  if (input.demandeur !== undefined) {
-    cols[PLAN_ACTION_COLS.demandeur] = sanitizeMondayText(input.demandeur, false).slice(0, 240);
+  if (input.demandeur !== undefined || input.groupTag !== undefined) {
+    cols[PLAN_ACTION_COLS.demandeur] = encodeActionDemandeur(
+      input.demandeur || 'Direction',
+      input.groupTag
+    );
   }
   if (input.echeance !== undefined) {
     const cleanDue = String(input.echeance || '').trim();
@@ -1171,7 +1198,7 @@ export async function createOneOnOnePerson(
 ): Promise<string> {
   const cols: Record<string, any> = {
     [PLAN_ACTION_COLS.service]: { label: (sanitizeMondayText(input.service, false) || 'Direction / Autre').slice(0, 30) },
-    [PLAN_ACTION_COLS.pilote]: (sanitizeMondayText(input.frequence, false) || 'Hebdomadaire').slice(0, 240),
+    [PLAN_ACTION_COLS.pilote]: encodeOneOnOnePilote(input.frequence, input.memberNames),
   };
   const cleanNotes = sanitizeMondayText(input.notes || '', true);
   if (cleanNotes) {
@@ -1255,7 +1282,12 @@ export async function updateOneOnOnePerson(
   if (patch.service !== undefined) {
     cols[PLAN_ACTION_COLS.service] = { label: (sanitizeMondayText(patch.service, false) || 'Direction / Autre').slice(0, 30) };
   }
-  if (patch.frequence !== undefined) cols[PLAN_ACTION_COLS.pilote] = sanitizeMondayText(patch.frequence, false).slice(0, 240);
+  if (patch.frequence !== undefined || patch.memberNames !== undefined) {
+    cols[PLAN_ACTION_COLS.pilote] = encodeOneOnOnePilote(
+      patch.frequence || 'Hebdomadaire',
+      patch.memberNames
+    );
+  }
   if (patch.suiviPar !== undefined) cols[PLAN_ACTION_COLS.demandeur] = sanitizeMondayText(patch.suiviPar, false).slice(0, 240);
   if (patch.prochainPoint !== undefined) {
     cols[PLAN_ACTION_COLS.echeance] = isValidMondayDate(patch.prochainPoint) ? { date: patch.prochainPoint.trim() } : {};

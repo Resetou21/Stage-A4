@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
-import { isValidMondayDate } from '../services/planActionUtils';
+import { doesActionMatchSingleName, isValidMondayDate } from '../services/planActionUtils';
 import {
   addDaysLocalIso,
   addPlanActionUpdate,
@@ -208,11 +208,14 @@ export default function PlanActionHubView({
   const [quickOwnerKey, setQuickOwnerKey] = useState('');
   const [quickSubmitting, setQuickSubmitting] = useState(false);
 
-  // Modale Personne 1-to-1 (Ajout / Modification / Archivage)
+  // Modale Personne / Groupe 1-to-1 (Ajout / Modification / Archivage)
   const [addPersonOpen, setAddPersonOpen] = useState(false);
   const [editingPerson, setEditingPerson] = useState<OneOnOnePerson | null>(null);
+  const [newPersonIsGroup, setNewPersonIsGroup] = useState(false);
   const [newPersonName, setNewPersonName] = useState('');
   const [newPersonMondayId, setNewPersonMondayId] = useState('');
+  const [newGroupMembers, setNewGroupMembers] = useState<string[]>([]);
+  const [newGroupMemberSearch, setNewGroupMemberSearch] = useState('');
   const [newPersonService, setNewPersonService] = useState('Plannings');
   const [newPersonFreq, setNewPersonFreq] = useState('Hebdomadaire');
   const [newPersonNextDate, setNewPersonNextDate] = useState(() => addDaysLocalIso(7));
@@ -222,6 +225,11 @@ export default function PlanActionHubView({
   const [confirmDeleteHeaderPersonId, setConfirmDeleteHeaderPersonId] = useState<string | null>(null);
   const [deletingPersonId, setDeletingPersonId] = useState<string | null>(null);
   const [creatingPerson, setCreatingPerson] = useState(false);
+
+  // Filtres & attribution rapide dans un Groupe multi-personnes
+  const [groupMemberFilter, setGroupMemberFilter] = useState<string>('ALL');
+  const [includeMemberSoloActions, setIncludeMemberSoloActions] = useState(false);
+  const [groupQuickAssignees, setGroupQuickAssignees] = useState<string[]>([]);
 
   // États optimistes & archivage rapide sur les cartes
   const [savingItemId, setSavingItemId] = useState<string | null>(null);
@@ -364,6 +372,9 @@ export default function PlanActionHubView({
     setNotesSaveStatus('idle');
     setShowPersonHistory(false);
     setPersonDoneOpen(false);
+    setGroupMemberFilter('ALL');
+    setIncludeMemberSoloActions(false);
+    setGroupQuickAssignees([]);
     if (notesDebounceRef.current) {
       window.clearTimeout(notesDebounceRef.current);
       notesDebounceRef.current = null;
@@ -536,17 +547,36 @@ export default function PlanActionHubView({
     return Array.from(map.values()).filter((g) => g.items.length > 0);
   }, [planOpenItems, availableServices]);
 
-  // Actions de l'interlocuteur sélectionné (triées en fonction de son prochain point ! + bloc Terminées)
-  const { personOpenActions, personDoneActions } = useMemo(() => {
-    if (!selectedPerson) return { personOpenActions: [] as PlanActionItem[], personDoneActions: [] as PlanActionItem[] };
-    const matched = allItems.filter((it) => doesActionMatchPerson(it, selectedPerson));
+  // Actions de l'interlocuteur ou du groupe sélectionné (triées en fonction du prochain point ! + bloc Terminées)
+  const { personAllGroupActions, personOpenActions, personDoneActions } = useMemo(() => {
+    if (!selectedPerson) {
+      return {
+        personAllGroupActions: [] as PlanActionItem[],
+        personOpenActions: [] as PlanActionItem[],
+        personDoneActions: [] as PlanActionItem[],
+      };
+    }
+    const baseMatched = allItems.filter((it) =>
+      doesActionMatchPerson(it, selectedPerson, {
+        includeGroupMembers: selectedPerson.isGroup && includeMemberSoloActions,
+      })
+    );
+    const filteredByMember =
+      selectedPerson.isGroup && groupMemberFilter !== 'ALL'
+        ? baseMatched.filter((it) =>
+            groupMemberFilter === '__GROUP_ONLY__'
+              ? doesActionMatchSingleName(it, selectedPerson.name) ||
+                !selectedPerson.memberNames.some((m) => doesActionMatchSingleName(it, m))
+              : doesActionMatchSingleName(it, groupMemberFilter)
+          )
+        : baseMatched;
     const open = sortActionsForOneOnOne(
-      matched.filter((it) => !it.isDone),
+      filteredByMember.filter((it) => !it.isDone),
       selectedPerson.prochainPoint
     );
-    const done = matched.filter((it) => it.isDone);
-    return { personOpenActions: open, personDoneActions: done };
-  }, [selectedPerson, allItems]);
+    const done = filteredByMember.filter((it) => it.isDone);
+    return { personAllGroupActions: baseMatched, personOpenActions: open, personDoneActions: done };
+  }, [selectedPerson, allItems, includeMemberSoloActions, groupMemberFilter]);
 
   const personActionCounts = useMemo(() => {
     const map = new Map<string, { open: number; overdue: number }>();
@@ -590,23 +620,36 @@ export default function PlanActionHubView({
 
     const initialChips: SelectedPersonChip[] = [];
     if (preset?.person) {
-      const photo = getPhotoForName(preset.person.name, preset.person.personIds);
-      if (preset.person.personIds.length > 0) {
-        preset.person.personIds.forEach((pid) => {
-          const u = assignableUsers.find((x) => x.id === pid);
+      if (preset.person.isGroup) {
+        const seedNames =
+          groupQuickAssignees.length > 0 ? groupQuickAssignees : [preset.person.name];
+        for (const nm of seedNames) {
+          const matchedU = assignableUsers.find((u) => normStr(u.name) === normStr(nm));
           initialChips.push({
-            id: pid,
-            name: u?.name || preset.person!.name,
-            photoThumb: u?.photoThumb || photo,
+            id: matchedU?.id,
+            name: matchedU?.name || nm,
+            photoThumb: matchedU?.photoThumb || getPhotoForName(nm),
           });
-        });
+        }
       } else {
-        const matchedU = assignableUsers.find((u) => normStr(u.name) === normStr(preset.person!.name));
-        initialChips.push({
-          id: matchedU?.id,
-          name: preset.person.name,
-          photoThumb: matchedU?.photoThumb || photo,
-        });
+        const photo = getPhotoForName(preset.person.name, preset.person.personIds);
+        if (preset.person.personIds.length > 0) {
+          preset.person.personIds.forEach((pid) => {
+            const u = assignableUsers.find((x) => x.id === pid);
+            initialChips.push({
+              id: pid,
+              name: u?.name || preset.person!.name,
+              photoThumb: u?.photoThumb || photo,
+            });
+          });
+        } else {
+          const matchedU = assignableUsers.find((u) => normStr(u.name) === normStr(preset.person!.name));
+          initialChips.push({
+            id: matchedU?.id,
+            name: preset.person.name,
+            photoThumb: matchedU?.photoThumb || photo,
+          });
+        }
       }
     }
 
@@ -616,6 +659,7 @@ export default function PlanActionHubView({
       ...emptyDraft(userName || 'Direction', srv),
       name: preset?.title || '',
       echeance: preset?.echeance || '',
+      groupTag: preset?.person?.isGroup ? preset.person.name : '',
     });
     setSelectedPeople(initialChips);
     setPeopleSearch('');
@@ -657,6 +701,7 @@ export default function PlanActionHubView({
       responsableIds: item.responsableIds,
       pilote: item.pilote,
       demandeur: item.demandeur,
+      groupTag: item.groupTag,
       echeance: item.echeance,
       avancement: item.avancement,
     });
@@ -821,16 +866,28 @@ export default function PlanActionHubView({
     let resolvedIds: string[] = [];
     let resolvedName = '';
     let resolvedService = selectedService !== 'ALL' ? selectedService : quickService;
+    let resolvedGroupTag = '';
 
     if (forPerson) {
-      resolvedIds = forPerson.personIds || [];
-      resolvedName = forPerson.name;
       resolvedService = forPerson.service;
+      if (forPerson.isGroup) {
+        resolvedGroupTag = forPerson.name;
+        const chosenNames =
+          groupQuickAssignees.length > 0 ? groupQuickAssignees : [forPerson.name];
+        resolvedName = chosenNames.join(', ');
+        resolvedIds = chosenNames
+          .map((nm) => assignableUsers.find((u) => normStr(u.name) === normStr(nm))?.id)
+          .filter((id): id is string => Boolean(id));
+      } else {
+        resolvedIds = forPerson.personIds || [];
+        resolvedName = forPerson.name;
+      }
     } else if (quickOwnerKey.startsWith('p:')) {
       const foundP = peopleMeetings.find((p) => p.id === quickOwnerKey.slice(2));
       if (foundP) {
         resolvedIds = foundP.personIds || [];
         resolvedName = foundP.name;
+        if (foundP.isGroup) resolvedGroupTag = foundP.name;
         if (selectedService === 'ALL') resolvedService = foundP.service;
       }
     } else if (quickOwnerKey.startsWith('u:')) {
@@ -853,6 +910,7 @@ export default function PlanActionHubView({
           responsableIds: resolvedIds,
           pilote: resolvedName,
           demandeur: userName || 'Direction',
+          groupTag: resolvedGroupTag || undefined,
           echeance: quickDue,
           avancement: '',
         },
@@ -1009,10 +1067,78 @@ export default function PlanActionHubView({
     setSelectedPersonId(nextPersonId);
   };
 
-  const openAddPersonModal = () => {
+  const handleToggleGroupActionMember = async (
+    item: PlanActionItem,
+    group: OneOnOnePerson,
+    memberName: string
+  ) => {
+    if (isViewerAccount || savingItemId === item.id) return;
+    const isWholeGroup = memberName === '__GROUP__';
+    let nextNames: string[];
+    if (isWholeGroup) {
+      nextNames = [group.name];
+    } else {
+      const currentMembers = group.memberNames.filter((m) => doesActionMatchSingleName(item, m));
+      const hasMember = currentMembers.some((m) => normStr(m) === normStr(memberName));
+      nextNames = hasMember
+        ? currentMembers.filter((m) => normStr(m) !== normStr(memberName))
+        : [...currentMembers, memberName];
+      if (nextNames.length === 0) nextNames = [group.name];
+    }
+
+    const nextIds = nextNames
+      .map((nm) => assignableUsers.find((u) => normStr(u.name) === normStr(nm))?.id)
+      .filter((id): id is string => Boolean(id));
+    const nextPilote = nextNames.join(', ');
+
+    const prevItems = allItems;
+    setSavingItemId(item.id);
+    setAllItems((prev) =>
+      prev.map((it) =>
+        it.id === item.id
+          ? {
+              ...it,
+              pilote: nextPilote,
+              responsableIds: nextIds,
+              ownerTokens: nextNames,
+              displayOwner: nextPilote,
+              groupTag: it.groupTag || group.name,
+            }
+          : it
+      )
+    );
+
+    try {
+      await updatePlanActionItem(
+        monday,
+        item.id,
+        {
+          pilote: nextPilote,
+          responsableIds: nextIds,
+          demandeur: item.demandeur || userName || 'Direction',
+          groupTag: item.groupTag || group.name,
+        },
+        item.groupId,
+        subscriberIdsSet
+      );
+      setJustSavedId(item.id);
+      window.setTimeout(() => setJustSavedId((cur) => (cur === item.id ? null : cur)), 1100);
+      toast.success(`Attribué à : ${nextPilote}`);
+    } catch (err: any) {
+      setAllItems(prevItems);
+      toast.error(err?.message || "Impossible de modifier l'attribution.");
+    } finally {
+      setSavingItemId(null);
+    }
+  };
+
+  const openAddPersonModal = (asGroup = false) => {
     setEditingPerson(null);
+    setNewPersonIsGroup(asGroup);
     setNewPersonName('');
     setNewPersonMondayId('');
+    setNewGroupMembers([]);
+    setNewGroupMemberSearch('');
     setNewPersonService(availableServices[0]?.value || 'Plannings');
     setNewPersonFreq('Hebdomadaire');
     setNewPersonNextDate(addDaysLocalIso(7));
@@ -1024,9 +1150,12 @@ export default function PlanActionHubView({
 
   const openEditPersonModal = (person: OneOnOnePerson) => {
     setEditingPerson(person);
+    setNewPersonIsGroup(Boolean(person.isGroup));
     setNewPersonName(person.name);
     const guessedU = assignableUsers.find((u) => normStr(u.name) === normStr(person.name));
     setNewPersonMondayId(person.personIds[0] || guessedU?.id || '');
+    setNewGroupMembers(person.memberNames || []);
+    setNewGroupMemberSearch('');
     setNewPersonService(person.service || 'Direction / Autre');
     setNewPersonFreq(
       ONE_ON_ONE_FREQUENCIES.find((f) =>
@@ -1058,7 +1187,11 @@ export default function PlanActionHubView({
     if (isViewerAccount) return;
     setSavingPersonMeta(true);
     try {
-      await updateOneOnOnePerson(monday, person.id, patch, subscriberIdsSet);
+      const safePatch =
+        patch.frequence !== undefined && person.isGroup
+          ? { ...patch, memberNames: person.memberNames }
+          : patch;
+      await updateOneOnOnePerson(monday, person.id, safePatch, subscriberIdsSet);
       if (patch.notes !== undefined) {
         lastSavedNotesRef.current = patch.notes.trim();
         setNotesSaveStatus('saved');
@@ -1132,12 +1265,25 @@ export default function PlanActionHubView({
     if (isViewerAccount) return;
     const cleanName = newPersonName.trim();
     if (!cleanName) {
-      toast.error('Indiquez le nom de la personne.');
+      toast.error(newPersonIsGroup ? 'Indiquez le nom du groupe.' : 'Indiquez le nom de la personne.');
+      return;
+    }
+    if (newPersonIsGroup && newGroupMembers.length === 0) {
+      toast.error('Ajoutez au moins un membre dans ce groupe.');
       return;
     }
     setCreatingPerson(true);
     try {
       ensureServiceInState(newPersonService);
+      const resolvedMemberIds = newPersonIsGroup
+        ? newGroupMembers
+            .map((nm) => assignableUsers.find((u) => normStr(u.name) === normStr(nm))?.id)
+            .filter((id): id is string => Boolean(id))
+        : newPersonMondayId
+          ? [newPersonMondayId]
+          : [];
+      const resolvedMemberNames = newPersonIsGroup ? newGroupMembers : [];
+
       if (editingPerson) {
         await updateOneOnOnePerson(
           monday,
@@ -1145,7 +1291,8 @@ export default function PlanActionHubView({
           {
             name: cleanName,
             service: newPersonService,
-            personIds: newPersonMondayId ? [newPersonMondayId] : [],
+            personIds: resolvedMemberIds,
+            memberNames: resolvedMemberNames,
             frequence: newPersonFreq,
             prochainPoint: newPersonNextDate,
           },
@@ -1161,7 +1308,8 @@ export default function PlanActionHubView({
           {
             name: cleanName,
             service: newPersonService,
-            personIds: newPersonMondayId ? [newPersonMondayId] : [],
+            personIds: resolvedMemberIds,
+            memberNames: resolvedMemberNames,
             frequence: newPersonFreq,
             suiviPar: userName || 'Direction',
             prochainPoint: newPersonNextDate,
@@ -1169,7 +1317,11 @@ export default function PlanActionHubView({
           },
           subscriberIdsSet
         );
-        toast.success(`${cleanName} ajouté à vos points 1-to-1`);
+        toast.success(
+          newPersonIsGroup
+            ? `Groupe « ${cleanName} » (${resolvedMemberNames.length} membres) ajouté`
+            : `${cleanName} ajouté à vos points 1-to-1`
+        );
         setAddPersonOpen(false);
         await loadData(true);
         if (newId) setSelectedPersonId(newId);
@@ -1247,6 +1399,7 @@ export default function PlanActionHubView({
       hideServiceBadge?: boolean;
       hideSingleOwner?: boolean;
       nextPointIso?: string;
+      activeGroup?: OneOnOnePerson | null;
     }
   ) => {
     const srvMeta = getServiceMeta(item.service);
@@ -1465,6 +1618,24 @@ export default function PlanActionHubView({
               </span>
             )}
 
+            {item.groupTag && (!opts?.activeGroup || normStr(opts.activeGroup.name) !== normStr(item.groupTag)) && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  padding: '1.5px 8px',
+                  borderRadius: '999px',
+                  fontWeight: 700,
+                  backgroundColor: '#EEF2FF',
+                  color: '#4338CA',
+                  border: '1px solid #C7D2FE',
+                }}
+              >
+                👥 {item.groupTag}
+              </span>
+            )}
+
             {!item.isDone && (item.priorite === 'Urgente' || item.priorite === 'Haute') && (
               <span
                 style={{
@@ -1513,6 +1684,53 @@ export default function PlanActionHubView({
               </span>
             )}
           </div>
+
+          {/* Attribution rapide 1-clic entre les membres quand on est dans un Groupe multi-personnes */}
+          {opts?.activeGroup?.isGroup && !isViewerAccount && !item.isDone && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: '5px',
+                marginTop: '7px',
+                paddingTop: '6px',
+                borderTop: '1px dashed #E2E8F0',
+              }}
+            >
+              <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#64748B' }}>Pour :</span>
+              {opts.activeGroup.memberNames.map((member) => {
+                const assigned = doesActionMatchSingleName(item, member);
+                const shortName = member.split(/\s+/)[0] || member;
+                return (
+                  <button
+                    key={member}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleToggleGroupActionMember(item, opts.activeGroup!, member)}
+                    title={assigned ? `Retirer ${member}` : `Attribuer cette action à ${member}`}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '3px',
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      border: assigned ? '1.5px solid #0097D7' : '1px solid #CBD5E1',
+                      backgroundColor: assigned ? '#EBF6FC' : '#FFFFFF',
+                      color: assigned ? '#0B2D48' : '#64748B',
+                      fontSize: '11px',
+                      fontWeight: assigned ? 800 : 600,
+                      cursor: isBusy ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {assigned && <Check size={10} color="#0097D7" strokeWidth={3} />}
+                    <span>{shortName}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Statut + Archivage rapide */}
@@ -2036,12 +2254,12 @@ export default function PlanActionHubView({
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
               <span style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48' }}>
-                Interlocuteurs
+                Interlocuteurs &amp; Groupes
               </span>
               {!isViewerAccount && (
                 <button
                   type="button"
-                  onClick={openAddPersonModal}
+                  onClick={() => openAddPersonModal(false)}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -2162,18 +2380,36 @@ export default function PlanActionHubView({
                       gap: '10px',
                     }}
                   >
-                    <PersonAvatar
-                      name={p.name}
-                      photoThumb={getPhotoForName(p.name, p.personIds)}
-                      size={34}
-                      radius={10}
-                    />
+                    {p.isGroup ? (
+                      <div
+                        style={{
+                          width: '34px',
+                          height: '34px',
+                          borderRadius: '10px',
+                          background: 'linear-gradient(135deg, #4338CA 0%, #0097D7 100%)',
+                          color: '#FFFFFF',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Users size={16} />
+                      </div>
+                    ) : (
+                      <PersonAvatar
+                        name={p.name}
+                        photoThumb={getPhotoForName(p.name, p.personIds)}
+                        size={34}
+                        radius={10}
+                      />
+                    )}
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {p.name}
                       </div>
                       <div style={{ fontSize: '11px', marginTop: '2px', fontWeight: isToday || isLate ? 800 : 600, color: isLate ? '#B91C1C' : isToday ? '#C2410C' : '#64748B' }}>
-                        {isToday ? '🔥 ' : isLate ? '⚠️ ' : ''}{dateLabel}
+                        {p.isGroup ? `${p.memberNames.length} membres · ` : ''}{isToday ? '🔥 ' : isLate ? '⚠️ ' : ''}{dateLabel}
                       </div>
                     </div>
                     {counts.open > 0 && (
@@ -2218,17 +2454,50 @@ export default function PlanActionHubView({
                   {/* En-tête de la personne */}
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '11px' }}>
-                      <PersonAvatar
-                        name={selectedPerson.name}
-                        photoThumb={getPhotoForName(selectedPerson.name, selectedPerson.personIds)}
-                        size={42}
-                        radius={12}
-                      />
+                      {selectedPerson.isGroup ? (
+                        <div
+                          style={{
+                            width: '42px',
+                            height: '42px',
+                            borderRadius: '12px',
+                            background: 'linear-gradient(135deg, #4338CA 0%, #0097D7 100%)',
+                            color: '#FFFFFF',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Users size={21} />
+                        </div>
+                      ) : (
+                        <PersonAvatar
+                          name={selectedPerson.name}
+                          photoThumb={getPhotoForName(selectedPerson.name, selectedPerson.personIds)}
+                          size={42}
+                          radius={12}
+                        />
+                      )}
                       <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
                           <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 900, color: '#0B2D48' }}>
                             {selectedPerson.name}
                           </h2>
+                          {selectedPerson.isGroup && (
+                            <span
+                              style={{
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                fontSize: '11px',
+                                fontWeight: 800,
+                                backgroundColor: '#EEF2FF',
+                                color: '#4338CA',
+                                border: '1px solid #C7D2FE',
+                              }}
+                            >
+                              👥 Groupe ({selectedPerson.memberNames.length})
+                            </span>
+                          )}
                           <span
                             style={{
                               padding: '2px 8px',
@@ -2248,6 +2517,29 @@ export default function PlanActionHubView({
                             : 'Aucun point encore clôturé'}
                           {selectedPerson.suiviPar ? ` · Suivi par ${selectedPerson.suiviPar}` : ''}
                         </div>
+                        {selectedPerson.isGroup && selectedPerson.memberNames.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '6px' }}>
+                            {selectedPerson.memberNames.map((m) => (
+                              <span
+                                key={m}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  padding: '2px 8px 2px 3px',
+                                  borderRadius: '999px',
+                                  backgroundColor: '#F1F5F9',
+                                  color: '#0B2D48',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                <PersonAvatar name={m} photoThumb={getPhotoForName(m)} size={16} radius="50%" />
+                                <span>{m}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -2714,11 +3006,156 @@ export default function PlanActionHubView({
                     >
                       <FileText size={13} color="#0097D7" /> + Description / PDF
                     </button>
+                    {selectedPerson.isGroup && selectedPerson.memberNames.length > 0 && (
+                      <div
+                        style={{
+                          flexBasis: '100%',
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          alignItems: 'center',
+                          gap: '5px',
+                          paddingTop: '6px',
+                          borderTop: '1px dashed #E2E8F0',
+                        }}
+                      >
+                        <span style={{ fontSize: '11px', fontWeight: 800, color: '#475569' }}>
+                          Attribuer cette action à :
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setGroupQuickAssignees([])}
+                          style={{
+                            padding: '3px 9px',
+                            borderRadius: '999px',
+                            border: groupQuickAssignees.length === 0 ? '1.5px solid #4338CA' : '1px solid #CBD5E1',
+                            backgroundColor: groupQuickAssignees.length === 0 ? '#EEF2FF' : '#FFFFFF',
+                            color: groupQuickAssignees.length === 0 ? '#4338CA' : '#64748B',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          👥 Tout le groupe
+                        </button>
+                        {selectedPerson.memberNames.map((member) => {
+                          const picked = groupQuickAssignees.includes(member);
+                          return (
+                            <button
+                              key={member}
+                              type="button"
+                              onClick={() =>
+                                setGroupQuickAssignees((prev) =>
+                                  prev.includes(member) ? prev.filter((x) => x !== member) : [...prev, member]
+                                )
+                              }
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '3px 9px',
+                                borderRadius: '999px',
+                                border: picked ? '1.5px solid #0097D7' : '1px solid #CBD5E1',
+                                backgroundColor: picked ? '#EBF6FC' : '#FFFFFF',
+                                color: picked ? '#0B2D48' : '#475569',
+                                fontSize: '11px',
+                                fontWeight: picked ? 800 : 600,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {picked && <Check size={10} color="#0097D7" strokeWidth={3} />}
+                              <span>{member}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                     {quickTitle.trim().length > 220 && (
                       <div style={{ flexBasis: '100%', fontSize: '11.5px', fontWeight: 600, color: '#0369A1', paddingLeft: '24px' }}>
                         ℹ️ Texte long ({quickTitle.trim().length} car.) : pas de limite — le titre court et tout le détail seront automatiquement enregistrés sans aucune perte.
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* Barre de filtre par membre quand on consulte un Groupe */}
+                {selectedPerson.isGroup && selectedPerson.memberNames.length > 0 && (
+                  <div
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: '12px',
+                      border: '1px solid #E2E8F0',
+                      padding: '8px 11px',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setGroupMemberFilter('ALL')}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '999px',
+                          border: groupMemberFilter === 'ALL' ? '1.5px solid #0B2D48' : '1px solid #CBD5E1',
+                          backgroundColor: groupMemberFilter === 'ALL' ? '#0B2D48' : '#F8FAFC',
+                          color: groupMemberFilter === 'ALL' ? '#FFFFFF' : '#334155',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Tous ({personAllGroupActions.filter((a) => !a.isDone).length})
+                      </button>
+                      {selectedPerson.memberNames.map((member) => {
+                        const active = groupMemberFilter === member;
+                        const cnt = personAllGroupActions.filter(
+                          (a) => !a.isDone && doesActionMatchSingleName(a, member)
+                        ).length;
+                        return (
+                          <button
+                            key={member}
+                            type="button"
+                            onClick={() => setGroupMemberFilter(active ? 'ALL' : member)}
+                            style={{
+                              padding: '4px 10px',
+                              borderRadius: '999px',
+                              border: active ? '1.5px solid #0097D7' : '1px solid #E2E8F0',
+                              backgroundColor: active ? '#EBF6FC' : '#FFFFFF',
+                              color: active ? '#0B2D48' : '#475569',
+                              fontSize: '11.5px',
+                              fontWeight: active ? 800 : 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {member.split(/\s+/)[0]} ({cnt})
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        fontSize: '11.5px',
+                        fontWeight: 700,
+                        color: '#475569',
+                        cursor: 'pointer',
+                        userSelect: 'none',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includeMemberSoloActions}
+                        onChange={(e) => setIncludeMemberSoloActions(e.target.checked)}
+                        style={{ accentColor: '#0097D7', cursor: 'pointer' }}
+                      />
+                      <span>+ Actions hors groupe des membres</span>
+                    </label>
                   </div>
                 )}
 
@@ -2742,8 +3179,9 @@ export default function PlanActionHubView({
                   ) : (
                     personOpenActions.map((it) =>
                       renderActionRow(it, {
-                        hideSingleOwner: true,
+                        hideSingleOwner: !selectedPerson.isGroup,
                         nextPointIso: selectedPerson.prochainPoint,
+                        activeGroup: selectedPerson.isGroup ? selectedPerson : null,
                       })
                     )
                   )}
@@ -3163,7 +3601,11 @@ export default function PlanActionHubView({
               }}
             >
               <div style={{ fontSize: '15px', fontWeight: 800 }}>
-                {editingPerson ? `Modifier — ${editingPerson.name}` : 'Ajouter un interlocuteur 1-to-1'}
+                {editingPerson
+                  ? `Modifier — ${editingPerson.name}`
+                  : newPersonIsGroup
+                    ? 'Créer un groupe / réunion multi-personnes'
+                    : 'Ajouter un interlocuteur 1-to-1'}
               </div>
               <button
                 type="button"
@@ -3177,33 +3619,160 @@ export default function PlanActionHubView({
                 <X size={18} />
               </button>
             </div>
-            <form onSubmit={handleCreateOrEditPerson} style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
-                  Collaborateur Monday ({assignableUsers.length} comptes en direct)
-                </label>
-                <FacilitySelect
-                  value={newPersonMondayId}
-                  options={mondayUserSelectOptions}
-                  searchable
-                  minWidth="100%"
-                  onChange={(uid) => {
-                    setNewPersonMondayId(uid);
-                    const found = assignableUsers.find((u) => u.id === uid);
-                    if (found) setNewPersonName(found.name);
-                  }}
-                />
+            <form onSubmit={handleCreateOrEditPerson} style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px', maxHeight: '78vh', overflowY: 'auto' }}>
+              {/* Bascule 1 personne / Groupe multi-personnes */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', padding: '3px', borderRadius: '10px', backgroundColor: '#F1F5F9' }}>
+                {[
+                  { isGrp: false, label: '👤 1 personne (1-to-1)' },
+                  { isGrp: true, label: '👥 Groupe / Réunion' },
+                ].map((opt) => {
+                  const act = newPersonIsGroup === opt.isGrp;
+                  return (
+                    <button
+                      key={String(opt.isGrp)}
+                      type="button"
+                      onClick={() => setNewPersonIsGroup(opt.isGrp)}
+                      style={{
+                        padding: '7px 8px',
+                        borderRadius: '8px',
+                        border: 'none',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        backgroundColor: act ? '#FFFFFF' : 'transparent',
+                        color: act ? '#0B2D48' : '#64748B',
+                        boxShadow: act ? '0 1px 3px rgba(11, 45, 72, 0.1)' : 'none',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
+
+              {!newPersonIsGroup ? (
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
+                    Collaborateur Monday ({assignableUsers.length} comptes en direct)
+                  </label>
+                  <FacilitySelect
+                    value={newPersonMondayId}
+                    options={mondayUserSelectOptions}
+                    searchable
+                    minWidth="100%"
+                    onChange={(uid) => {
+                      setNewPersonMondayId(uid);
+                      const found = assignableUsers.find((u) => u.id === uid);
+                      if (found) setNewPersonName(found.name);
+                    }}
+                  />
+                </div>
+              ) : (
+                <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '11px', padding: '10px 11px', display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <label style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>
+                      Membres du groupe ({newGroupMembers.length})
+                    </label>
+                  </div>
+                  {newGroupMembers.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                      {newGroupMembers.map((m) => (
+                        <span
+                          key={m}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '3px 8px',
+                            borderRadius: '999px',
+                            backgroundColor: '#EBF6FC',
+                            border: '1px solid #BAE6FD',
+                            color: '#0B2D48',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                          }}
+                        >
+                          <span>{m}</span>
+                          <button
+                            type="button"
+                            onClick={() => setNewGroupMembers((prev) => prev.filter((x) => x !== m))}
+                            style={{ border: 'none', background: 'transparent', color: '#64748B', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    value={newGroupMemberSearch}
+                    onChange={(e) => setNewGroupMemberSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && newGroupMemberSearch.trim()) {
+                        e.preventDefault();
+                        const val = newGroupMemberSearch.trim();
+                        if (!newGroupMembers.some((m) => normStr(m) === normStr(val))) {
+                          setNewGroupMembers((prev) => [...prev, val]);
+                        }
+                        setNewGroupMemberSearch('');
+                      }
+                    }}
+                    placeholder="Rechercher un collaborateur Monday (ou taper un nom + Entrée)…"
+                    style={{ width: '100%', boxSizing: 'border-box', padding: '6px 9px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '12px', color: '#0B2D48' }}
+                  />
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', maxHeight: '115px', overflowY: 'auto' }}>
+                    {assignableUsers
+                      .filter((u) => {
+                        const q = normStr(newGroupMemberSearch);
+                        return !q || normStr(`${u.name} ${u.email}`).includes(q);
+                      })
+                      .map((u) => {
+                        const picked = newGroupMembers.some((m) => normStr(m) === normStr(u.name));
+                        return (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() =>
+                              setNewGroupMembers((prev) =>
+                                picked
+                                  ? prev.filter((x) => normStr(x) !== normStr(u.name))
+                                  : [...prev, u.name]
+                              )
+                            }
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '4px 8px',
+                              borderRadius: '999px',
+                              border: picked ? '1.5px solid #0097D7' : '1px solid #CBD5E1',
+                              backgroundColor: picked ? '#0097D7' : '#FFFFFF',
+                              color: picked ? '#FFFFFF' : '#0B2D48',
+                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {picked && <Check size={11} strokeWidth={3} />}
+                            <span>{u.name}</span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
-                  Nom affiché *
+                  {newPersonIsGroup ? 'Nom du groupe / de la réunion *' : 'Nom affiché *'}
                 </label>
                 <input
                   type="text"
                   required
                   value={newPersonName}
                   onChange={(e) => setNewPersonName(e.target.value)}
-                  placeholder="Ex : Natacha Thomas, Christophe Le Mauff…"
+                  placeholder={newPersonIsGroup ? 'Ex : CODIR Direction, Point Exploitation…' : 'Ex : Natacha Thomas, Christophe Le Mauff…'}
                   style={{ width: '100%', boxSizing: 'border-box', padding: '9px 11px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '13px', color: '#0B2D48' }}
                 />
               </div>

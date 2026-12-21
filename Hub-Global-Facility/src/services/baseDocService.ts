@@ -801,8 +801,10 @@ export async function createBaseDocument(
     [BASE_DOC_COLS.indice]: (input.indice || 'A').trim().slice(0, 30),
     [BASE_DOC_COLS.creePar]: input.creePar.trim().slice(0, 200),
     [BASE_DOC_COLS.emailCreateur]: input.emailCreateur.trim().toLowerCase().slice(0, 200),
-    [BASE_DOC_COLS.servicesDestinataires]: { labels: input.servicesDestinataires },
   };
+  if (input.servicesDestinataires.length > 0) {
+    colVals[BASE_DOC_COLS.servicesDestinataires] = { labels: input.servicesDestinataires };
+  }
 
   const res: any = await monday.api(
     `mutation ($boardId: ID!, $itemName: String!, $colVals: JSON!) {
@@ -877,11 +879,13 @@ export async function updateExistingBaseDocument(
   }
 ): Promise<{ uploadedPdf: DocAsset | null; notify: NotifyDocResult }> {
   const colVals: Record<string, any> = {
-    [BASE_DOC_COLS.indice]: input.nouvelIndice.trim(),
-    [BASE_DOC_COLS.dateModification]: input.dateModification ? { date: input.dateModification } : {},
-    [BASE_DOC_COLS.modificationApportee]: { text: input.modificationApportee.trim() },
-    [BASE_DOC_COLS.servicesDestinataires]: { labels: input.servicesDestinataires },
+    [BASE_DOC_COLS.indice]: input.nouvelIndice.trim().slice(0, 30),
+    [BASE_DOC_COLS.dateModification]: input.dateModification && /^\d{4}-\d{2}-\d{2}$/.test(input.dateModification) ? { date: input.dateModification } : {},
+    [BASE_DOC_COLS.modificationApportee]: { text: input.modificationApportee.trim().slice(0, 1950) },
   };
+  if (input.servicesDestinataires.length > 0) {
+    colVals[BASE_DOC_COLS.servicesDestinataires] = { labels: input.servicesDestinataires };
+  }
 
   const res: any = await monday.api(
     `mutation ($boardId: ID!, $itemId: ID!, $colVals: JSON!) {
