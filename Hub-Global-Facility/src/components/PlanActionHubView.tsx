@@ -241,6 +241,8 @@ export default function PlanActionHubView({
   const [recapRecipients, setRecapRecipients] = useState<Array<{ email: string; name: string }>>([]);
   const [recapSearch, setRecapSearch] = useState('');
   const [recapPickerOpen, setRecapPickerOpen] = useState(false);
+  const recapPickerRef = useRef<HTMLDivElement | null>(null);
+  const peoplePickerRef = useRef<HTMLDivElement | null>(null);
   const [recapIntro, setRecapIntro] = useState('');
   const [recapIncludeNotes, setRecapIncludeNotes] = useState(true);
   const [recapIncludeDone, setRecapIncludeDone] = useState(false);
@@ -274,6 +276,31 @@ export default function PlanActionHubView({
   const [selectedPeople, setSelectedPeople] = useState<SelectedPersonChip[]>([]);
   const [peopleSearch, setPeopleSearch] = useState('');
   const [peoplePickerOpen, setPeoplePickerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!recapPickerOpen && !peoplePickerOpen) return;
+    const onDocMouseDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (recapPickerOpen && recapPickerRef.current && target && !recapPickerRef.current.contains(target)) {
+        setRecapPickerOpen(false);
+      }
+      if (peoplePickerOpen && peoplePickerRef.current && target && !peoplePickerRef.current.contains(target)) {
+        setPeoplePickerOpen(false);
+      }
+    };
+    const onDocKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        if (recapPickerOpen) setRecapPickerOpen(false);
+        if (peoplePickerOpen) setPeoplePickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    document.addEventListener('keydown', onDocKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown);
+      document.removeEventListener('keydown', onDocKeyDown);
+    };
+  }, [recapPickerOpen, peoplePickerOpen]);
   const [addingCustomService, setAddingCustomService] = useState(false);
   const [customServiceInput, setCustomServiceInput] = useState('');
   const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
@@ -4591,7 +4618,7 @@ export default function PlanActionHubView({
                 </div>
 
                 {/* Personne(s) concernée(s) — annuaire Monday en direct */}
-                <div>
+                <div ref={peoplePickerRef} style={{ position: 'relative' }}>
                   <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '5px' }}>
                     Personne(s) concernée(s)
                   </label>
@@ -4661,7 +4688,22 @@ export default function PlanActionHubView({
                   </div>
 
                   {peoplePickerOpen && !isViewerAccount && (
-                    <div style={{ marginTop: '4px', borderRadius: '10px', border: '1px solid #BAE6FD', backgroundColor: '#FFFFFF', boxShadow: '0 10px 24px rgba(11, 45, 72, 0.14)', maxHeight: '165px', overflowY: 'auto', padding: '5px' }}>
+                    <div
+                      style={{
+                        position: 'absolute',
+                        top: 'calc(100% + 4px)',
+                        left: 0,
+                        right: 0,
+                        zIndex: 45,
+                        borderRadius: '10px',
+                        border: '1px solid #BAE6FD',
+                        backgroundColor: '#FFFFFF',
+                        boxShadow: '0 12px 28px rgba(11, 45, 72, 0.18)',
+                        maxHeight: '185px',
+                        overflowY: 'auto',
+                        padding: '5px',
+                      }}
+                    >
                       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 7px 5px', fontSize: '10.5px', color: '#64748B', fontWeight: 700 }}>
                         <span>Collaborateurs Monday ({filteredDirectoryForPicker.length})</span>
                         <button type="button" onClick={() => setPeoplePickerOpen(false)} style={{ border: 'none', background: 'transparent', color: '#0097D7', fontWeight: 700, fontSize: '11px', cursor: 'pointer' }}>
@@ -4672,7 +4714,10 @@ export default function PlanActionHubView({
                         <button
                           key={u.id}
                           type="button"
-                          onClick={() => addPersonChip({ id: u.id, name: u.name, photoThumb: u.photoThumb })}
+                          onClick={() => {
+                            addPersonChip({ id: u.id, name: u.name, photoThumb: u.photoThumb });
+                            setPeoplePickerOpen(false);
+                          }}
                           style={{ width: '100%', textAlign: 'left', padding: '5px 8px', borderRadius: '8px', border: 'none', backgroundColor: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
                         >
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', fontWeight: 700, color: '#0B2D48' }}>
@@ -4683,7 +4728,14 @@ export default function PlanActionHubView({
                         </button>
                       ))}
                       {peopleSearch.trim() && (
-                        <button type="button" onClick={() => addPersonChip({ name: peopleSearch.trim() })} style={{ width: '100%', textAlign: 'left', padding: '7px 8px', borderRadius: '8px', border: 'none', backgroundColor: '#F0F9FF', color: '#0369A1', fontSize: '12px', fontWeight: 700, cursor: 'pointer', marginTop: '3px' }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            addPersonChip({ name: peopleSearch.trim() });
+                            setPeoplePickerOpen(false);
+                          }}
+                          style={{ width: '100%', textAlign: 'left', padding: '7px 8px', borderRadius: '8px', border: 'none', backgroundColor: '#F0F9FF', color: '#0369A1', fontSize: '12px', fontWeight: 700, cursor: 'pointer', marginTop: '3px' }}
+                        >
                           + Ajouter « {peopleSearch.trim()} » (hors Monday)
                         </button>
                       )}
@@ -5088,7 +5140,7 @@ export default function PlanActionHubView({
                       </label>
                     </div>
 
-                    <div>
+                    <div ref={recapPickerRef} style={{ position: 'relative' }}>
                       <div
                         onClick={() => setRecapPickerOpen(true)}
                         style={{
@@ -5178,7 +5230,22 @@ export default function PlanActionHubView({
                       </div>
 
                       {recapPickerOpen && (
-                        <div style={{ marginTop: '4px', borderRadius: '10px', border: '1px solid #BAE6FD', backgroundColor: '#FFFFFF', boxShadow: '0 10px 24px rgba(11, 45, 72, 0.14)', maxHeight: '165px', overflowY: 'auto', padding: '5px' }}>
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: 'calc(100% + 4px)',
+                            left: 0,
+                            right: 0,
+                            zIndex: 45,
+                            borderRadius: '10px',
+                            border: '1px solid #BAE6FD',
+                            backgroundColor: '#FFFFFF',
+                            boxShadow: '0 12px 28px rgba(11, 45, 72, 0.18)',
+                            maxHeight: '190px',
+                            overflowY: 'auto',
+                            padding: '5px',
+                          }}
+                        >
                           <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 7px 5px', fontSize: '10.5px', color: '#64748B', fontWeight: 700 }}>
                             <span>Collaborateurs Monday avec e-mail</span>
                             <button type="button" onClick={() => setRecapPickerOpen(false)} style={{ border: 'none', background: 'transparent', color: '#0097D7', fontWeight: 700, fontSize: '11px', cursor: 'pointer' }}>
@@ -5203,6 +5270,7 @@ export default function PlanActionHubView({
                                     { email: u.email.toLowerCase(), name: u.name },
                                   ]);
                                   setRecapSearch('');
+                                  setRecapPickerOpen(false);
                                 }}
                                 style={{ width: '100%', textAlign: 'left', padding: '5px 8px', borderRadius: '8px', border: 'none', backgroundColor: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
                               >
@@ -5224,6 +5292,7 @@ export default function PlanActionHubView({
                                       : typedEmail;
                                   setRecapRecipients((prev) => [...prev, { email: typedEmail, name: chipLabel }]);
                                   setRecapSearch('');
+                                  setRecapPickerOpen(false);
                                 }}
                                 style={{ width: '100%', textAlign: 'left', padding: '7px 8px', borderRadius: '8px', border: 'none', backgroundColor: '#F0F9FF', color: '#0369A1', fontSize: '12px', fontWeight: 700, cursor: 'pointer', marginTop: '3px' }}
                               >

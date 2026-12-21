@@ -411,6 +411,8 @@ export default function BaseDocHubView({
   const [createSelectedMondayEmails, setCreateSelectedMondayEmails] = useState<string[]>([]);
   const [createExcludedEmails, setCreateExcludedEmails] = useState<string[]>([]);
   const [createMailMode, setCreateMailMode] = useState<MailDeliveryMode>('normal');
+  const [createTranslateLangs, setCreateTranslateLangs] = useState<Array<TranslationLangOption['code']>>([]);
+  const [createSubmitStatus, setCreateSubmitStatus] = useState<string>('');
   const [submittingCreate, setSubmittingCreate] = useState(false);
 
   // Modal Modification (5 étapes)
@@ -425,6 +427,8 @@ export default function BaseDocHubView({
   const [editSelectedMondayEmails, setEditSelectedMondayEmails] = useState<string[]>([]);
   const [editExcludedEmails, setEditExcludedEmails] = useState<string[]>([]);
   const [editMailMode, setEditMailMode] = useState<MailDeliveryMode>('normal');
+  const [editTranslateLangs, setEditTranslateLangs] = useState<Array<TranslationLangOption['code']>>([]);
+  const [editSubmitStatus, setEditSubmitStatus] = useState<string>('');
   const [submittingEdit, setSubmittingEdit] = useState(false);
 
   // Modal Détail / Historique / Traductions (Section 10)
@@ -759,6 +763,8 @@ export default function BaseDocHubView({
     setCreateSelectedMondayEmails([]);
     setCreateExcludedEmails([]);
     setCreateMailMode('normal');
+    setCreateTranslateLangs([]);
+    setCreateSubmitStatus('');
     setShowCreateModal(true);
   };
 
@@ -780,6 +786,8 @@ export default function BaseDocHubView({
     setEditSelectedMondayEmails([]);
     setEditExcludedEmails([]);
     setEditMailMode('normal');
+    setEditTranslateLangs([]);
+    setEditSubmitStatus('');
     if (preselected) {
       setSelectedEditDocId(preselected.id);
       setEditIndice(computeNextIndice(preselected.indice));
@@ -827,6 +835,7 @@ export default function BaseDocHubView({
     }
 
     setSubmittingCreate(true);
+    setCreateSubmitStatus('Création du document sur Monday…');
     try {
       // Recalcule frais juste avant écriture pour sécuriser le numéro unique
       const freshNum = computeNextDocNumber(documents, createType, createService);
@@ -844,19 +853,85 @@ export default function BaseDocHubView({
         recipientEmails: createRecipientEmails,
       });
 
+      // Traductions PDF visuelles automatiques dès la création si cochées (utilise createPdfFile local -> 0 €)
+      const translatedTagsOk: string[] = [];
+      if (createTranslateLangs.length > 0 && res.itemId) {
+        const tempDoc: BaseDocumentItem = {
+          id: res.itemId,
+          fullName: res.fullName,
+          reference: res.reference,
+          typeCode: createType,
+          serviceCode: createService,
+          numero: freshNum,
+          titre: createTitre.trim(),
+          dateCreation: createDate,
+          indice: createIndice.trim() || 'A',
+          creePar: userName || userEmail || 'Collaborateur Facility',
+          emailCreateur: userEmail || '',
+          servicesDestinataires: createTargetServices,
+          dateModification: '',
+          modificationApportee: '',
+          pdfFiles: res.uploadedPdf ? [res.uploadedPdf] : [],
+          translationFiles: [],
+          updates: [],
+          createdAt: '',
+          updatedAt: '',
+        };
+        for (let i = 0; i < createTranslateLangs.length; i++) {
+          const code = createTranslateLangs[i];
+          const langMeta = TRANSLATION_LANGS.find((l) => l.code === code);
+          if (!langMeta) continue;
+          setCreateSubmitStatus(
+            `Traduction PDF ${langMeta.flag} ${langMeta.shortTag} (${i + 1}/${createTranslateLangs.length})…`
+          );
+          try {
+            const tr = await translatePdfVisuallyInPlace({
+              doc: tempDoc,
+              lang: langMeta,
+              localFile: createPdfFile,
+            });
+            if (tr.previewUrl) {
+              try {
+                URL.revokeObjectURL(tr.previewUrl);
+              } catch {
+                // ignore
+              }
+            }
+            if (tr.file && !tr.isScannedEmpty) {
+              const up = await uploadDocumentTranslationPdf(
+                monday,
+                tempDoc,
+                langMeta.shortTag,
+                tr.file,
+                userName || userEmail || 'Collaborateur Facility'
+              );
+              if (up) translatedTagsOk.push(langMeta.shortTag);
+            }
+          } catch (trErr) {
+            console.warn(`[BaseDoc] Échec traduction auto [${langMeta.shortTag}] à la création:`, trErr);
+          }
+        }
+      }
+
+      const transSuffix =
+        translatedTagsOk.length > 0
+          ? ` · 🌐 PDF traduits joints : ${translatedTagsOk.map((t) => `[${t}]`).join(', ')}`
+          : '';
+
       setShowCreateModal(false);
       await loadData();
       if (res.notify.status === 'sent') {
-        notify('ok', `Document « ${res.fullName} » créé ! ${res.notify.message}`);
+        notify('ok', `Document « ${res.fullName} » créé ! ${res.notify.message}${transSuffix}`);
       } else if (res.notify.status === 'bridge_not_deployed') {
-        notify('warn', `Document « ${res.fullName} » créé et renommé sur Monday ! ${res.notify.message}`);
+        notify('warn', `Document « ${res.fullName} » créé et renommé sur Monday ! ${res.notify.message}${transSuffix}`);
       } else {
-        notify('ok', `Document « ${res.fullName} » créé sur Monday (${res.notify.message})`);
+        notify('ok', `Document « ${res.fullName} » créé sur Monday (${res.notify.message})${transSuffix}`);
       }
     } catch (err: any) {
       notify('err', err?.message || 'Erreur lors de la création du document.');
     } finally {
       setSubmittingCreate(false);
+      setCreateSubmitStatus('');
     }
   };
 
@@ -881,6 +956,7 @@ export default function BaseDocHubView({
     }
 
     setSubmittingEdit(true);
+    setEditSubmitStatus('Enregistrement de la révision sur Monday…');
     try {
       const res = await updateExistingBaseDocument(monday, {
         doc: selectedEditDoc,
@@ -893,19 +969,67 @@ export default function BaseDocHubView({
         recipientEmails: editRecipientEmails,
       });
 
+      const translatedTagsOk: string[] = [];
+      if (editTranslateLangs.length > 0) {
+        const updatedDoc: BaseDocumentItem = {
+          ...selectedEditDoc,
+          indice: editIndice.trim(),
+        };
+        for (let i = 0; i < editTranslateLangs.length; i++) {
+          const code = editTranslateLangs[i];
+          const langMeta = TRANSLATION_LANGS.find((l) => l.code === code);
+          if (!langMeta) continue;
+          setEditSubmitStatus(
+            `Traduction PDF ${langMeta.flag} ${langMeta.shortTag} (${i + 1}/${editTranslateLangs.length})…`
+          );
+          try {
+            const tr = await translatePdfVisuallyInPlace({
+              doc: updatedDoc,
+              lang: langMeta,
+              localFile: editPdfFile,
+            });
+            if (tr.previewUrl) {
+              try {
+                URL.revokeObjectURL(tr.previewUrl);
+              } catch {
+                // ignore
+              }
+            }
+            if (tr.file && !tr.isScannedEmpty) {
+              const up = await uploadDocumentTranslationPdf(
+                monday,
+                updatedDoc,
+                langMeta.shortTag,
+                tr.file,
+                userName || userEmail || 'Collaborateur Facility'
+              );
+              if (up) translatedTagsOk.push(langMeta.shortTag);
+            }
+          } catch (trErr) {
+            console.warn(`[BaseDoc] Échec traduction auto [${langMeta.shortTag}] à la révision:`, trErr);
+          }
+        }
+      }
+
+      const transSuffix =
+        translatedTagsOk.length > 0
+          ? ` · 🌐 Traductions mises à jour : ${translatedTagsOk.map((t) => `[${t}]`).join(', ')}`
+          : '';
+
       setShowEditModal(false);
       await loadData();
       if (res.notify.status === 'sent') {
-        notify('ok', `${selectedEditDoc.reference} mis à jour (Indice ${editIndice.trim()}) ! ${res.notify.message}`);
+        notify('ok', `${selectedEditDoc.reference} mis à jour (Indice ${editIndice.trim()}) ! ${res.notify.message}${transSuffix}`);
       } else if (res.notify.status === 'bridge_not_deployed') {
-        notify('warn', `${selectedEditDoc.reference} mis à jour (Indice ${editIndice.trim()}) sur Monday ! ${res.notify.message}`);
+        notify('warn', `${selectedEditDoc.reference} mis à jour (Indice ${editIndice.trim()}) sur Monday ! ${res.notify.message}${transSuffix}`);
       } else {
-        notify('ok', `${selectedEditDoc.reference} mis à jour (Indice ${editIndice.trim()}).`);
+        notify('ok', `${selectedEditDoc.reference} mis à jour (Indice ${editIndice.trim()}).${transSuffix}`);
       }
     } catch (err: any) {
       notify('err', err?.message || 'Erreur lors de la mise à jour du document.');
     } finally {
       setSubmittingEdit(false);
+      setEditSubmitStatus('');
     }
   };
 
@@ -2560,6 +2684,63 @@ export default function BaseDocHubView({
                     {createPdfFile ? 'Changer' : 'Parcourir'}
                   </span>
                 </div>
+
+                {/* Traductions automatiques dès la création (optionnel · 0 € · mise en page conservée) */}
+                {createPdfFile && (
+                  <div
+                    style={{
+                      marginTop: '10px',
+                      padding: '10px 12px',
+                      borderRadius: '10px',
+                      backgroundColor: '#F8FBFE',
+                      border: '1px solid #DCEBF5',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                      <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#1B4565', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                        <Languages size={13} color="#047857" />
+                        <span>Traduire automatiquement ce PDF dès la création (optionnel · 0 €)</span>
+                      </span>
+                      {createTranslateLangs.length > 0 && (
+                        <span style={{ fontSize: '11px', fontWeight: 800, color: '#047857' }}>
+                          {createTranslateLangs.length} langue{createTranslateLangs.length > 1 ? 's' : ''} cochée{createTranslateLangs.length > 1 ? 's' : ''}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                      {TRANSLATION_LANGS.map((l) => {
+                        const checked = createTranslateLangs.includes(l.code);
+                        return (
+                          <button
+                            key={l.code}
+                            type="button"
+                            onClick={() =>
+                              setCreateTranslateLangs((prev) =>
+                                checked ? prev.filter((c) => c !== l.code) : [...prev, l.code]
+                              )
+                            }
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '4px 9px',
+                              borderRadius: '8px',
+                              border: `1.5px solid ${checked ? '#047857' : '#DCEBF5'}`,
+                              backgroundColor: checked ? '#ECFDF5' : '#FFFFFF',
+                              color: checked ? '#065F46' : '#475569',
+                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {checked && <Check size={11} color="#047857" strokeWidth={3} />}
+                            <span>{l.flag} {l.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </section>
 
               {/* Étape 8 : Diffusion par services destinataires */}
@@ -2737,7 +2918,9 @@ export default function BaseDocHubView({
                 }}
               >
                 <Send size={15} />
-                {submittingCreate ? 'Création & envoi en cours...' : 'Créer, renommer & diffuser'}
+                {submittingCreate
+                  ? createSubmitStatus || 'Création & envoi en cours...'
+                  : 'Créer, renommer & diffuser'}
               </button>
             </div>
           </form>
@@ -3017,6 +3200,55 @@ export default function BaseDocHubView({
                         {editPdfFile ? 'Changer' : 'Parcourir'}
                       </span>
                     </div>
+
+                    {editPdfFile && (
+                      <div
+                        style={{
+                          marginTop: '9px',
+                          padding: '9px 11px',
+                          borderRadius: '10px',
+                          backgroundColor: '#F8FBFE',
+                          border: '1px solid #DCEBF5',
+                        }}
+                      >
+                        <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#1B4565', marginBottom: '6px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                          <Languages size={13} color="#047857" />
+                          <span>Générer aussi les traductions PDF de ce nouvel indice (optionnel · 0 €)</span>
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                          {TRANSLATION_LANGS.map((l) => {
+                            const checked = editTranslateLangs.includes(l.code);
+                            return (
+                              <button
+                                key={l.code}
+                                type="button"
+                                onClick={() =>
+                                  setEditTranslateLangs((prev) =>
+                                    checked ? prev.filter((c) => c !== l.code) : [...prev, l.code]
+                                  )
+                                }
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  padding: '4px 9px',
+                                  borderRadius: '8px',
+                                  border: `1.5px solid ${checked ? '#047857' : '#DCEBF5'}`,
+                                  backgroundColor: checked ? '#ECFDF5' : '#FFFFFF',
+                                  color: checked ? '#065F46' : '#475569',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {checked && <Check size={11} color="#047857" strokeWidth={3} />}
+                                <span>{l.flag} {l.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </section>
 
                   {/* Étape 5 : Alerte destinataires */}
@@ -3154,7 +3386,9 @@ export default function BaseDocHubView({
                 }}
               >
                 <Send size={15} />
-                {submittingEdit ? 'Mise à jour & alerte...' : 'Enregistrer la révision & alerter'}
+                {submittingEdit
+                  ? editSubmitStatus || 'Mise à jour & alerte...'
+                  : 'Enregistrer la révision & alerter'}
               </button>
             </div>
           </form>
