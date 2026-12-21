@@ -1594,6 +1594,8 @@ export async function sendPlanActionRecapEmail(payload: {
   meetingNotes?: string;
   openActions: PlanActionItem[];
   doneActions?: PlanActionItem[];
+  pointAttachments?: PlanActionAttachment[];
+  includeAttachments?: boolean;
   recipients: string[];
 }): Promise<SendPlanActionRecapResult> {
   const uniqueEmails = Array.from(
@@ -1612,6 +1614,8 @@ export async function sendPlanActionRecapEmail(payload: {
     };
   }
 
+  const includeAttachments = payload.includeAttachments !== false;
+
   try {
     const resp = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/plan-action/send-recap`, {
       method: 'POST',
@@ -1627,6 +1631,10 @@ export async function sendPlanActionRecapEmail(payload: {
         senderEmail: payload.senderEmail || '',
         introMessage: payload.introMessage || '',
         meetingNotes: payload.meetingNotes || '',
+        includeAttachments,
+        pointAttachments: includeAttachments
+          ? (payload.pointAttachments || []).map((f) => ({ name: f.name, url: f.url }))
+          : [],
         openActions: payload.openActions.map((a) => ({
           name: a.name,
           avancement: a.avancement,
@@ -1637,6 +1645,9 @@ export async function sendPlanActionRecapEmail(payload: {
           isDone: a.isDone,
           displayOwner: a.displayOwner,
           service: a.service,
+          attachments: includeAttachments
+            ? (a.attachments || []).map((f) => ({ name: f.name, url: f.url }))
+            : [],
         })),
         doneActions: (payload.doneActions || []).map((a) => ({
           name: a.name,
@@ -1648,6 +1659,9 @@ export async function sendPlanActionRecapEmail(payload: {
           isDone: true,
           displayOwner: a.displayOwner,
           service: a.service,
+          attachments: includeAttachments
+            ? (a.attachments || []).map((f) => ({ name: f.name, url: f.url }))
+            : [],
         })),
         recipients: uniqueEmails,
       }),
@@ -1673,11 +1687,14 @@ export async function sendPlanActionRecapEmail(payload: {
     }
 
     const sentCount = Number(json.sentCount || 0);
+    const attachedFilesCount = Number(json.attachedFilesCount || 0);
     return {
       status: 'sent',
       sentCount,
       totalRecipients: uniqueEmails.length,
-      message: `Récapitulatif envoyé par mail à ${sentCount}/${uniqueEmails.length} destinataire(s).`,
+      message: `Récapitulatif envoyé par mail à ${sentCount}/${uniqueEmails.length} destinataire(s)${
+        attachedFilesCount > 0 ? ` (+ ${attachedFilesCount} pièce${attachedFilesCount > 1 ? 's' : ''} jointe${attachedFilesCount > 1 ? 's' : ''})` : ''
+      }.`,
     };
   } catch (err: any) {
     return {

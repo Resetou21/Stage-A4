@@ -533,7 +533,7 @@ test('fetchBrevoCampaignEventsByTag tracks sentByStep per step tag and ignores t
   }
 });
 
-test('buildPlanActionRecapHtml renders Group/1-to-1 recap cleanly and escapes HTML', () => {
+test('buildPlanActionRecapHtml renders Group/1-to-1 recap cleanly, Outlook-safe header, PDF badges and escapes HTML', () => {
   const html = buildPlanActionRecapHtml({
     targetName: 'Stéphanie MOREAU',
     isGroup: false,
@@ -541,7 +541,9 @@ test('buildPlanActionRecapHtml renders Group/1-to-1 recap cleanly and escapes HT
     frequence: 'Mensuel',
     prochainPoint: '2026-12-28',
     senderName: 'Vincent RIVIÈRE',
+    introMessage: 'Bonjour Stéphanie,\nVoici ton récapitulatif.',
     meetingNotes: 'Point stocks <urgent> & revalorisations',
+    pointAttachments: [{ name: 'Compte_rendu_magasin.pdf' }],
     openActions: [
       {
         name: 'Consultation fournisseurs',
@@ -550,11 +552,16 @@ test('buildPlanActionRecapHtml renders Group/1-to-1 recap cleanly and escapes HT
         priorite: 'Haute',
         echeance: '2026-12-21',
         isOverdue: false,
+        attachments: [{ name: 'Tarifs_2027.pdf' }],
       },
     ],
   });
+  assert.ok(html.includes('bgcolor="#1B4565"'));
+  assert.ok(html.includes('Bonjour Stéphanie,<br/>Voici ton récapitulatif.'));
   assert.ok(html.includes('Stéphanie MOREAU'));
   assert.ok(html.includes('Consultation fournisseurs'));
+  assert.ok(html.includes('Tarifs_2027.pdf'));
+  assert.ok(html.includes('Compte_rendu_magasin.pdf'));
   assert.ok(html.includes('28/12/2026'));
   assert.ok(html.includes('&lt;urgent&gt;'));
   assert.ok(!html.includes('<urgent>'));

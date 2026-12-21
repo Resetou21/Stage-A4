@@ -243,6 +243,7 @@ export default function PlanActionHubView({
   const [recapIntro, setRecapIntro] = useState('');
   const [recapIncludeNotes, setRecapIncludeNotes] = useState(true);
   const [recapIncludeDone, setRecapIncludeDone] = useState(false);
+  const [recapIncludeAttachments, setRecapIncludeAttachments] = useState(true);
   const [recapCopyMe, setRecapCopyMe] = useState(true);
   const [recapTestSelfOnly, setRecapTestSelfOnly] = useState(false);
   const [recapAlsoHubBell, setRecapAlsoHubBell] = useState(true);
@@ -1257,6 +1258,7 @@ export default function PlanActionHubView({
     );
     setRecapIncludeNotes(Boolean(personNotesDraft.trim()));
     setRecapIncludeDone(false);
+    setRecapIncludeAttachments(true);
     setRecapCopyMe(Boolean(userEmail && userEmail.includes('@')));
     setRecapTestSelfOnly(false);
     setRecapAlsoHubBell(true);
@@ -1297,6 +1299,8 @@ export default function PlanActionHubView({
         meetingNotes: recapIncludeNotes ? personNotesDraft.trim() : '',
         openActions: personOpenActions,
         doneActions: recapIncludeDone ? personDoneActions.slice(0, 15) : [],
+        pointAttachments: selectedPerson.attachments || [],
+        includeAttachments: recapIncludeAttachments,
         recipients: finalEmails,
       });
 
@@ -4998,6 +5002,56 @@ export default function PlanActionHubView({
                     <span>Inclure aussi les actions terminées ({personDoneActions.length})</span>
                   </label>
                 )}
+                {(() => {
+                  const allFilesMap = new Map<string, string>();
+                  (selectedPerson.attachments || []).forEach((f) => {
+                    if (f.url) allFilesMap.set(f.id || f.name, f.name);
+                  });
+                  personOpenActions.forEach((a) =>
+                    (a.attachments || []).forEach((f) => {
+                      if (f.url) allFilesMap.set(f.id || f.name, f.name);
+                    })
+                  );
+                  if (recapIncludeDone) {
+                    personDoneActions.slice(0, 15).forEach((a) =>
+                      (a.attachments || []).forEach((f) => {
+                        if (f.url) allFilesMap.set(f.id || f.name, f.name);
+                      })
+                    );
+                  }
+                  const fileNames = Array.from(allFilesMap.values());
+                  if (fileNames.length === 0) return null;
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700, color: '#047857', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={recapIncludeAttachments}
+                          onChange={(e) => setRecapIncludeAttachments(e.target.checked)}
+                          style={{ accentColor: '#047857' }}
+                        />
+                        <span>📎 Joindre les PDF du point et des actions en pièce jointe ({fileNames.length})</span>
+                      </label>
+                      {recapIncludeAttachments && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', paddingLeft: '22px' }}>
+                          {fileNames.slice(0, 6).map((nm, idx) => (
+                            <span
+                              key={`${nm}-${idx}`}
+                              style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '6px', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', color: '#065F46' }}
+                            >
+                              📄 {nm}
+                            </span>
+                          ))}
+                          {fileNames.length > 6 && (
+                            <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>
+                              +{fileNames.length - 6} autre(s) (max 6 pièces jointes / mail)
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {!recapTestSelfOnly && userEmail && userEmail.includes('@') && (
                   <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 600, color: '#0B2D48', cursor: 'pointer' }}>
                     <input

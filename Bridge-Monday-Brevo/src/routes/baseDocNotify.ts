@@ -62,7 +62,7 @@ function buildBaseDocAlertHtml(input: Required<Pick<BaseDocNotifyBody, 'action' 
           <div style="font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:0.04em;color:#C2410C;margin-bottom:6px;">
             Modification apportée
           </div>
-          <div style="font-size:13.5px;line-height:1.55;color:#1B4565;white-space:pre-wrap;">${escapeHtml(input.changeSummary.trim())}</div>
+            <div style="font-size:13.5px;line-height:1.55;color:#1B4565;">${escapeHtml(input.changeSummary.trim()).replace(/\r?\n/g, '<br/>')}</div>
         </div>`
       : '';
 
@@ -93,7 +93,7 @@ function buildBaseDocAlertHtml(input: Required<Pick<BaseDocNotifyBody, 'action' 
       <td align="center">
         <table role="presentation" width="620" cellspacing="0" cellpadding="0" style="max-width:620px;width:100%;background-color:#FFFFFF;border-radius:16px;overflow:hidden;border:1px solid #D7EAF5;">
           <tr>
-            <td style="background:linear-gradient(135deg,#1B4565 0%,#3989B7 65%,#39A9DC 100%);padding:22px 28px;color:#FFFFFF;">
+            <td bgcolor="#1B4565" style="background-color:#1B4565;background-image:linear-gradient(135deg,#1B4565 0%,#3989B7 65%,#39A9DC 100%);padding:22px 28px;color:#FFFFFF;">
               <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#F7AC37;margin-bottom:4px;">
                 GROUPE FACILITY · BASE DOCUMENTAIRE
               </div>
