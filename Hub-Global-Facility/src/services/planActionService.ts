@@ -319,6 +319,7 @@ export function prettifyMondayUserName(rawName: string, email = ''): string {
   if (em.startsWith('mgicquiaud@')) return 'Mélanie Gicquiaud';
   if (em.startsWith('flucas@')) return 'Fiona Lucas';
   if (em.startsWith('cdon@')) return 'Cécilia Don';
+  if (em.startsWith('gtouchet@')) return 'Gaëlle Touchet';
   return n;
 }
 

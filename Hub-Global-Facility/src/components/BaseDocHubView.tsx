@@ -64,6 +64,297 @@ interface MondayEmailContact {
 
 type MailDeliveryMode = 'normal' | 'self_only' | 'silent';
 
+const CHIP_AVATAR_PALETTE = ['#0B2D48', '#0077B6', '#0F766E', '#7E22CE', '#C2410C', '#1D4ED8', '#047857', '#B45309'];
+
+function getChipAvatarColor(label: string): string {
+  let hash = 0;
+  const s = label || 'A';
+  for (let i = 0; i < s.length; i++) hash = (hash * 31 + s.charCodeAt(i)) % 997;
+  return CHIP_AVATAR_PALETTE[hash % CHIP_AVATAR_PALETTE.length];
+}
+
+function getChipInitials(label: string): string {
+  const parts = (label || '?').replace(/@.*/, '').trim().split(/[\s._-]+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return (parts[0] || '?').slice(0, 2).toUpperCase();
+}
+
+function RecipientChipsPicker({
+  emails,
+  mondayUsers,
+  onAddEmail,
+  onRemoveEmail,
+  accentColor = '#39A9DC',
+  placeholder = '+ Ajouter…',
+}: {
+  emails: string[];
+  mondayUsers: MondayEmailContact[];
+  onAddEmail: (email: string, name?: string) => void;
+  onRemoveEmail: (email: string) => void;
+  accentColor?: string;
+  placeholder?: string;
+}) {
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (ev: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(ev.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [open]);
+
+  const userByEmail = useMemo(() => {
+    const map = new Map<string, MondayEmailContact>();
+    mondayUsers.forEach((u) => map.set(u.email.toLowerCase(), u));
+    return map;
+  }, [mondayUsers]);
+
+  const selectedSet = useMemo(() => new Set(emails.map((e) => e.toLowerCase())), [emails]);
+
+  const availableUsers = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return mondayUsers.filter((u) => {
+      if (selectedSet.has(u.email.toLowerCase())) return false;
+      if (!q) return true;
+      return u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
+    });
+  }, [mondayUsers, selectedSet, query]);
+
+  const typedClean = query.trim().toLowerCase();
+  const canAddCustomEmail =
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedClean) && !selectedSet.has(typedClean);
+
+  const handleSelectUser = (u: MondayEmailContact) => {
+    onAddEmail(u.email, u.name);
+    setQuery('');
+  };
+
+  return (
+    <div ref={containerRef} style={{ position: 'relative' }}>
+      <div
+        onClick={() => setOpen(true)}
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: '6px',
+          padding: '6px 10px',
+          borderRadius: '10px',
+          border: `1.5px solid ${open ? accentColor : '#CBD5E1'}`,
+          backgroundColor: '#FFFFFF',
+          minHeight: '40px',
+          cursor: 'text',
+          transition: 'border-color 0.15s ease',
+        }}
+      >
+        {emails.map((em) => {
+          const low = em.toLowerCase();
+          const matched = userByEmail.get(low);
+          const displayLabel = matched ? matched.name : em;
+          const avatarBg = getChipAvatarColor(displayLabel);
+          return (
+            <span
+              key={low}
+              title={em}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '3px 9px 3px 4px',
+                borderRadius: '999px',
+                backgroundColor: '#EBF6FC',
+                border: '1px solid #BAE6FD',
+                color: '#0B2D48',
+                fontSize: '12px',
+                fontWeight: 700,
+              }}
+            >
+              <span
+                style={{
+                  width: '20px',
+                  height: '20px',
+                  borderRadius: '50%',
+                  backgroundColor: avatarBg,
+                  color: '#FFFFFF',
+                  fontSize: '9.5px',
+                  fontWeight: 800,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                {getChipInitials(displayLabel)}
+              </span>
+              <span>{displayLabel}</span>
+              <button
+                type="button"
+                title={`Retirer ${displayLabel}`}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  onRemoveEmail(low);
+                }}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: '#64748B',
+                  cursor: 'pointer',
+                  padding: 0,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                }}
+              >
+                <X size={13} />
+              </button>
+            </span>
+          );
+        })}
+
+        <input
+          type="text"
+          value={query}
+          onFocus={() => setOpen(true)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && query.trim()) {
+              e.preventDefault();
+              if (availableUsers.length > 0 && !canAddCustomEmail) {
+                handleSelectUser(availableUsers[0]);
+              } else if (canAddCustomEmail) {
+                onAddEmail(typedClean);
+                setQuery('');
+              }
+            } else if (e.key === 'Backspace' && !query && emails.length > 0) {
+              onRemoveEmail(emails[emails.length - 1]);
+            }
+          }}
+          placeholder={emails.length > 0 ? placeholder : 'Choisir un collaborateur Monday ou saisir un e-mail…'}
+          style={{
+            flex: '1 1 130px',
+            minWidth: '110px',
+            border: 'none',
+            outline: 'none',
+            fontSize: '12.5px',
+            color: '#0B2D48',
+            backgroundColor: 'transparent',
+            padding: '2px 0',
+          }}
+        />
+      </div>
+
+      {open && (
+        <div
+          style={{
+            marginTop: '4px',
+            borderRadius: '11px',
+            border: `1px solid ${accentColor}`,
+            backgroundColor: '#FFFFFF',
+            boxShadow: '0 10px 26px rgba(11, 45, 72, 0.14)',
+            maxHeight: '195px',
+            overflowY: 'auto',
+            padding: '5px',
+            zIndex: 30,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 8px 6px', fontSize: '10.5px', color: '#64748B', fontWeight: 700 }}>
+            <span>Collaborateurs Monday ({availableUsers.length})</span>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              style={{ border: 'none', background: 'transparent', color: accentColor, fontWeight: 800, fontSize: '11px', cursor: 'pointer', padding: 0 }}
+            >
+              Fermer
+            </button>
+          </div>
+          {availableUsers.length === 0 && !canAddCustomEmail ? (
+            <div style={{ padding: '10px 8px', fontSize: '11.5px', color: '#94A3B8', textAlign: 'center' }}>
+              {query.trim()
+                ? 'Aucun compte Monday trouvé — tapez une adresse e-mail complète + Entrée.'
+                : 'Tous les collaborateurs Monday sont déjà sélectionnés.'}
+            </div>
+          ) : (
+            availableUsers.slice(0, 18).map((u) => (
+              <button
+                key={u.email}
+                type="button"
+                onClick={() => handleSelectUser(u)}
+                style={{
+                  width: '100%',
+                  textAlign: 'left',
+                  padding: '6px 8px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700, color: '#0B2D48', minWidth: 0 }}>
+                  <span
+                    style={{
+                      width: '22px',
+                      height: '22px',
+                      borderRadius: '50%',
+                      backgroundColor: getChipAvatarColor(u.name),
+                      color: '#FFFFFF',
+                      fontSize: '10px',
+                      fontWeight: 800,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {getChipInitials(u.name)}
+                  </span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{u.name}</span>
+                </span>
+                <span style={{ fontSize: '11px', color: '#64748B', flexShrink: 0 }}>{u.email}</span>
+              </button>
+            ))
+          )}
+          {canAddCustomEmail && (
+            <button
+              type="button"
+              onClick={() => {
+                onAddEmail(typedClean);
+                setQuery('');
+              }}
+              style={{
+                width: '100%',
+                textAlign: 'left',
+                padding: '7px 9px',
+                borderRadius: '8px',
+                border: 'none',
+                backgroundColor: '#F0F9FF',
+                color: '#0369A1',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                marginTop: '3px',
+              }}
+            >
+              + Ajouter « {typedClean} » (e-mail externe)
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface BaseDocHubViewProps {
   monday: any;
   userName?: string;
@@ -106,8 +397,7 @@ export default function BaseDocHubView({
   const [createPdfFile, setCreatePdfFile] = useState<File | null>(null);
   const [createTargetServices, setCreateTargetServices] = useState<string[]>(['QSE']);
   const [createSelectedMondayEmails, setCreateSelectedMondayEmails] = useState<string[]>([]);
-  const [createPeopleSearch, setCreatePeopleSearch] = useState('');
-  const [createExtraEmails, setCreateExtraEmails] = useState('');
+  const [createExcludedEmails, setCreateExcludedEmails] = useState<string[]>([]);
   const [createMailMode, setCreateMailMode] = useState<MailDeliveryMode>('normal');
   const [submittingCreate, setSubmittingCreate] = useState(false);
 
@@ -121,7 +411,7 @@ export default function BaseDocHubView({
   const [editPdfFile, setEditPdfFile] = useState<File | null>(null);
   const [editTargetServices, setEditTargetServices] = useState<string[]>([]);
   const [editSelectedMondayEmails, setEditSelectedMondayEmails] = useState<string[]>([]);
-  const [editPeopleSearch, setEditPeopleSearch] = useState('');
+  const [editExcludedEmails, setEditExcludedEmails] = useState<string[]>([]);
   const [editMailMode, setEditMailMode] = useState<MailDeliveryMode>('normal');
   const [submittingEdit, setSubmittingEdit] = useState(false);
 
@@ -140,7 +430,6 @@ export default function BaseDocHubView({
   const [editingDirId, setEditingDirId] = useState<string | null>(null);
   const [dirEmailsDraft, setDirEmailsDraft] = useState('');
   const [dirContactsDraft, setDirContactsDraft] = useState('');
-  const [dirPeopleSearch, setDirPeopleSearch] = useState('');
   const [savingDir, setSavingDir] = useState(false);
 
   const createFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -283,19 +572,26 @@ export default function BaseDocHubView({
   );
 
   const resolveRecipientEmailsForServices = useCallback(
-    (selectedServices: string[], selectedMondayEmails: string[] = [], extraRaw = ''): string[] => {
+    (
+      selectedServices: string[],
+      extraEmails: string[] = [],
+      excludedEmails: string[] = []
+    ): string[] => {
+      const excluded = new Set(excludedEmails.map((e) => e.trim().toLowerCase()));
       const set = new Set<string>();
       const wanted = new Set(selectedServices.map((s) => s.toLowerCase()));
       for (const row of directory) {
         if (wanted.has(row.serviceName.toLowerCase())) {
-          row.emails.forEach((e) => set.add(e));
+          row.emails.forEach((e) => {
+            const low = e.trim().toLowerCase();
+            if (low.includes('@') && !excluded.has(low)) set.add(low);
+          });
         }
       }
-      selectedMondayEmails.forEach((e) => {
+      extraEmails.forEach((e) => {
         const c = e.trim().toLowerCase();
-        if (c.includes('@')) set.add(c);
+        if (c.includes('@') && !excluded.has(c)) set.add(c);
       });
-      parseEmailsList(extraRaw).forEach((e) => set.add(e));
       return Array.from(set);
     },
     [directory]
@@ -308,14 +604,18 @@ export default function BaseDocHubView({
     if (createMailMode === 'self_only') {
       return normalizedSelfEmail && normalizedSelfEmail.includes('@') ? [normalizedSelfEmail] : [];
     }
-    return resolveRecipientEmailsForServices(createTargetServices, createSelectedMondayEmails, createExtraEmails);
+    return resolveRecipientEmailsForServices(
+      createTargetServices,
+      createSelectedMondayEmails,
+      createExcludedEmails
+    );
   }, [
     createMailMode,
     normalizedSelfEmail,
     resolveRecipientEmailsForServices,
     createTargetServices,
     createSelectedMondayEmails,
-    createExtraEmails,
+    createExcludedEmails,
   ]);
 
   const selectedEditDoc = useMemo(
@@ -328,37 +628,71 @@ export default function BaseDocHubView({
     if (editMailMode === 'self_only') {
       return normalizedSelfEmail && normalizedSelfEmail.includes('@') ? [normalizedSelfEmail] : [];
     }
-    return resolveRecipientEmailsForServices(editTargetServices, editSelectedMondayEmails);
-  }, [editMailMode, normalizedSelfEmail, resolveRecipientEmailsForServices, editTargetServices, editSelectedMondayEmails]);
+    return resolveRecipientEmailsForServices(
+      editTargetServices,
+      editSelectedMondayEmails,
+      editExcludedEmails
+    );
+  }, [
+    editMailMode,
+    normalizedSelfEmail,
+    resolveRecipientEmailsForServices,
+    editTargetServices,
+    editSelectedMondayEmails,
+    editExcludedEmails,
+  ]);
 
-  const toggleMondayUserInDirectoryDraft = (u: MondayEmailContact) => {
-    const currentEmails = parseEmailsList(dirEmailsDraft);
-    const currentNames = dirContactsDraft
-      .split(/[,;\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const has = currentEmails.includes(u.email);
-    if (has) {
-      const nextEmails = currentEmails.filter((e) => e !== u.email);
-      const nextNames = currentNames.filter((n) => n.toLowerCase() !== u.name.toLowerCase());
-      setDirEmailsDraft(nextEmails.join('\n'));
-      setDirContactsDraft(nextNames.join(', '));
-    } else {
-      const nextEmails = [...currentEmails, u.email];
-      const nextNames = currentNames.some((n) => n.toLowerCase() === u.name.toLowerCase())
-        ? currentNames
-        : [...currentNames, u.name];
-      setDirEmailsDraft(nextEmails.join('\n'));
-      setDirContactsDraft(nextNames.join(', '));
+  const handleToggleServiceWithExclusions = (
+    currentServices: string[],
+    setServices: React.Dispatch<React.SetStateAction<string[]>>,
+    setExcluded: React.Dispatch<React.SetStateAction<string[]>>,
+    serviceName: string
+  ) => {
+    const isRemoving = currentServices.includes(serviceName);
+    setServices(
+      isRemoving
+        ? currentServices.filter((s) => s !== serviceName)
+        : [...currentServices, serviceName]
+    );
+    if (!isRemoving) {
+      const row = directory.find((r) => r.serviceName.toLowerCase() === serviceName.toLowerCase());
+      if (row) {
+        const rowSet = new Set(row.emails.map((e) => e.toLowerCase()));
+        setExcluded((prev) => prev.filter((e) => !rowSet.has(e.toLowerCase())));
+      }
     }
   };
 
-  const filterMondayUsersByQuery = (query: string) => {
-    const q = query.trim().toLowerCase();
-    if (!q) return mondayUsers;
-    return mondayUsers.filter(
-      (u) => u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)
-    );
+  const handleAddDirectoryEmail = (email: string, name?: string) => {
+    const cleanEm = email.trim().toLowerCase();
+    if (!cleanEm) return;
+    const currentEmails = parseEmailsList(dirEmailsDraft);
+    if (!currentEmails.includes(cleanEm)) {
+      setDirEmailsDraft([...currentEmails, cleanEm].join('\n'));
+    }
+    if (name) {
+      const currentNames = dirContactsDraft
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!currentNames.some((n) => n.toLowerCase() === name.toLowerCase())) {
+        setDirContactsDraft([...currentNames, name].join(', '));
+      }
+    }
+  };
+
+  const handleRemoveDirectoryEmail = (email: string) => {
+    const cleanEm = email.trim().toLowerCase();
+    const matched = mondayUsers.find((u) => u.email.toLowerCase() === cleanEm);
+    const nextEmails = parseEmailsList(dirEmailsDraft).filter((e) => e !== cleanEm);
+    setDirEmailsDraft(nextEmails.join('\n'));
+    if (matched) {
+      const nextNames = dirContactsDraft
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter((n) => n && n.toLowerCase() !== matched.name.toLowerCase());
+      setDirContactsDraft(nextNames.join(', '));
+    }
   };
 
   const detailDoc = useMemo(
@@ -377,8 +711,7 @@ export default function BaseDocHubView({
     setCreatePdfFile(null);
     setCreateTargetServices(['QSE']);
     setCreateSelectedMondayEmails([]);
-    setCreatePeopleSearch('');
-    setCreateExtraEmails('');
+    setCreateExcludedEmails([]);
     setCreateMailMode('normal');
     setShowCreateModal(true);
   };
@@ -398,7 +731,7 @@ export default function BaseDocHubView({
     setEditChangeSummary('');
     setEditPdfFile(null);
     setEditSelectedMondayEmails([]);
-    setEditPeopleSearch('');
+    setEditExcludedEmails([]);
     setEditMailMode('normal');
     if (preselected) {
       setSelectedEditDocId(preselected.id);
@@ -440,8 +773,7 @@ export default function BaseDocHubView({
     if (
       createMailMode === 'normal' &&
       createTargetServices.length === 0 &&
-      createSelectedMondayEmails.length === 0 &&
-      parseEmailsList(createExtraEmails).length === 0
+      createRecipientEmails.length === 0
     ) {
       notify('err', 'Sélectionnez au moins un service ou un destinataire (ou passez en Mode test / Sans e-mail à l’Étape 8).');
       return;
@@ -1158,98 +1490,20 @@ export default function BaseDocHubView({
                   </div>
 
                   {isEditing ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {mondayUsers.length > 0 && (
-                        <div style={{ backgroundColor: '#F4F9FC', border: '1px solid #CFE3F0', borderRadius: '10px', padding: '9px 10px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '6px' }}>
-                            <span style={{ fontSize: '11px', fontWeight: 800, color: '#1B4565' }}>
-                              👥 Collaborateurs Monday ({mondayUsers.length}) — clic pour ajouter/retirer
-                            </span>
-                          </div>
-                          <input
-                            type="text"
-                            value={dirPeopleSearch}
-                            onChange={(e) => setDirPeopleSearch(e.target.value)}
-                            placeholder="Filtrer un nom ou e-mail Monday..."
-                            style={{
-                              width: '100%',
-                              boxSizing: 'border-box',
-                              padding: '5px 8px',
-                              borderRadius: '7px',
-                              border: '1px solid #B8DCF0',
-                              fontSize: '11.5px',
-                              marginBottom: '6px',
-                              backgroundColor: '#FFFFFF',
-                            }}
-                          />
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', maxHeight: '115px', overflowY: 'auto' }}>
-                            {filterMondayUsersByQuery(dirPeopleSearch).map((u) => {
-                              const selected = parseEmailsList(dirEmailsDraft).includes(u.email);
-                              return (
-                                <button
-                                  key={u.email}
-                                  type="button"
-                                  onClick={() => toggleMondayUserInDirectoryDraft(u)}
-                                  title={u.email}
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '4px',
-                                    padding: '4px 8px',
-                                    borderRadius: '999px',
-                                    border: `1.5px solid ${selected ? '#39A9DC' : '#CFE3F0'}`,
-                                    backgroundColor: selected ? '#39A9DC' : '#FFFFFF',
-                                    color: selected ? '#FFFFFF' : '#1B4565',
-                                    fontSize: '11px',
-                                    fontWeight: 700,
-                                    cursor: 'pointer',
-                                  }}
-                                >
-                                  {selected && <Check size={11} strokeWidth={3} />}
-                                  <span>{u.name}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
+                      <div>
+                        <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7', marginBottom: '5px' }}>
+                          Personne(s) concernée(s) ({parseEmailsList(dirEmailsDraft).length})
                         </div>
-                      )}
-                      <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#3989B7' }}>
-                        Noms des contacts
-                        <input
-                          type="text"
-                          value={dirContactsDraft}
-                          onChange={(e) => setDirContactsDraft(e.target.value)}
-                          placeholder="Ex : Fiona Lucas, Laurent Guillou"
-                          style={{
-                            width: '100%',
-                            boxSizing: 'border-box',
-                            marginTop: '4px',
-                            padding: '7px 10px',
-                            borderRadius: '8px',
-                            border: '1px solid #B8DCF0',
-                            fontSize: '12.5px',
-                          }}
+                        <RecipientChipsPicker
+                          emails={parseEmailsList(dirEmailsDraft)}
+                          mondayUsers={mondayUsers}
+                          onAddEmail={handleAddDirectoryEmail}
+                          onRemoveEmail={handleRemoveDirectoryEmail}
+                          accentColor="#39A9DC"
+                          placeholder="+ Ajouter…"
                         />
-                      </label>
-                      <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#3989B7' }}>
-                        Adresses e-mail (1 par ligne ou séparées par virgule)
-                        <textarea
-                          rows={3}
-                          value={dirEmailsDraft}
-                          onChange={(e) => setDirEmailsDraft(e.target.value)}
-                          placeholder="prenom.nom@groupefacility.fr"
-                          style={{
-                            width: '100%',
-                            boxSizing: 'border-box',
-                            marginTop: '4px',
-                            padding: '7px 10px',
-                            borderRadius: '8px',
-                            border: '1px solid #B8DCF0',
-                            fontSize: '12.5px',
-                            fontFamily: 'inherit',
-                          }}
-                        />
-                      </label>
+                      </div>
                       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                         <button
                           type="button"
@@ -1322,7 +1576,6 @@ export default function BaseDocHubView({
                               setEditingDirId(row.itemId);
                               setDirEmailsDraft(row.rawEmailsText);
                               setDirContactsDraft(row.contactsLabel);
-                              setDirPeopleSearch('');
                             }}
                             style={{
                               display: 'inline-flex',
@@ -2047,7 +2300,14 @@ export default function BaseDocHubView({
                       <button
                         key={sv}
                         type="button"
-                        onClick={() => toggleServiceSelection(createTargetServices, setCreateTargetServices, sv)}
+                        onClick={() =>
+                          handleToggleServiceWithExclusions(
+                            createTargetServices,
+                            setCreateTargetServices,
+                            setCreateExcludedEmails,
+                            sv
+                          )
+                        }
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
@@ -2087,143 +2347,75 @@ export default function BaseDocHubView({
                   })}
                 </div>
 
-                {/* Choix rapide du mode d'envoi mail (pratique en période de test) */}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '10px' }}>
-                  {(
-                    [
-                      { id: 'normal' as MailDeliveryMode, label: '📧 Alerter les destinataires sélectionnés', color: '#39A9DC', bg: '#EBF6FC' },
-                      ...(normalizedSelfEmail.includes('@')
-                        ? [{ id: 'self_only' as MailDeliveryMode, label: `🧪 Mode test : envoyer uniquement à moi (${normalizedSelfEmail})`, color: '#D66927', bg: '#FFF4EB' }]
-                        : []),
-                      { id: 'silent' as MailDeliveryMode, label: '🔕 Créer sans envoyer de mail', color: '#64748B', bg: '#F1F5F9' },
-                    ]
-                  ).map((mode) => {
-                    const active = createMailMode === mode.id;
-                    return (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        onClick={() => setCreateMailMode(mode.id)}
-                        style={{
-                          padding: '6px 10px',
-                          borderRadius: '8px',
-                          border: `1.5px solid ${active ? mode.color : '#DCEBF5'}`,
-                          backgroundColor: active ? mode.bg : '#FFFFFF',
-                          color: active ? '#1B4565' : '#64748B',
-                          fontSize: '11.5px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {mode.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Sélecteur rapide des comptes Monday (avec leurs e-mails) */}
-                {createMailMode === 'normal' && mondayUsers.length > 0 && (
-                  <div style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '10px', backgroundColor: '#F8FBFE', border: '1px solid #DCEBF5' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#1B4565' }}>
-                        👥 Ajouter des collaborateurs Monday ({mondayUsers.length} comptes avec e-mail)
+                {/* Personne(s) alertée(s) par mail : champ à puces propre (ajout / suppression 1 clic) */}
+                <div style={{ marginTop: '12px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <Mail size={13} color="#39A9DC" />
+                      <span>
+                        Destinataires alertés par mail ({createRecipientEmails.length})
                       </span>
-                      <input
-                        type="text"
-                        value={createPeopleSearch}
-                        onChange={(e) => setCreatePeopleSearch(e.target.value)}
-                        placeholder="Filtrer nom ou e-mail..."
-                        style={{
-                          padding: '4px 8px',
-                          borderRadius: '7px',
-                          border: '1px solid #CFE3F0',
-                          fontSize: '11.5px',
-                          color: '#1B4565',
-                          width: '185px',
-                          backgroundColor: '#FFFFFF',
-                        }}
-                      />
-                    </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', maxHeight: '96px', overflowY: 'auto' }}>
-                      {filterMondayUsersByQuery(createPeopleSearch).map((u) => {
-                        const selected = createSelectedMondayEmails.includes(u.email);
+                    </span>
+                    <div style={{ display: 'inline-flex', gap: '3px', padding: '2px', borderRadius: '8px', backgroundColor: '#F1F5F9' }}>
+                      {(
+                        [
+                          { id: 'normal' as MailDeliveryMode, label: 'Normal' },
+                          ...(normalizedSelfEmail.includes('@')
+                            ? [{ id: 'self_only' as MailDeliveryMode, label: '🧪 Moi seul (test)' }]
+                            : []),
+                          { id: 'silent' as MailDeliveryMode, label: '🔕 Sans mail' },
+                        ]
+                      ).map((mode) => {
+                        const active = createMailMode === mode.id;
                         return (
                           <button
-                            key={u.email}
+                            key={mode.id}
                             type="button"
-                            onClick={() =>
-                              setCreateSelectedMondayEmails((prev) =>
-                                prev.includes(u.email) ? prev.filter((x) => x !== u.email) : [...prev, u.email]
-                              )
-                            }
-                            title={u.email}
+                            onClick={() => setCreateMailMode(mode.id)}
                             style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              padding: '4px 9px',
-                              borderRadius: '999px',
-                              border: `1.5px solid ${selected ? '#39A9DC' : '#CFE3F0'}`,
-                              backgroundColor: selected ? '#39A9DC' : '#FFFFFF',
-                              color: selected ? '#FFFFFF' : '#1B4565',
-                              fontSize: '11.5px',
-                              fontWeight: 700,
+                              padding: '4px 8px',
+                              borderRadius: '6px',
+                              border: 'none',
+                              backgroundColor: active ? (mode.id === 'self_only' ? '#FFF7ED' : '#FFFFFF') : 'transparent',
+                              color: active ? (mode.id === 'self_only' ? '#C2410C' : '#0B2D48') : '#64748B',
+                              fontSize: '11px',
+                              fontWeight: 800,
                               cursor: 'pointer',
+                              boxShadow: active ? '0 1px 2px rgba(11,45,72,0.08)' : 'none',
                             }}
                           >
-                            {selected && <Check size={11} strokeWidth={3} />}
-                            <span>{u.name}</span>
-                            <span style={{ opacity: 0.72, fontSize: '10.5px' }}>({u.email})</span>
+                            {mode.label}
                           </button>
                         );
                       })}
                     </div>
                   </div>
-                )}
 
-                {createMailMode === 'normal' && (
-                  <div style={{ marginTop: '8px' }}>
-                    <input
-                      type="text"
-                      value={createExtraEmails}
-                      onChange={(e) => setCreateExtraEmails(e.target.value)}
-                      placeholder="Optionnel : autre(s) e-mail(s) hors Monday (séparés par virgule)"
-                      style={{
-                        width: '100%',
-                        boxSizing: 'border-box',
-                        padding: '7px 10px',
-                        borderRadius: '8px',
-                        border: '1px solid #CFE3F0',
-                        fontSize: '12px',
-                        color: '#1B4565',
+                  {createMailMode === 'normal' ? (
+                    <RecipientChipsPicker
+                      emails={createRecipientEmails}
+                      mondayUsers={mondayUsers}
+                      accentColor="#39A9DC"
+                      placeholder="+ Ajouter…"
+                      onAddEmail={(em) => {
+                        const low = em.toLowerCase();
+                        setCreateExcludedEmails((prev) => prev.filter((x) => x !== low));
+                        setCreateSelectedMondayEmails((prev) => (prev.includes(low) ? prev : [...prev, low]));
+                      }}
+                      onRemoveEmail={(em) => {
+                        const low = em.toLowerCase();
+                        setCreateSelectedMondayEmails((prev) => prev.filter((x) => x !== low));
+                        setCreateExcludedEmails((prev) => (prev.includes(low) ? prev : [...prev, low]));
                       }}
                     />
-                  </div>
-                )}
-
-                <div
-                  style={{
-                    marginTop: '8px',
-                    padding: '9px 12px',
-                    borderRadius: '9px',
-                    backgroundColor: createMailMode === 'self_only' ? '#FFF7ED' : '#F8FBFE',
-                    border: `1px solid ${createMailMode === 'self_only' ? '#FDBA74' : '#DCEBF5'}`,
-                    fontSize: '11.5px',
-                    color: createMailMode === 'self_only' ? '#C2410C' : '#3989B7',
-                  }}
-                >
-                  <Mail size={13} style={{ verticalAlign: '-2px', marginRight: '5px' }} />
-                  {createMailMode === 'silent' ? (
-                    <strong>Aucun e-mail ne sera envoyé</strong>
                   ) : createMailMode === 'self_only' ? (
-                    <>
-                      <strong>🧪 Mode test actif — alerte envoyée uniquement à :</strong> {createRecipientEmails.join(', ') || 'Aucun'}
-                    </>
+                    <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#FFF7ED', border: '1.5px solid #FDBA74', fontSize: '12px', fontWeight: 700, color: '#C2410C' }}>
+                      🧪 Mode test actif : les services cochés sont bien enregistrés sur Monday, mais l’alerte mail partira <strong>uniquement vers {normalizedSelfEmail}</strong>.
+                    </div>
                   ) : (
-                    <>
-                      <strong>{createRecipientEmails.length} destinataire(s) alerté(s) par mail :</strong>{' '}
-                      {createRecipientEmails.length > 0 ? createRecipientEmails.join(', ') : 'Aucun'}
-                    </>
+                    <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', fontSize: '12px', fontWeight: 600, color: '#64748B' }}>
+                      🔕 Aucun e-mail ne sera envoyé — le document sera uniquement créé et renommé sur Monday.
+                    </div>
                   )}
                 </div>
               </section>
@@ -2546,7 +2738,14 @@ export default function BaseDocHubView({
                           <button
                             key={sv}
                             type="button"
-                            onClick={() => toggleServiceSelection(editTargetServices, setEditTargetServices, sv)}
+                            onClick={() =>
+                              handleToggleServiceWithExclusions(
+                                editTargetServices,
+                                setEditTargetServices,
+                                setEditExcludedEmails,
+                                sv
+                              )
+                            }
                             style={{
                               display: 'inline-flex',
                               alignItems: 'center',
@@ -2567,102 +2766,72 @@ export default function BaseDocHubView({
                         );
                       })}
                     </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
-                      {(
-                        [
-                          { id: 'normal' as MailDeliveryMode, label: '📧 Diffusion normale', color: '#D66927', bg: '#FFF4EB' },
-                          ...(normalizedSelfEmail.includes('@')
-                            ? [{ id: 'self_only' as MailDeliveryMode, label: `🧪 Mode test : moi uniquement`, color: '#D66927', bg: '#FFF7ED' }]
-                            : []),
-                          { id: 'silent' as MailDeliveryMode, label: '🔕 Sans e-mail', color: '#64748B', bg: '#F1F5F9' },
-                        ]
-                      ).map((mode) => {
-                        const active = editMailMode === mode.id;
-                        return (
-                          <button
-                            key={mode.id}
-                            type="button"
-                            onClick={() => setEditMailMode(mode.id)}
-                            style={{
-                              padding: '5px 9px',
-                              borderRadius: '8px',
-                              border: `1.5px solid ${active ? mode.color : '#DCEBF5'}`,
-                              backgroundColor: active ? mode.bg : '#FFFFFF',
-                              color: active ? '#1B4565' : '#64748B',
-                              fontSize: '11.5px',
-                              fontWeight: 800,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {mode.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {editMailMode === 'normal' && mondayUsers.length > 0 && (
-                      <div style={{ marginTop: '8px', padding: '8px 10px', borderRadius: '9px', backgroundColor: '#F8FBFE', border: '1px solid #DCEBF5' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '5px', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '11px', fontWeight: 800, color: '#1B4565' }}>
-                            👥 + Collaborateurs Monday
-                          </span>
-                          <input
-                            type="text"
-                            value={editPeopleSearch}
-                            onChange={(e) => setEditPeopleSearch(e.target.value)}
-                            placeholder="Filtrer nom ou e-mail..."
-                            style={{ padding: '3px 7px', borderRadius: '6px', border: '1px solid #CFE3F0', fontSize: '11px', width: '165px', backgroundColor: '#FFFFFF' }}
-                          />
-                        </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', maxHeight: '82px', overflowY: 'auto' }}>
-                          {filterMondayUsersByQuery(editPeopleSearch).map((u) => {
-                            const selected = editSelectedMondayEmails.includes(u.email);
+                    <div style={{ marginTop: '10px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                          <Mail size={13} color="#D66927" />
+                          <span>Destinataires alertés ({editRecipientEmails.length})</span>
+                        </span>
+                        <div style={{ display: 'inline-flex', gap: '3px', padding: '2px', borderRadius: '8px', backgroundColor: '#F1F5F9' }}>
+                          {(
+                            [
+                              { id: 'normal' as MailDeliveryMode, label: 'Normal' },
+                              ...(normalizedSelfEmail.includes('@')
+                                ? [{ id: 'self_only' as MailDeliveryMode, label: '🧪 Moi seul (test)' }]
+                                : []),
+                              { id: 'silent' as MailDeliveryMode, label: '🔕 Sans mail' },
+                            ]
+                          ).map((mode) => {
+                            const active = editMailMode === mode.id;
                             return (
                               <button
-                                key={u.email}
+                                key={mode.id}
                                 type="button"
-                                onClick={() =>
-                                  setEditSelectedMondayEmails((prev) =>
-                                    prev.includes(u.email) ? prev.filter((x) => x !== u.email) : [...prev, u.email]
-                                  )
-                                }
-                                title={u.email}
+                                onClick={() => setEditMailMode(mode.id)}
                                 style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '4px',
-                                  padding: '3px 8px',
-                                  borderRadius: '999px',
-                                  border: `1.5px solid ${selected ? '#D66927' : '#CFE3F0'}`,
-                                  backgroundColor: selected ? '#D66927' : '#FFFFFF',
-                                  color: selected ? '#FFFFFF' : '#1B4565',
+                                  padding: '4px 8px',
+                                  borderRadius: '6px',
+                                  border: 'none',
+                                  backgroundColor: active ? (mode.id === 'self_only' ? '#FFF7ED' : '#FFFFFF') : 'transparent',
+                                  color: active ? (mode.id === 'self_only' ? '#C2410C' : '#0B2D48') : '#64748B',
                                   fontSize: '11px',
-                                  fontWeight: 700,
+                                  fontWeight: 800,
                                   cursor: 'pointer',
+                                  boxShadow: active ? '0 1px 2px rgba(11,45,72,0.08)' : 'none',
                                 }}
                               >
-                                {selected && <Check size={10} strokeWidth={3} />}
-                                <span>{u.name}</span>
+                                {mode.label}
                               </button>
                             );
                           })}
                         </div>
                       </div>
-                    )}
 
-                    <div style={{ marginTop: '8px', fontSize: '11.5px', color: editMailMode === 'self_only' ? '#C2410C' : '#3989B7', backgroundColor: editMailMode === 'self_only' ? '#FFF7ED' : '#F8FBFE', padding: '8px 11px', borderRadius: '8px', border: `1px solid ${editMailMode === 'self_only' ? '#FDBA74' : '#DCEBF5'}` }}>
-                      <Mail size={13} style={{ verticalAlign: '-2px', marginRight: '5px' }} />
-                      {editMailMode === 'silent' ? (
-                        <strong>Aucun e-mail ne sera envoyé</strong>
+                      {editMailMode === 'normal' ? (
+                        <RecipientChipsPicker
+                          emails={editRecipientEmails}
+                          mondayUsers={mondayUsers}
+                          accentColor="#D66927"
+                          placeholder="+ Ajouter…"
+                          onAddEmail={(em) => {
+                            const low = em.toLowerCase();
+                            setEditExcludedEmails((prev) => prev.filter((x) => x !== low));
+                            setEditSelectedMondayEmails((prev) => (prev.includes(low) ? prev : [...prev, low]));
+                          }}
+                          onRemoveEmail={(em) => {
+                            const low = em.toLowerCase();
+                            setEditSelectedMondayEmails((prev) => prev.filter((x) => x !== low));
+                            setEditExcludedEmails((prev) => (prev.includes(low) ? prev : [...prev, low]));
+                          }}
+                        />
+                      ) : editMailMode === 'self_only' ? (
+                        <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#FFF7ED', border: '1.5px solid #FDBA74', fontSize: '12px', fontWeight: 700, color: '#C2410C' }}>
+                          🧪 Mode test actif : l’alerte de révision partira <strong>uniquement vers {normalizedSelfEmail}</strong>.
+                        </div>
                       ) : (
-                        <>
-                          <strong>
-                            {editMailMode === 'self_only'
-                              ? '🧪 Mode test — envoyé uniquement à :'
-                              : `${editRecipientEmails.length} destinataire(s) :`}
-                          </strong>{' '}
-                          {editRecipientEmails.length > 0 ? editRecipientEmails.join(', ') : 'Aucun'}
-                        </>
+                        <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', fontSize: '12px', fontWeight: 600, color: '#64748B' }}>
+                          🔕 Aucun e-mail ne sera envoyé.
+                        </div>
                       )}
                     </div>
                   </section>
