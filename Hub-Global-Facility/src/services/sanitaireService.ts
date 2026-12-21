@@ -439,8 +439,19 @@ export async function sendSanitaireEndOfTourReport(params: {
   secteurs: string[];
   saison: string;
   salarie: string;
+  creneau?: '' | 'Matin' | 'Après-midi';
+  tourStartTime?: string;
   toEmail?: string;
-}): Promise<{ sentReports: Array<{ secteur: string; toEmail: string; done: number; total: number; anomalies: number }> }> {
+}): Promise<{
+  sentReports: Array<{
+    secteur: string;
+    toEmail: string;
+    done: number;
+    total: number;
+    anomalies: number;
+    creneau?: string;
+  }>;
+}> {
   const resp = await bridgeFetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/tour/report`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -524,6 +535,11 @@ export interface SanitaireAgentsPayload {
   companyActiveAgents: string[];
 }
 
+export interface SectorMarketConfig {
+  days: DayKey[];
+  note: string;
+}
+
 export interface SanitaireTourConfig {
   customSectors: string[];
   sectorDayDirections: Record<string, Partial<Record<DayKey, TourDirection>>>;
@@ -533,8 +549,20 @@ export interface SanitaireTourConfig {
   formConfig: SanitaireFormConfig;
   sectorFormConfig?: Record<string, SanitaireFormConfig>;
   siteFormConfig?: Record<string, SanitaireFormConfig>;
+  generalInstructions?: string;
+  trainingUrl?: string;
+  trainingLabel?: string;
+  sectorMarketDays?: Record<string, SectorMarketConfig>;
   updatedAt: string;
   updatedBy?: string;
+}
+
+export function matchesSanitaireCreneau(siteCreneau: string, selectedCreneau: 'all' | 'Matin' | 'Après-midi'): boolean {
+  if (selectedCreneau === 'all') return true;
+  const sc = String(siteCreneau || '').trim().toLowerCase();
+  if (!sc) return true;
+  if (selectedCreneau === 'Matin') return sc.includes('matin');
+  return sc.includes('apr');
 }
 
 export async function fetchSanitaireAgentsConfig(): Promise<SanitaireAgentsPayload> {
@@ -597,6 +625,10 @@ export async function saveSanitaireTourConfig(patch: {
   formConfig?: SanitaireFormConfig;
   sectorFormConfig?: Record<string, SanitaireFormConfig>;
   siteFormConfig?: Record<string, SanitaireFormConfig>;
+  generalInstructions?: string;
+  trainingUrl?: string;
+  trainingLabel?: string;
+  sectorMarketDays?: Record<string, SectorMarketConfig>;
   updatedBy?: string;
 }): Promise<SanitaireTourConfig> {
   const resp = await bridgeFetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/config`, {

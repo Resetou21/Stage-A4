@@ -189,6 +189,11 @@ export const DEFAULT_FORM_CONFIG: SanitaireFormConfig = {
   showTop6: true,
 };
 
+export interface SectorMarketConfig {
+  days: DayKey[];
+  note: string;
+}
+
 export interface SanitaireTourConfig {
   customSectors: string[];
   sectorDayDirections: Record<string, Partial<Record<DayKey, TourDirection>>>;
@@ -198,6 +203,10 @@ export interface SanitaireTourConfig {
   formConfig: SanitaireFormConfig;
   sectorFormConfig: Record<string, SanitaireFormConfig>;
   siteFormConfig: Record<string, SanitaireFormConfig>;
+  generalInstructions: string;
+  trainingUrl: string;
+  trainingLabel: string;
+  sectorMarketDays: Record<string, SectorMarketConfig>;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -210,6 +219,8 @@ const DEFAULT_AGENTS_CONFIG: SanitaireAgentsConfig = {
   updatedAt: '',
 };
 
+const DEFAULT_TRAINING_LABEL = '🎓 Accès formation & mémo qualité';
+
 const DEFAULT_TOUR_CONFIG: SanitaireTourConfig = {
   customSectors: [],
   sectorDayDirections: {},
@@ -219,6 +230,10 @@ const DEFAULT_TOUR_CONFIG: SanitaireTourConfig = {
   formConfig: { ...DEFAULT_FORM_CONFIG },
   sectorFormConfig: {},
   siteFormConfig: {},
+  generalInstructions: '',
+  trainingUrl: '',
+  trainingLabel: DEFAULT_TRAINING_LABEL,
+  sectorMarketDays: {},
   updatedAt: '',
 };
 
@@ -334,6 +349,37 @@ function resolveFormConfigForSite(
   return { formConfig: cfg.formConfig || DEFAULT_FORM_CONFIG, source: 'global' };
 }
 
+const VALID_DAY_KEYS_SET = new Set<DayKey>(['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim']);
+
+function sanitizeSafeHttpUrl(raw: unknown): string {
+  const s = String(raw || '').trim().slice(0, 600);
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return '';
+}
+
+function normalizeSectorMarketDays(raw: any): Record<string, SectorMarketConfig> {
+  const out: Record<string, SectorMarketConfig> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const cleanKey = String(k || '').trim();
+    if (!cleanKey || !v || typeof v !== 'object') continue;
+    const rawDays = Array.isArray((v as any).days) ? (v as any).days : [];
+    const days = Array.from(
+      new Set<DayKey>(
+        rawDays
+          .map((d: unknown) => String(d || '').trim().toLowerCase() as DayKey)
+          .filter((d: DayKey) => VALID_DAY_KEYS_SET.has(d))
+      )
+    );
+    const note = String((v as any).note || '').trim().slice(0, 500);
+    if (days.length > 0 || note) {
+      out[cleanKey] = { days, note };
+    }
+  }
+  return out;
+}
+
 async function loadTourConfig(): Promise<SanitaireTourConfig> {
   const st = getStorage();
   if (st) {
@@ -357,6 +403,10 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
           formConfig: normalizeFormConfig(raw.formConfig),
           sectorFormConfig: normalizeFormConfigMap(raw.sectorFormConfig, false),
           siteFormConfig: normalizeFormConfigMap(raw.siteFormConfig, true),
+          generalInstructions: String(raw.generalInstructions || '').trim().slice(0, 1200),
+          trainingUrl: sanitizeSafeHttpUrl(raw.trainingUrl),
+          trainingLabel: String(raw.trainingLabel || '').trim().slice(0, 120) || DEFAULT_TRAINING_LABEL,
+          sectorMarketDays: normalizeSectorMarketDays(raw.sectorMarketDays),
           updatedAt: String(raw.updatedAt || ''),
           updatedBy: raw.updatedBy ? String(raw.updatedBy) : undefined,
         };
@@ -373,6 +423,7 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
       formConfig: normalizeFormConfig(null),
       sectorFormConfig: {},
       siteFormConfig: {},
+      sectorMarketDays: {},
     }
   );
 }
@@ -658,6 +709,35 @@ function getTop6ForSector(cfg: SanitaireTourConfig, secteur: string): string[] {
   const custom = cfg.sectorTop6?.[secteur];
   if (Array.isArray(custom) && custom.length > 0) return custom;
   return cfg.defaultTop6.length > 0 ? cfg.defaultTop6 : TOP_6_PRIORITIES;
+}
+
+export function getMarketInfoForSectorDay(
+  cfg: Pick<SanitaireTourConfig, 'sectorMarketDays'>,
+  secteur: string,
+  dayKey: DayKey
+): { isMarketDay: boolean; note: string } | null {
+  const entry = cfg.sectorMarketDays?.[secteur];
+  if (!entry || !Array.isArray(entry.days) || !entry.days.includes(dayKey)) {
+    return null;
+  }
+  return {
+    isMarketDay: true,
+    note: String(entry.note || '').trim(),
+  };
+}
+
+export function matchesSiteCreneau(siteCreneau: string, selectedCreneau: string): boolean {
+  const sel = String(selectedCreneau || '').trim().toLowerCase();
+  if (!sel || sel === 'all' || sel.includes('toute')) return true;
+  const site = String(siteCreneau || '').trim().toLowerCase();
+  if (!site) return true;
+  if (sel.includes('matin') && !sel.includes('apr')) {
+    return site.includes('matin');
+  }
+  if (sel.includes('apr')) {
+    return site.includes('apr');
+  }
+  return true;
 }
 
 function getYesterdayIso(isoDate: string): string {
@@ -1008,6 +1088,24 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
         ? normalizeFormConfigMap(body.siteFormConfig, true)
         : prev.siteFormConfig || {};
 
+    const generalInstructions =
+      body.generalInstructions !== undefined
+        ? String(body.generalInstructions || '').trim().slice(0, 1200)
+        : prev.generalInstructions || '';
+
+    const trainingUrl =
+      body.trainingUrl !== undefined ? sanitizeSafeHttpUrl(body.trainingUrl) : prev.trainingUrl || '';
+
+    const trainingLabel =
+      body.trainingLabel !== undefined
+        ? String(body.trainingLabel || '').trim().slice(0, 120) || DEFAULT_TRAINING_LABEL
+        : prev.trainingLabel || DEFAULT_TRAINING_LABEL;
+
+    const sectorMarketDays =
+      body.sectorMarketDays && typeof body.sectorMarketDays === 'object'
+        ? normalizeSectorMarketDays(body.sectorMarketDays)
+        : prev.sectorMarketDays || {};
+
     const nextCfg: SanitaireTourConfig = {
       customSectors,
       sectorDayDirections,
@@ -1017,6 +1115,10 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
       formConfig,
       sectorFormConfig,
       siteFormConfig,
+      generalInstructions,
+      trainingUrl,
+      trainingLabel,
+      sectorMarketDays,
       updatedAt: new Date().toISOString(),
       updatedBy: body.updatedBy ? String(body.updatedBy).trim() : prev.updatedBy,
     };
@@ -1053,9 +1155,12 @@ sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: 
     const allSectors = Array.from(new Set([...sites.map((s) => s.secteur), ...tourConfig.customSectors]));
     const todayDirectionsBySector: Record<string, TourDirection> = {};
     const todayStartCodesBySector: Record<string, string> = {};
+    const todayMarketBySector: Record<string, { isMarketDay: boolean; note: string }> = {};
     for (const sec of allSectors) {
       todayDirectionsBySector[sec] = getDirectionForSectorDay(tourConfig, sec, dayKey);
       todayStartCodesBySector[sec] = getStartCodeForSectorDay(tourConfig, sec, dayKey);
+      const mInfo = getMarketInfoForSectorDay(tourConfig, sec, dayKey);
+      if (mInfo) todayMarketBySector[sec] = mInfo;
     }
     const enrichedSites = sites.map((s) => ({
       ...s,
@@ -1069,6 +1174,10 @@ sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: 
       openAnomaliesByCode,
       todayDirectionsBySector,
       todayStartCodesBySector,
+      todayMarketBySector,
+      generalInstructions: tourConfig.generalInstructions || '',
+      trainingUrl: tourConfig.trainingUrl || '',
+      trainingLabel: tourConfig.trainingLabel || DEFAULT_TRAINING_LABEL,
       tourConfig,
       top6: tourConfig.defaultTop6,
     });
@@ -1165,6 +1274,7 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
 
     const siteTop6 = getTop6ForSector(tourConfig, site.secteur);
     const resolvedForm = resolveFormConfigForSite(tourConfig, site.secteur, site.code);
+    const todayMarketInfo = getMarketInfoForSectorDay(tourConfig, site.secteur, dayKey);
 
     return res.status(200).json({
       ok: true,
@@ -1181,6 +1291,10 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
       allowFreeTextAgent: resolvedAgents.config.allowFreeText,
       todayDirection,
       todayStartCode,
+      todayMarketInfo,
+      generalInstructions: tourConfig.generalInstructions || '',
+      trainingUrl: tourConfig.trainingUrl || '',
+      trainingLabel: tourConfig.trainingLabel || DEFAULT_TRAINING_LABEL,
       formConfig: resolvedForm.formConfig,
       formConfigSource: resolvedForm.source,
       expectedPassages,
@@ -1411,31 +1525,35 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
             });
           }
           const html = `
-            <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;border:1px solid #E2E8F0;border-radius:14px;overflow:hidden;">
-              <div style="background:#B91C1C;color:#fff;padding:18px 22px;">
-                <div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;opacity:0.9;">Alerte Instant T — Groupe Facility [TEST]</div>
-                <h2 style="margin:6px 0 0;font-size:20px;">🚨 Fermeture de sanitaire signalée</h2>
-              </div>
+            <div style="font-family:'Plus Jakarta Sans',Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;border:1px solid #E2E8F0;border-radius:14px;overflow:hidden;background-color:#FFFFFF;">
+              <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="border-collapse:collapse;">
+                <tr>
+                  <td bgcolor="#B91C1C" style="background-color:#B91C1C;background-image:linear-gradient(135deg,#991B1B 0%,#B91C1C 100%);color:#FFFFFF;padding:18px 22px;">
+                    <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#FEE2E2;font-weight:700;">Alerte Instant T — Groupe Facility</div>
+                    <h2 style="margin:6px 0 0;font-size:20px;color:#FFFFFF;font-family:'Ruda',Arial,sans-serif;">🚨 Fermeture de sanitaire signalée</h2>
+                  </td>
+                </tr>
+              </table>
               <div style="padding:20px 22px;color:#0F172A;font-size:14px;line-height:1.5;">
                 <p style="margin-top:0;">Bonjour,</p>
                 <p>Notre agent en tournée vient de procéder à la <strong>fermeture temporaire</strong> du sanitaire suivant :</p>
-                <table style="width:100%;border-collapse:collapse;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;margin:14px 0;">
-                  <tr><td style="padding:8px 12px;font-weight:700;color:#475569;width:38%;">Sanitaire</td><td style="padding:8px 12px;font-weight:700;">${escapeHtml(site.name)} (${escapeHtml(site.code)})</td></tr>
-                  <tr><td style="padding:8px 12px;font-weight:700;color:#475569;">Secteur / Client</td><td style="padding:8px 12px;">${escapeHtml(site.secteur)}</td></tr>
-                  <tr><td style="padding:8px 12px;font-weight:700;color:#475569;">Date &amp; Heure</td><td style="padding:8px 12px;">${escapeHtml(displayDate)} à ${escapeHtml(hhmm)} (${escapeHtml(passageLabel)})</td></tr>
-                  <tr><td style="padding:8px 12px;font-weight:700;color:#475569;">Motif de fermeture</td><td style="padding:8px 12px;color:#B91C1C;font-weight:700;">${escapeHtml(fermetureMotif)}</td></tr>
-                  <tr><td style="padding:8px 12px;font-weight:700;color:#475569;">Agent intervenant</td><td style="padding:8px 12px;">${escapeHtml(salarie)}</td></tr>
+                <table width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;background-color:#F8FAFC;border:1px solid #E2E8F0;margin:14px 0;">
+                  <tr><td style="padding:8px 12px;font-weight:700;color:#475569;width:38%;border-bottom:1px solid #E2E8F0;">Sanitaire</td><td style="padding:8px 12px;font-weight:700;border-bottom:1px solid #E2E8F0;">${escapeHtml(site.name)} (${escapeHtml(site.code)})</td></tr>
+                  <tr><td style="padding:8px 12px;font-weight:700;color:#475569;border-bottom:1px solid #E2E8F0;">Secteur / Client</td><td style="padding:8px 12px;border-bottom:1px solid #E2E8F0;">${escapeHtml(site.secteur)}</td></tr>
+                  <tr><td style="padding:8px 12px;font-weight:700;color:#475569;border-bottom:1px solid #E2E8F0;">Date &amp; Heure</td><td style="padding:8px 12px;border-bottom:1px solid #E2E8F0;">${escapeHtml(displayDate)} à ${escapeHtml(hhmm)} (${escapeHtml(passageLabel)})</td></tr>
+                  <tr><td style="padding:8px 12px;font-weight:700;color:#475569;border-bottom:1px solid #E2E8F0;">Motif de fermeture</td><td style="padding:8px 12px;color:#B91C1C;font-weight:700;border-bottom:1px solid #E2E8F0;">${escapeHtml(fermetureMotif)}</td></tr>
+                  <tr><td style="padding:8px 12px;font-weight:700;color:#475569;border-bottom:1px solid #E2E8F0;">Agent intervenant</td><td style="padding:8px 12px;border-bottom:1px solid #E2E8F0;">${escapeHtml(salarie)}</td></tr>
                   ${commentaire ? `<tr><td style="padding:8px 12px;font-weight:700;color:#475569;">Observations</td><td style="padding:8px 12px;">${escapeHtml(commentaire)}</td></tr>` : ''}
                 </table>
                 ${attachments.length > 0 ? '<p style="font-size:13px;color:#0369A1;">📎 Une photo justificative prise sur place est jointe à cet e-mail.</p>' : ''}
-                <p style="font-size:12px;color:#64748B;margin-bottom:0;">Message automatique envoyé depuis le Hub Tournée Sanitaire (TEST) — Groupe Facility.</p>
+                <p style="font-size:12px;color:#64748B;margin-bottom:0;">Message automatique envoyé depuis le Hub Tournée Sanitaire — Groupe Facility.</p>
               </div>
             </div>`;
           await sendCustomHtmlEmail({
             toEmail: site.emailClient,
-            subject: `🚨 [TEST] Fermeture sanitaire : ${site.name} (${site.secteur}) — ${displayDate} ${hhmm}`,
+            subject: `🚨 Fermeture sanitaire : ${site.name} (${site.secteur}) — ${displayDate} ${hhmm}`,
             htmlContent: html,
-            tags: ['tournee-sanitaire-test', 'fermeture-instant-t'],
+            tags: ['tournee-sanitaire', 'fermeture-instant-t'],
             attachment: attachments,
           });
           closureEmailSent = true;
@@ -1559,14 +1677,30 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
     const overrideEmail = String(body.toEmail || '').trim();
     const salarie = String(body.salarie || '').trim() || 'Équipe terrain';
     const saison = String(body.saison || 'Hiver');
-    const { isoDate, displayDate, hhmm, dayKey } = getParisNow();
+    const rawCreneau = String(body.creneau || '').trim();
+    const creneau = rawCreneau === 'Matin' || rawCreneau === 'Après-midi' ? rawCreneau : '';
+    const tourStartTime = /^\d{2}:\d{2}$/.test(String(body.tourStartTime || '').trim())
+      ? String(body.tourStartTime).trim()
+      : '';
+    const { isoDate, displayDate, hhmm, dayKey, dayLabel } = getParisNow();
 
-    const [sites, passages] = await Promise.all([fetchAllSites(), fetchRecentPassages()]);
+    const [sites, passages, tourConfig] = await Promise.all([
+      fetchAllSites(),
+      fetchRecentPassages(),
+      loadTourConfig(),
+    ]);
     const todayPassages = passages.filter((p) => p.date === isoDate);
 
     const targetSecteurs = secteurs.length > 0 ? secteurs : Array.from(new Set(sites.map((s) => s.secteur)));
 
-    const sentReports: Array<{ secteur: string; toEmail: string; done: number; total: number; anomalies: number }> = [];
+    const sentReports: Array<{
+      secteur: string;
+      toEmail: string;
+      done: number;
+      total: number;
+      anomalies: number;
+      creneau?: string;
+    }> = [];
 
     for (const sec of targetSecteurs) {
       const secSites = sites.filter(
@@ -1574,14 +1708,17 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
           s.secteur === sec &&
           s.statut === 'Actif' &&
           isSiteScheduledOnDay(s, dayKey) &&
-          (saison === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement')
+          (saison === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement') &&
+          matchesSiteCreneau(s.creneau, creneau)
       );
       if (secSites.length === 0) continue;
 
-      const secPassages = todayPassages.filter((p) => p.secteur === sec);
+      const secSiteCodes = new Set(secSites.map((s) => s.code));
+      const secPassages = todayPassages.filter((p) => p.secteur === sec && secSiteCodes.has(p.code));
       const doneSet = new Set(secPassages.map((p) => p.code));
       const missing = secSites.filter((s) => !doneSet.has(s.code));
       const anomalies = secPassages.filter((p) => p.resultat !== 'RAS');
+      const marketToday = getMarketInfoForSectorDay(tourConfig, sec, dayKey);
 
       const toEmail = overrideEmail || secSites.find((s) => s.emailClient.includes('@'))?.emailClient || '';
       if (!toEmail) continue;
@@ -1601,39 +1738,60 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
         )
         .join('');
 
+      const creneauLabel = creneau ? ` · ${creneau}` : '';
+      const metaParts = [
+        `${dayLabel} ${displayDate} (${tourStartTime ? `Départ ${tourStartTime} ➔ Clôture ${hhmm}` : `Clôture ${hhmm}`})`,
+        `Agent : ${salarie}`,
+        `Saison : ${saison}`,
+        ...(creneau ? [`Créneau : ${creneau}`] : []),
+      ];
+
       const html = `
-        <div style="font-family:'Plus Jakarta Sans',Arial,Helvetica,sans-serif;max-width:720px;margin:0 auto;border:1px solid #D9EAF4;border-radius:14px;overflow:hidden;">
-          <div style="background:linear-gradient(135deg,#1B4565 0%,#3989B7 52%,#39A9DC 100%);color:#fff;padding:18px 22px;">
-            <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;opacity:0.9;font-weight:700;">GROUPE FACILITY · RAPPORT FIN DE TOURNÉE [TEST]</div>
-            <h2 style="margin:6px 0 0;font-size:20px;font-family:'Ruda',Arial,sans-serif;">Compte-rendu Tournée Sanitaire — ${escapeHtml(sec)}</h2>
-            <div style="margin-top:4px;font-size:13px;opacity:0.92;">Date : ${escapeHtml(displayDate)} à ${escapeHtml(hhmm)} · Agent : ${escapeHtml(salarie)} · Saison : ${escapeHtml(saison)}</div>
-          </div>
+        <div style="font-family:'Plus Jakarta Sans',Arial,Helvetica,sans-serif;max-width:720px;margin:0 auto;border:1px solid #D9EAF4;border-radius:14px;overflow:hidden;background-color:#FFFFFF;">
+          <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="border-collapse:collapse;">
+            <tr>
+              <td bgcolor="#1B4565" style="background-color:#1B4565;background-image:linear-gradient(135deg,#1B4565 0%,#3989B7 52%,#39A9DC 100%);color:#FFFFFF;padding:18px 22px;">
+                <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#E0F2FE;font-weight:700;">GROUPE FACILITY · RAPPORT FIN DE TOURNÉE</div>
+                <h2 style="margin:6px 0 0;font-size:20px;color:#FFFFFF;font-family:'Ruda',Arial,sans-serif;">Compte-rendu Tournée Sanitaire — ${escapeHtml(sec)}${escapeHtml(creneauLabel)}</h2>
+                <div style="margin-top:5px;font-size:13px;color:#F0F9FF;">${escapeHtml(metaParts.join(' · '))}</div>
+              </td>
+            </tr>
+          </table>
           <div style="padding:18px 22px;color:#1B4565;font-size:14px;">
-            <div style="display:flex;gap:12px;margin-bottom:16px;">
-              <div style="flex:1;background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:10px 12px;text-align:center;">
-                <div style="font-size:20px;font-weight:800;color:#047857;font-family:'Ruda',Arial,sans-serif;">${doneSet.size} / ${secSites.length}</div>
-                <div style="font-size:11px;color:#3989B7;font-weight:700;">Sanitaires contrôlés</div>
-              </div>
-              <div style="flex:1;background:#FFF7ED;border:1px solid #F7AC37;border-radius:10px;padding:10px 12px;text-align:center;">
-                <div style="font-size:20px;font-weight:800;color:#D66927;font-family:'Ruda',Arial,sans-serif;">${anomalies.length}</div>
-                <div style="font-size:11px;color:#3989B7;font-weight:700;">Anomalies / Tags / Fermetures</div>
-              </div>
-              <div style="flex:1;background:${missing.length > 0 ? '#FEF2F2' : '#F4F9FC'};border:1px solid ${missing.length > 0 ? '#FECACA' : '#D9EAF4'};border-radius:10px;padding:10px 12px;text-align:center;">
-                <div style="font-size:20px;font-weight:800;color:${missing.length > 0 ? '#B91C1C' : '#1B4565'};font-family:'Ruda',Arial,sans-serif;">${missing.length}</div>
-                <div style="font-size:11px;color:#3989B7;font-weight:700;">Non scannés</div>
-              </div>
-            </div>
+            ${
+              marketToday
+                ? `<div style="margin-bottom:14px;padding:10px 12px;background-color:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;font-size:13px;color:#92400E;">
+                    <strong>🛍️ Jour de marché (${escapeHtml(dayLabel)}) :</strong> ${escapeHtml(marketToday.note || 'Organisation spécifique marché appliquée.')}
+                  </div>`
+                : ''
+            }
+            <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="border-collapse:separate;border-spacing:8px 0;margin:0 -8px 16px;">
+              <tr>
+                <td width="33%" bgcolor="#F0FDF4" style="background-color:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:10px 12px;text-align:center;">
+                  <div style="font-size:20px;font-weight:800;color:#047857;font-family:'Ruda',Arial,sans-serif;">${doneSet.size} / ${secSites.length}</div>
+                  <div style="font-size:11px;color:#3989B7;font-weight:700;">Sanitaires contrôlés</div>
+                </td>
+                <td width="33%" bgcolor="#FFF7ED" style="background-color:#FFF7ED;border:1px solid #F7AC37;border-radius:10px;padding:10px 12px;text-align:center;">
+                  <div style="font-size:20px;font-weight:800;color:#D66927;font-family:'Ruda',Arial,sans-serif;">${anomalies.length}</div>
+                  <div style="font-size:11px;color:#3989B7;font-weight:700;">Anomalies / Tags / Fermetures</div>
+                </td>
+                <td width="33%" bgcolor="${missing.length > 0 ? '#FEF2F2' : '#F4F9FC'}" style="background-color:${missing.length > 0 ? '#FEF2F2' : '#F4F9FC'};border:1px solid ${missing.length > 0 ? '#FECACA' : '#D9EAF4'};border-radius:10px;padding:10px 12px;text-align:center;">
+                  <div style="font-size:20px;font-weight:800;color:${missing.length > 0 ? '#B91C1C' : '#1B4565'};font-family:'Ruda',Arial,sans-serif;">${missing.length}</div>
+                  <div style="font-size:11px;color:#3989B7;font-weight:700;">Non scannés</div>
+                </td>
+              </tr>
+            </table>
             ${
               secPassages.length > 0
-                ? `<table style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #D9EAF4;">
+                ? `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;font-size:13px;border:1px solid #D9EAF4;">
                     <thead>
-                      <tr style="background:#1B4565;color:#fff;text-align:left;">
-                        <th style="padding:8px 10px;">Sanitaire</th>
-                        <th style="padding:8px 10px;">Passage</th>
-                        <th style="padding:8px 10px;">Heure</th>
-                        <th style="padding:8px 10px;">Agent</th>
-                        <th style="padding:8px 10px;">État</th>
-                        <th style="padding:8px 10px;">Détail</th>
+                      <tr bgcolor="#1B4565" style="background-color:#1B4565;color:#FFFFFF;text-align:left;">
+                        <th style="padding:8px 10px;color:#FFFFFF;">Sanitaire</th>
+                        <th style="padding:8px 10px;color:#FFFFFF;">Passage</th>
+                        <th style="padding:8px 10px;color:#FFFFFF;">Heure</th>
+                        <th style="padding:8px 10px;color:#FFFFFF;">Agent</th>
+                        <th style="padding:8px 10px;color:#FFFFFF;">État</th>
+                        <th style="padding:8px 10px;color:#FFFFFF;">Détail</th>
                       </tr>
                     </thead>
                     <tbody>${rowsHtml}</tbody>
@@ -1642,20 +1800,20 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
             }
             ${
               missing.length > 0
-                ? `<div style="margin-top:14px;padding:10px 12px;background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;font-size:13px;color:#991B1B;">
+                ? `<div style="margin-top:14px;padding:10px 12px;background-color:#FEF2F2;border:1px solid #FECACA;border-radius:10px;font-size:13px;color:#991B1B;">
                     <strong>⚠️ Sanitaires non scannés aujourd’hui :</strong> ${missing.map((m) => escapeHtml(m.name)).join(', ')}
                   </div>`
                 : ''
             }
-            <p style="margin-top:18px;font-size:12px;color:#64748B;">Rapport généré automatiquement depuis le Hub Tournée Sanitaire (TEST) — Groupe Facility.</p>
+            <p style="margin-top:18px;font-size:12px;color:#64748B;margin-bottom:0;">Rapport généré automatiquement depuis le Hub Tournée Sanitaire — Groupe Facility.</p>
           </div>
         </div>`;
 
       await sendCustomHtmlEmail({
         toEmail,
-        subject: `📋 [TEST] Rapport Tournée Sanitaire — ${sec} (${displayDate})`,
+        subject: `📋 Rapport Tournée Sanitaire — ${sec}${creneauLabel} (${displayDate})`,
         htmlContent: html,
-        tags: ['tournee-sanitaire-test', 'rapport-fin-tournee'],
+        tags: ['tournee-sanitaire', 'rapport-fin-tournee'],
       });
       sentReports.push({
         secteur: sec,
@@ -1663,6 +1821,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
         done: doneSet.size,
         total: secSites.length,
         anomalies: anomalies.length,
+        ...(creneau ? { creneau } : {}),
       });
     }
 
@@ -2161,6 +2320,51 @@ function renderSanitaireHtml(initialCode: string): string {
     @keyframes spin { to { transform: rotate(360deg); } }
     .err-banner { background: #FEF2F2; color: #991B1B; border: 1px solid #FECACA; border-radius: 12px; padding: 10px 12px; font-size: 13px; font-weight: 700; margin-bottom: 10px; display: none; }
     .err-banner.show { display: block; }
+    .start-hero {
+      background: linear-gradient(145deg, #0B2D48 0%, #1B4565 55%, #0077B3 100%);
+      color: #FFFFFF;
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 12px;
+      box-shadow: 0 8px 24px rgba(11,45,72,0.18);
+    }
+    .start-hero-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .start-hero-kicker { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: #BAE6FD; }
+    .start-hero-title { margin: 5px 0 4px; font-size: 18px; font-weight: 900; line-height: 1.25; color: #FFFFFF; }
+    .start-hero-sub { font-size: 12.5px; color: #E0F2FE; margin: 0 0 10px; line-height: 1.4; }
+    .start-note {
+      background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.22);
+      border-radius: 11px; padding: 9px 11px; font-size: 12.5px; color: #F8FAFC;
+      margin-bottom: 10px; line-height: 1.45; white-space: pre-line;
+    }
+    .start-market {
+      background: #FFFBEB; border: 1.5px solid #F59E0B; color: #92400E;
+      border-radius: 11px; padding: 9px 11px; font-size: 12.5px; font-weight: 700;
+      margin-bottom: 10px; line-height: 1.4;
+    }
+    .start-actions-row { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
+    .training-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.3);
+      color: #FFFFFF; border-radius: 999px; padding: 6px 11px;
+      font-size: 12px; font-weight: 800; text-decoration: none; cursor: pointer;
+    }
+    .training-pill:hover { background: rgba(255,255,255,0.26); }
+    .btn-start {
+      width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px;
+      background: linear-gradient(135deg, #10B981, #059669); color: #FFFFFF;
+      border: none; border-radius: 13px; padding: 13px 16px;
+      font-size: 14.5px; font-weight: 900; text-decoration: none; cursor: pointer;
+      box-shadow: 0 6px 16px rgba(5,150,105,0.34);
+    }
+    .btn-start.done-state {
+      background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.35);
+      box-shadow: none; font-size: 13.5px;
+    }
+    .start-top6-panel {
+      background: #FFFFFF; color: #0F172A; border-radius: 11px; padding: 10px 12px;
+      margin-bottom: 10px; font-size: 12.5px;
+    }
   </style>
 </head>
 <body>
@@ -2170,7 +2374,7 @@ function renderSanitaireHtml(initialCode: string): string {
         <div class="brand-icon">🚾</div>
         <div>
           <h1>Tournée Sanitaire</h1>
-          <p id="topSub">Groupe Facility · Mode TEST</p>
+          <p id="topSub">Groupe Facility · Suivi terrain</p>
         </div>
       </div>
       <a class="pill" id="btnMyTour" href="/sanitaire">📋 Ma tournée</a>
@@ -2185,6 +2389,27 @@ function renderSanitaireHtml(initialCode: string): string {
 
     <!-- VUE 1 : SÉLECTEUR MA TOURNÉE (sans code QR) -->
     <div id="tourView" class="hidden">
+      <!-- CARTE DÉMARRAGE DE TOURNÉE (infos générales, formation, jour de marché, CTA C'est parti) -->
+      <div id="tourStartCard" class="start-hero">
+        <div class="start-hero-top">
+          <span class="start-hero-kicker" id="tourStartKicker">🚀 Démarrage de tournée</span>
+          <span class="badge" id="tourStartTimeBadge" style="background:rgba(255,255,255,0.18);color:#FFFFFF;">Prêt au départ</span>
+        </div>
+        <h2 class="start-hero-title" id="tourStartTitle">Préparez votre tournée du jour</h2>
+        <p class="start-hero-sub" id="tourBriefLine">Chargement des sanitaires prévus...</p>
+        <div id="tourMarketBox" class="start-market hidden"></div>
+        <div id="tourGeneralBox" class="start-note hidden"></div>
+        <div class="start-actions-row">
+          <a id="tourTrainingLink" class="training-pill hidden" href="#" target="_blank" rel="noreferrer">🎓 Accès formation &amp; mémo qualité</a>
+          <button type="button" id="tourTop6Toggle" class="training-pill">⭐ Priorités client (Top 6) ▾</button>
+        </div>
+        <div id="tourTop6Panel" class="start-top6-panel hidden">
+          <div style="font-weight:800;color:#0B2D48;margin-bottom:5px;">⭐ Les 6 points prioritaires client</div>
+          <ul id="tourTop6List" class="top6-list" style="margin-top:0;"></ul>
+        </div>
+        <a id="btnStartNextSite" class="btn-start" href="#">🚀 C’est parti !</a>
+      </div>
+
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <p class="sec-label" style="margin:0;">Ma tournée du jour</p>
@@ -2196,14 +2421,20 @@ function renderSanitaireHtml(initialCode: string): string {
           <span id="tourOptSummary">❄️ Hiver · ⬇️ Sens normal</span>
           <span style="color:#0097D7;font-weight:800;white-space:nowrap;" id="tourOptArrow">⚙️ Options ▾</span>
         </button>
-        <div id="tourOptsPanel" class="grid-2 hidden" style="margin-top:10px;">
-          <div>
-            <label class="field-lbl">Saison</label>
-            <div id="seasonSelectMount"></div>
+        <div id="tourOptsPanel" class="hidden" style="margin-top:10px;">
+          <div class="grid-2">
+            <div>
+              <label class="field-lbl">Saison</label>
+              <div id="seasonSelectMount"></div>
+            </div>
+            <div>
+              <label class="field-lbl">Sens de tournée</label>
+              <div id="dirSelectMount"></div>
+            </div>
           </div>
-          <div>
-            <label class="field-lbl">Sens de tournée</label>
-            <div id="dirSelectMount"></div>
+          <div style="margin-top:9px;">
+            <label class="field-lbl">Créneau de tournée / rapport</label>
+            <div id="creneauSelectMount"></div>
           </div>
         </div>
         <div class="progress-wrap">
@@ -2228,7 +2459,7 @@ function renderSanitaireHtml(initialCode: string): string {
       <div class="card">
         <p class="sec-label">Fin de tournée &amp; Contrôle d'oubli</p>
         <div id="missingSummaryBox" class="callout c-blue" style="margin-top:0;margin-bottom:12px;"></div>
-        <button id="btnSendTourReport" class="btn btn-primary" type="button">📧 Clôturer &amp; Envoyer rapport client (TEST)</button>
+        <button id="btnSendTourReport" class="btn btn-primary" type="button">📧 Clôturer &amp; Envoyer rapport client</button>
         <div id="tourReportFeedback" class="callout c-blue hidden"></div>
       </div>
     </div>
@@ -2249,6 +2480,7 @@ function renderSanitaireHtml(initialCode: string): string {
           <div class="progress-bar"><div id="secProgFill" class="progress-fill" style="width:0%"></div></div>
         </div>
         <div id="consigneBox" class="callout c-amber hidden"></div>
+        <div id="marketBox" class="callout c-amber hidden"></div>
         <div id="lastPassBox" class="callout c-blue hidden"></div>
         <div id="antiDoubleBox" class="callout c-red hidden"></div>
       </div>
@@ -2268,6 +2500,11 @@ function renderSanitaireHtml(initialCode: string): string {
           <span id="top6Arrow" style="font-size:12px;font-weight:800;color:#0097D7;">Afficher ▼</span>
         </div>
         <ul id="top6List" class="top6-list hidden"></ul>
+        <div id="siteTrainingWrap" class="hidden" style="margin-top:9px;padding-top:8px;border-top:1px solid #E2E8F0;">
+          <a id="siteTrainingLink" href="#" target="_blank" rel="noreferrer" style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:800;color:#0077B3;text-decoration:none;">
+            🎓 Ouvrir le support de formation
+          </a>
+        </div>
       </div>
 
       <form id="passForm" class="card" autocomplete="off">
@@ -2430,6 +2667,7 @@ function renderSanitaireHtml(initialCode: string): string {
       onlyScheduledToday: true,
       tourListFilter: 'all',
       allowFreeTextAgent: true,
+      todayIso: '',
     };
 
     const $ = (id) => document.getElementById(id);
@@ -2661,6 +2899,47 @@ function renderSanitaireHtml(initialCode: string): string {
       ],
       onChange: () => renderTourView(),
     });
+
+    const creneauSelect = createFacilitySelect($('creneauSelectMount'), {
+      value: 'all',
+      options: [
+        { value: 'all', label: '🗓️ Toute la journée' },
+        { value: 'Matin', label: '🌅 Matin uniquement' },
+        { value: 'Après-midi', label: '🌇 Après-midi uniquement' },
+      ],
+      onChange: () => renderTourView(),
+    });
+
+    function matchesCreneauClient(siteCreneau, selCreneau) {
+      const sel = String(selCreneau || '').trim().toLowerCase();
+      if (!sel || sel === 'all') return true;
+      const sc = String(siteCreneau || '').trim().toLowerCase();
+      if (!sc) return true;
+      if (sel.includes('matin') && !sel.includes('apr')) return sc.includes('matin');
+      if (sel.includes('apr')) return sc.includes('apr');
+      return true;
+    }
+
+    function getSavedTourStartTime(isoDate) {
+      try {
+        return localStorage.getItem('gf_sanitaire_tour_start_' + isoDate) || '';
+      } catch {
+        return '';
+      }
+    }
+
+    function recordTourStartTimeIfNeeded(isoDate, fallbackHhmm) {
+      const existing = getSavedTourStartTime(isoDate);
+      if (existing) return existing;
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mm = String(now.getMinutes()).padStart(2, '0');
+      const val = fallbackHhmm || (hh + ':' + mm);
+      try {
+        localStorage.setItem('gf_sanitaire_tour_start_' + isoDate, val);
+      } catch {}
+      return val;
+    }
 
     const salarieSelect = createFacilitySelect($('salarieSelectMount'), {
       value: '',
@@ -3137,6 +3416,14 @@ function renderSanitaireHtml(initialCode: string): string {
           $('consigneBox').innerHTML = '<strong>📌 Consigne Émilie :</strong> ' + esc(s.consigne);
           $('consigneBox').classList.remove('hidden');
         }
+        if (data.todayMarketInfo && data.todayMarketInfo.isMarketDay) {
+          const mNote = data.todayMarketInfo.note
+            ? ' — ' + esc(data.todayMarketInfo.note)
+            : ' — Adaptez votre passage à l’affluence du marché.';
+          $('marketBox').innerHTML =
+            '<strong>🛍️ Jour de marché (' + esc(data.today.dayLabel || 'aujourd’hui') + ') :</strong>' + mNote;
+          $('marketBox').classList.remove('hidden');
+        }
         const hasOpenIncidents = Array.isArray(data.openAnomalies) && data.openAnomalies.length > 0;
         const lastPass = data.lastPassage || null;
         if (s.dernierPassage || lastPass) {
@@ -3214,7 +3501,13 @@ function renderSanitaireHtml(initialCode: string): string {
 
         $('top6Title').textContent = '⭐ Priorités client — ' + s.secteur + ' (' + (data.top6 || []).length + ' pts)';
         $('top6List').innerHTML = (data.top6 || []).map((t) => '<li>' + esc(t) + '</li>').join('');
+        if (data.trainingUrl && $('siteTrainingLink') && $('siteTrainingWrap')) {
+          $('siteTrainingLink').href = data.trainingUrl;
+          $('siteTrainingLink').textContent = data.trainingLabel || '🎓 Accès formation & mémo qualité';
+          $('siteTrainingWrap').classList.remove('hidden');
+        }
         state.siteData = s;
+        state.todayIso = data.today.isoDate || '';
         state.siteTodayPassages = data.siteTodayPassages || [];
         state.expectedPassages = Math.min(3, Math.max(1, Number(data.expectedPassages || s.passagesJour || 1)));
         state.extraPassCount = 0;
@@ -3277,6 +3570,9 @@ function renderSanitaireHtml(initialCode: string): string {
           btn.textContent = '✅ Valider mon passage';
           return;
         }
+        if (state.todayIso) {
+          recordTourStartTimeIfNeeded(state.todayIso, data.heure || '');
+        }
 
         $('passForm').classList.add('hidden');
         $('veilleCard').classList.add('hidden');
@@ -3319,6 +3615,7 @@ function renderSanitaireHtml(initialCode: string): string {
                     secteurs: [sp.secteur],
                     saison: 'Hiver',
                     salarie,
+                    tourStartTime: state.todayIso ? getSavedTourStartTime(state.todayIso) : '',
                   }),
                 });
                 const j = await r.json();
@@ -3377,11 +3674,13 @@ function renderSanitaireHtml(initialCode: string): string {
       if (!ov) return;
       const saison = seasonSelect.getValue();
       const dir = dirSelect.getValue();
+      const creneau = creneauSelect.getValue();
       if ($('tourOptSummary')) {
         $('tourOptSummary').textContent =
           (saison === 'Été' ? '☀️ Été' : '❄️ Hiver') +
           ' · ' +
-          (dir === 'inverse' ? '⬆️ Sens inversé' : '⬇️ Sens normal');
+          (dir === 'inverse' ? '⬆️ Sens inversé' : '⬇️ Sens normal') +
+          (creneau && creneau !== 'all' ? ' · ' + (creneau === 'Matin' ? '🌅 Matin' : '🌇 Après-midi') : '');
       }
       const doneMap = new Map();
       for (const p of ov.todayPassages || []) {
@@ -3399,7 +3698,8 @@ function renderSanitaireHtml(initialCode: string): string {
             s.secteur === sec &&
             s.statut === 'Actif' &&
             (saison === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement') &&
-            (!state.onlyScheduledToday || s.scheduledToday !== false)
+            (!state.onlyScheduledToday || s.scheduledToday !== false) &&
+            matchesCreneauClient(s.creneau, creneau)
         );
         const secDone = secSitesAll.filter((s) => (doneMap.get(s.code) || []).length > 0).length;
         btn.textContent = sec + ' (' + secDone + '/' + secSitesAll.length + ')';
@@ -3412,6 +3712,7 @@ function renderSanitaireHtml(initialCode: string): string {
       if (state.onlyScheduledToday) {
         filtered = filtered.filter((s) => s.scheduledToday !== false);
       }
+      filtered = filtered.filter((s) => matchesCreneauClient(s.creneau, creneau));
 
       // Réordonner par secteur selon le sens + point de départ configuré pour aujourd'hui
       const startMap = ov.todayStartCodesBySector || {};
@@ -3437,7 +3738,114 @@ function renderSanitaireHtml(initialCode: string): string {
       const active = filtered.filter((s) => s.statut === 'Actif');
       const doneActive = active.filter((s) => (doneMap.get(s.code) || []).length > 0);
       const missingActive = active.filter((s) => (doneMap.get(s.code) || []).length === 0);
+      const nextTodoSite =
+        active.find((s) => (doneMap.get(s.code) || []).length < Math.max(1, s.passagesJour || 1)) || null;
       const pct = active.length > 0 ? Math.round((doneActive.length / active.length) * 100) : 0;
+
+      // Mise à jour de la carte Démarrage de tournée
+      const isoToday = (ov.today && ov.today.isoDate) || '';
+      const savedStart = isoToday ? getSavedTourStartTime(isoToday) : '';
+      if ($('tourStartKicker')) {
+        $('tourStartKicker').textContent =
+          '🚀 Démarrage tournée · ' + ((ov.today && ov.today.dayLabel) || 'Aujourd’hui');
+      }
+      if ($('tourStartTimeBadge')) {
+        $('tourStartTimeBadge').textContent = savedStart
+          ? '⏱️ Départ ' + savedStart
+          : doneActive.length > 0
+            ? 'En cours'
+            : 'Prêt au départ';
+      }
+      const selSecNames = Array.from(state.selectedSectors);
+      if ($('tourStartTitle')) {
+        $('tourStartTitle').textContent =
+          active.length +
+          ' sanitaire' +
+          (active.length > 1 ? 's' : '') +
+          ' à faire' +
+          (creneau && creneau !== 'all' ? ' (' + creneau + ')' : '');
+      }
+      if ($('tourBriefLine')) {
+        $('tourBriefLine').textContent =
+          (selSecNames.length > 0 ? selSecNames.join(' · ') : 'Aucun secteur') +
+          ' · ' +
+          doneActive.length +
+          ' fait' +
+          (doneActive.length > 1 ? 's' : '') +
+          ', ' +
+          missingActive.length +
+          ' restant' +
+          (missingActive.length > 1 ? 's' : '');
+      }
+
+      // Alerte automatique Jour de marché si un secteur sélectionné a marché aujourd'hui
+      const mMap = ov.todayMarketBySector || {};
+      const activeMarkets = selSecNames
+        .filter((sec) => mMap[sec] && mMap[sec].isMarketDay)
+        .map((sec) => ({ sec, note: mMap[sec].note || '' }));
+      if ($('tourMarketBox')) {
+        if (activeMarkets.length > 0) {
+          $('tourMarketBox').innerHTML =
+            '🛍️ <strong>Jour de marché aujourd’hui !</strong><br/>' +
+            activeMarkets
+              .map((m) => '• <strong>' + esc(m.sec) + '</strong>' + (m.note ? ' : ' + esc(m.note) : ''))
+              .join('<br/>');
+          $('tourMarketBox').classList.remove('hidden');
+        } else {
+          $('tourMarketBox').classList.add('hidden');
+        }
+      }
+
+      // Consignes générales démarrage + bouton formation + Top 6
+      if ($('tourGeneralBox')) {
+        if (ov.generalInstructions) {
+          $('tourGeneralBox').innerHTML = '<strong>📌 Consignes de tournée :</strong><br/>' + esc(ov.generalInstructions);
+          $('tourGeneralBox').classList.remove('hidden');
+        } else {
+          $('tourGeneralBox').classList.add('hidden');
+        }
+      }
+      if ($('tourTrainingLink')) {
+        if (ov.trainingUrl) {
+          $('tourTrainingLink').href = ov.trainingUrl;
+          $('tourTrainingLink').textContent = ov.trainingLabel || '🎓 Accès formation & mémo qualité';
+          $('tourTrainingLink').classList.remove('hidden');
+        } else {
+          $('tourTrainingLink').classList.add('hidden');
+        }
+      }
+      if ($('tourTop6List')) {
+        const firstSec = selSecNames[0];
+        const secTop6 =
+          (firstSec && ov.tourConfig && ov.tourConfig.sectorTop6 && ov.tourConfig.sectorTop6[firstSec]) ||
+          ov.top6 ||
+          [];
+        $('tourTop6List').innerHTML = secTop6.map((t) => '<li>' + esc(t) + '</li>').join('');
+      }
+
+      // Bouton CTA "C'est parti ! Prochain sanitaire : ..."
+      const startBtn = $('btnStartNextSite');
+      if (startBtn) {
+        if (nextTodoSite) {
+          startBtn.classList.remove('done-state');
+          startBtn.href = '/sanitaire/' + encodeURIComponent(nextTodoSite.code);
+          const prefix = doneActive.length === 0 ? '🚀 C’est parti ! 1er sanitaire : ' : '➡️ Prochain sanitaire : ';
+          startBtn.textContent = prefix + nextTodoSite.name;
+          startBtn.onclick = () => {
+            if (isoToday) recordTourStartTimeIfNeeded(isoToday, ov.today && ov.today.hhmm);
+          };
+        } else if (active.length > 0) {
+          startBtn.classList.add('done-state');
+          startBtn.href = '#btnSendTourReport';
+          startBtn.textContent = '🎉 Tournée complète ! Envoyer le rapport ci-dessous';
+          startBtn.onclick = null;
+        } else {
+          startBtn.classList.add('done-state');
+          startBtn.href = '#sectorChips';
+          startBtn.textContent = 'Sélectionnez au moins un secteur';
+          startBtn.onclick = null;
+        }
+      }
 
       $('tourProgLabel').textContent = doneActive.length + ' / ' + active.length + ' sanitaires faits aujourd’hui';
       $('tourProgPct').textContent = pct + '%';
@@ -3502,10 +3910,11 @@ function renderSanitaireHtml(initialCode: string): string {
       const selSecArr = Array.from(state.selectedSectors);
       const reportBtn = $('btnSendTourReport');
       if (reportBtn) {
+        const crSuffix = creneau && creneau !== 'all' ? ' (' + creneau + ')' : '';
         reportBtn.textContent =
           selSecArr.length === 1
-            ? '📧 Clôturer & Envoyer rapport ' + selSecArr[0]
-            : '📧 Clôturer & Envoyer rapports (' + selSecArr.length + ' secteurs)';
+            ? '📧 Clôturer & Envoyer rapport ' + selSecArr[0] + crSuffix
+            : '📧 Clôturer & Envoyer rapports (' + selSecArr.length + ' secteurs' + crSuffix + ')';
       }
 
       if (missingActive.length === 0 && active.length > 0) {
@@ -3556,6 +3965,14 @@ function renderSanitaireHtml(initialCode: string): string {
         const dirs = data.todayDirectionsBySector || {};
         const firstDir = initialSectors.length > 0 ? dirs[initialSectors[0]] : 'normal';
         if (firstDir === 'inverse') dirSelect.setValue('inverse');
+
+        if ($('tourTop6Toggle') && $('tourTop6Panel')) {
+          $('tourTop6Toggle').addEventListener('click', () => {
+            const open = $('tourTop6Panel').classList.contains('hidden');
+            $('tourTop6Panel').classList.toggle('hidden', !open);
+            $('tourTop6Toggle').textContent = open ? '⭐ Priorités client (Top 6) ▴' : '⭐ Priorités client (Top 6) ▾';
+          });
+        }
 
         $('btnToggleTourOpts').addEventListener('click', () => {
           const panel = $('tourOptsPanel');
@@ -3617,12 +4034,16 @@ function renderSanitaireHtml(initialCode: string): string {
           try {
             let sal = 'Équipe terrain';
             try { sal = localStorage.getItem('gf_sanitaire_salarie') || sal; } catch {}
+            const selCreneau = creneauSelect.getValue();
+            const isoToday = (state.overview && state.overview.today && state.overview.today.isoDate) || '';
             const r = await fetch('/api/sanitaire/tour/report', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 secteurs: Array.from(state.selectedSectors),
                 saison: seasonSelect.getValue(),
+                creneau: selCreneau === 'all' ? '' : selCreneau,
+                tourStartTime: isoToday ? getSavedTourStartTime(isoToday) : '',
                 salarie: sal,
               }),
             });
@@ -3632,7 +4053,7 @@ function renderSanitaireHtml(initialCode: string): string {
             if (j.ok && j.sentReports && j.sentReports.length > 0) {
               fb.className = 'callout c-blue';
               fb.innerHTML = '✅ <strong>' + j.sentReports.length + ' rapport(s) envoyé(s) :</strong><br/>' +
-                j.sentReports.map((x) => '• ' + esc(x.secteur) + ' ➔ ' + esc(x.toEmail) + ' (' + x.done + '/' + x.total + ')').join('<br/>');
+                j.sentReports.map((x) => '• ' + esc(x.secteur) + (x.creneau ? ' (' + esc(x.creneau) + ')' : '') + ' ➔ ' + esc(x.toEmail) + ' (' + x.done + '/' + x.total + ')').join('<br/>');
             } else {
               fb.className = 'callout c-amber';
               fb.textContent = j.error || 'Aucun rapport envoyé (vérifiez la sélection).';
@@ -3643,7 +4064,7 @@ function renderSanitaireHtml(initialCode: string): string {
             $('tourReportFeedback').textContent = 'Erreur réseau lors de l’envoi.';
           }
           b.disabled = false;
-          b.textContent = '📧 Clôturer & Envoyer rapport client (TEST)';
+          renderTourView();
         });
 
         renderTourView();

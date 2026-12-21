@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createApp } from '../src/index';
 import { buildPlanActionRecapHtml } from '../src/routes/planActionRecap';
 import { isNonTranslatableSegment, translateBatchTexts } from '../src/routes/baseDocNotify';
+import { getMarketInfoForSectorDay, matchesSiteCreneau } from '../src/routes/sanitairePublic';
 import { isAllowedFacilityOrigin, createRateLimiter } from '../src/middleware/security';
 import { analyzeEmailTags } from '../src/routes/chantiersEmailSanitizer';
 import {
@@ -173,6 +174,13 @@ test('HTTP security middleware & offline QR pages integration test', async () =>
     assert.ok(sanHtml.includes('gf_sanitaire_offline_queue_v1'));
     assert.ok(sanHtml.includes('/\\s{2,}/g'), 'Client regex must preserve \\s inside template literal');
     assert.ok(!sanHtml.includes('/s{2,}/g'), 'Unescaped \\s must never turn into literal s');
+    assert.ok(sanHtml.includes('id="tourStartCard"'));
+    assert.ok(sanHtml.includes('id="btnStartNextSite"'));
+    assert.ok(sanHtml.includes('id="tourMarketBox"'));
+    assert.ok(sanHtml.includes('id="marketBox"'));
+    assert.ok(sanHtml.includes('id="creneauSelectMount"'));
+    assert.ok(!sanHtml.includes('Mode TEST'), 'Mobile topbar must not display Mode TEST');
+    assert.ok(!sanHtml.includes('rapport client (TEST)'), 'Mobile report button must not display (TEST)');
 
     const rTrousse = await fetch(`${base}/trousse`);
     assert.equal(rTrousse.status, 200);
@@ -606,4 +614,32 @@ test('translateBatchTexts preserves refs/brands/pagination, deduplicates blocks,
   });
   assert.equal(fallbackCalls, 4); // 1 batch échoué + 3 replis individuels
   assert.deepEqual(out2, ['[AR] Ligne A', '[AR] Ligne B', '[AR] Ligne C']);
+});
+
+test('Sanitaire V2 helpers match market days and Matin / Après-midi creneaux accurately', () => {
+  const cfg = {
+    sectorMarketDays: {
+      Pornichet: { days: ['mer', 'sam'] as Array<'mer' | 'sam'>, note: 'Marché des Halles avant 8h30' },
+      'Saint-Nazaire': { days: ['mar', 'ven', 'dim'] as Array<'mar' | 'ven' | 'dim'>, note: '' },
+    },
+  };
+  assert.deepEqual(getMarketInfoForSectorDay(cfg, 'Pornichet', 'mer'), {
+    isMarketDay: true,
+    note: 'Marché des Halles avant 8h30',
+  });
+  assert.equal(getMarketInfoForSectorDay(cfg, 'Pornichet', 'lun'), null);
+  assert.deepEqual(getMarketInfoForSectorDay(cfg, 'Saint-Nazaire', 'dim'), {
+    isMarketDay: true,
+    note: '',
+  });
+  assert.equal(getMarketInfoForSectorDay(cfg, 'Trignac', 'mer'), null);
+
+  assert.equal(matchesSiteCreneau('Matin', 'Matin'), true);
+  assert.equal(matchesSiteCreneau('Matin + Après-midi', 'Matin'), true);
+  assert.equal(matchesSiteCreneau('Après-midi', 'Matin'), false);
+  assert.equal(matchesSiteCreneau('Après-midi', 'Après-midi'), true);
+  assert.equal(matchesSiteCreneau('Matin + Après-midi', 'Après-midi'), true);
+  assert.equal(matchesSiteCreneau('Matin', 'Après-midi'), false);
+  assert.equal(matchesSiteCreneau('Matin', 'all'), true);
+  assert.equal(matchesSiteCreneau('Après-midi', ''), true);
 });

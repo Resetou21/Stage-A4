@@ -55,6 +55,7 @@ import {
   SanitaireFormConfig,
   SanitaireSite,
   SanitaireTourConfig,
+  SectorMarketConfig,
   TourDirection,
   buildFoCommu003Rows,
   createSanitaireSite,
@@ -65,6 +66,7 @@ import {
   generateQrDataUrl,
   getTodayParisIso,
   isSiteActiveOnDay,
+  matchesSanitaireCreneau,
   parseJoursActifs,
   printFoCommu003Pdf,
   printQrCodesSheet,
@@ -144,6 +146,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [selectedSectors, setSelectedSectors] = useState<string[]>([]);
   const [saisonMode, setSaisonMode] = useState<'Hiver' | 'Été'>('Hiver');
   const [directionMode, setDirectionMode] = useState<'normal' | 'inverse'>('normal');
+  const [creneauFilter, setCreneauFilter] = useState<'all' | 'Matin' | 'Après-midi'>('all');
   const [onlyScheduledToday, setOnlyScheduledToday] = useState<boolean>(true);
   const [sendingReport, setSendingReport] = useState(false);
 
@@ -206,10 +209,14 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [newSectorInput, setNewSectorInput] = useState('');
   const [showAddSectorBox, setShowAddSectorBox] = useState(false);
   const [toursSelectedSector, setToursSelectedSector] = useState<string>('Pornichet');
-  const [toursSubTab, setToursSubTab] = useState<'planning' | 'ordre'>('planning');
+  const [toursSubTab, setToursSubTab] = useState<'planning' | 'ordre' | 'demarrage'>('planning');
   const [draftCustomSectors, setDraftCustomSectors] = useState<string[]>([]);
   const [draftDayDirs, setDraftDayDirs] = useState<Record<string, Partial<Record<DayKey, TourDirection>>>>({});
   const [draftDayStarts, setDraftDayStarts] = useState<Record<string, Partial<Record<DayKey, string>>>>({});
+  const [draftGeneralInstructions, setDraftGeneralInstructions] = useState<string>('');
+  const [draftTrainingUrl, setDraftTrainingUrl] = useState<string>('');
+  const [draftTrainingLabel, setDraftTrainingLabel] = useState<string>('🎓 Accès formation & mémo qualité');
+  const [draftMarketDays, setDraftMarketDays] = useState<Record<string, SectorMarketConfig>>({});
   const [reorderingId, setReorderingId] = useState<string | null>(null);
 
   const [top6ModalOpen, setTop6ModalOpen] = useState(false);
@@ -334,6 +341,10 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     setDraftCustomSectors(tourConfig?.customSectors || []);
     setDraftDayDirs(JSON.parse(JSON.stringify(tourConfig?.sectorDayDirections || {})));
     setDraftDayStarts(JSON.parse(JSON.stringify(tourConfig?.sectorDayStartCode || {})));
+    setDraftGeneralInstructions(tourConfig?.generalInstructions || '');
+    setDraftTrainingUrl(tourConfig?.trainingUrl || '');
+    setDraftTrainingLabel(tourConfig?.trainingLabel || '🎓 Accès formation & mémo qualité');
+    setDraftMarketDays(JSON.parse(JSON.stringify(tourConfig?.sectorMarketDays || {})));
     const firstSec = allSectors[0] || 'Saint-Nazaire';
     setToursSelectedSector(firstSec);
     setToursSubTab('planning');
@@ -572,6 +583,28 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     });
   };
 
+  const toggleSectorMarketDay = (sec: string, dayKey: DayKey) => {
+    setDraftMarketDays((prev) => {
+      const cur = prev[sec] || { days: [], note: '' };
+      const has = cur.days.includes(dayKey);
+      const nextDays = has ? cur.days.filter((d) => d !== dayKey) : [...cur.days, dayKey];
+      return {
+        ...prev,
+        [sec]: { ...cur, days: nextDays },
+      };
+    });
+  };
+
+  const setSectorMarketNote = (sec: string, note: string) => {
+    setDraftMarketDays((prev) => {
+      const cur = prev[sec] || { days: [], note: '' };
+      return {
+        ...prev,
+        [sec]: { ...cur, note },
+      };
+    });
+  };
+
   const handleSaveToursConfig = async () => {
     setSavingToursConfig(true);
     try {
@@ -579,10 +612,14 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
         customSectors: draftCustomSectors,
         sectorDayDirections: draftDayDirs,
         sectorDayStartCode: draftDayStarts,
+        generalInstructions: draftGeneralInstructions.trim(),
+        trainingUrl: draftTrainingUrl.trim(),
+        trainingLabel: draftTrainingLabel.trim() || '🎓 Accès formation & mémo qualité',
+        sectorMarketDays: draftMarketDays,
         updatedBy: currentUserName || 'Responsable de secteur',
       });
       setTourConfig(saved);
-      showToast('ok', 'Tournées, sens et points de départ par jour enregistrés (actifs sur mobile).');
+      showToast('ok', 'Tournées, sens, jours de marché & écran de démarrage enregistrés (actifs sur mobile).');
       setToursModalOpen(false);
     } catch (err: any) {
       showToast('err', err?.message || 'Impossible d’enregistrer la configuration des tournées.');
@@ -750,6 +787,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     if (onlyScheduledToday) {
       list = list.filter((s) => isSiteActiveOnDay(s, todayDayInfo.dayKey));
     }
+    list = list.filter((s) => matchesSanitaireCreneau(s.creneau, creneauFilter));
 
     const bySec = new Map<string, SanitaireSite[]>();
     for (const s of list) {
@@ -769,7 +807,14 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       ordered.push(...seq);
     }
     return ordered;
-  }, [data, selectedSectors, saisonMode, directionMode, onlyScheduledToday, todayDayInfo.dayKey, tourConfig]);
+  }, [data, selectedSectors, saisonMode, directionMode, creneauFilter, onlyScheduledToday, todayDayInfo.dayKey, tourConfig]);
+
+  const todayMarketAlerts = useMemo(() => {
+    const map = tourConfig?.sectorMarketDays || {};
+    return selectedSectors
+      .filter((sec) => (map[sec]?.days || []).includes(todayDayInfo.dayKey))
+      .map((sec) => ({ secteur: sec, note: map[sec]?.note || '' }));
+  }, [selectedSectors, tourConfig, todayDayInfo.dayKey]);
 
   const tourActiveSites = useMemo(() => tourSites.filter((s) => s.statut === 'Actif'), [tourSites]);
   const tourDoneSites = useMemo(
@@ -811,7 +856,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       const res = await sendSanitaireEndOfTourReport({
         secteurs: selectedSectors,
         saison: saisonMode,
-        salarie: currentUserName || 'Guillaume (TEST)',
+        creneau: creneauFilter === 'all' ? '' : creneauFilter,
+        salarie: currentUserName || 'Responsable de secteur',
       });
       if (res.sentReports.length === 0) {
         showToast('err', 'Aucun rapport envoyé (vérifiez les e-mails clients des sanitaires).');
@@ -1068,16 +1114,17 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 </h2>
                 <span
                   style={{
-                    background: '#F59E0B',
-                    color: '#0B2D48',
+                    background: 'rgba(255,255,255,0.18)',
+                    border: '1px solid rgba(255,255,255,0.32)',
+                    color: '#FFFFFF',
                     fontSize: '10.5px',
                     fontWeight: 900,
-                    padding: '2px 8px',
+                    padding: '2px 9px',
                     borderRadius: '999px',
                     letterSpacing: '0.04em',
                   }}
                 >
-                  ESPACE TEST GUILLAUME
+                  PILOTAGE TERRAIN
                 </span>
               </div>
               <p style={{ margin: '3px 0 0', fontSize: '12.5px', opacity: 0.88 }}>
@@ -1239,7 +1286,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
 
       {loading ? (
         <div style={{ textAlign: 'center', padding: '56px 20px', color: '#64748B', fontWeight: 700 }}>
-          Chargement des tableaux Tournée Sanitaire (TEST)...
+          Chargement des tableaux Tournée Sanitaire...
         </div>
       ) : error ? (
         <div
@@ -1368,6 +1415,18 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                     Sens : {directionMode === 'normal' ? 'Normal (1 ➔ Fin)' : 'Inversé (Fin ➔ 1)'}
                   </button>
 
+                  <FacilitySelect
+                    value={creneauFilter}
+                    onChange={(v) => setCreneauFilter(v as 'all' | 'Matin' | 'Après-midi')}
+                    compact
+                    minWidth="155px"
+                    options={[
+                      { value: 'all', label: '🗓️ Toute la journée' },
+                      { value: 'Matin', label: '🌅 Matin' },
+                      { value: 'Après-midi', label: '🌇 Après-midi' },
+                    ]}
+                  />
+
                   <button
                     type="button"
                     onClick={() => void handleSendTourReport()}
@@ -1387,10 +1446,50 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                     }}
                   >
                     <Send size={14} />
-                    {sendingReport ? 'Envoi...' : 'Envoyer rapport client (TEST)'}
+                    {sendingReport
+                      ? 'Envoi...'
+                      : creneauFilter === 'all'
+                        ? 'Envoyer rapport client'
+                        : `Envoyer rapport (${creneauFilter})`}
                   </button>
                 </div>
               </div>
+
+              {todayMarketAlerts.length > 0 && (
+                <div
+                  style={{
+                    background: '#FFFBEB',
+                    border: '1.5px solid #F59E0B',
+                    borderRadius: '13px',
+                    padding: '10px 14px',
+                    marginBottom: '14px',
+                    color: '#92400E',
+                    fontSize: '12.5px',
+                    fontWeight: 700,
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: '8px',
+                  }}
+                >
+                  <span style={{ fontWeight: 900 }}>🛍️ Jour de marché ({todayDayInfo.dayLabel}) :</span>
+                  {todayMarketAlerts.map((m) => (
+                    <span
+                      key={m.secteur}
+                      style={{
+                        background: '#FEF3C7',
+                        border: '1px solid #FCD34D',
+                        borderRadius: '999px',
+                        padding: '2px 10px',
+                        fontSize: '12px',
+                      }}
+                    >
+                      <strong>{m.secteur}</strong>
+                      {m.note ? ` — ${m.note}` : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {/* 4 KPI */}
               <div
@@ -1805,7 +1904,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                     }}
                   >
                     <MapPin size={14} color="#4F46E5" />
-                    Tournées, sens &amp; ordre
+                    Tournées, sens, marchés &amp; démarrage
                   </button>
                   <button
                     type="button"
@@ -3395,6 +3494,22 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                       >
                         ↕️ Ordre des sanitaires ({secSites.length})
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setToursSubTab('demarrage')}
+                        style={{
+                          padding: '7px 12px',
+                          borderRadius: '9px',
+                          border: toursSubTab === 'demarrage' ? '1.5px solid #0097D7' : '1px solid #E2E8F0',
+                          background: toursSubTab === 'demarrage' ? '#EBF6FC' : '#FFFFFF',
+                          color: toursSubTab === 'demarrage' ? '#0B2D48' : '#64748B',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        🚀 Démarrage, Formation &amp; Marchés
+                      </button>
                     </div>
                     {isCustomSec && secSites.length === 0 && (
                       <button
@@ -3475,11 +3590,16 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                               }}
                             >
                               {/* Colonne 1 : Jour */}
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: '125px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: '145px', flexWrap: 'wrap' }}>
                                 <span style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48' }}>{d.label}</span>
                                 {isToday && (
                                   <span style={{ fontSize: '10px', fontWeight: 900, padding: '1px 6px', borderRadius: '999px', background: '#0097D7', color: '#FFFFFF' }}>
                                     Aujourd’hui
+                                  </span>
+                                )}
+                                {(draftMarketDays[activeSec]?.days || []).includes(d.key) && (
+                                  <span style={{ fontSize: '10px', fontWeight: 900, padding: '1px 6px', borderRadius: '999px', background: '#FEF3C7', border: '1px solid #F59E0B', color: '#92400E' }}>
+                                    🛍️ Marché
                                   </span>
                                 )}
                               </div>
@@ -3535,7 +3655,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                         })}
                       </div>
                     </div>
-                  ) : (
+                  ) : toursSubTab === 'ordre' ? (
                     <div style={{ marginBottom: '16px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
                       <div style={{ fontSize: '12px', color: '#475569', marginBottom: '10px' }}>
                         Ordre de passage pour <strong>{activeSec}</strong> (chaque clic sur ▲ / ▼ enregistre directement dans Monday).
@@ -3626,7 +3746,137 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                         </div>
                       )}
                     </div>
-                  )}
+                  ) : toursSubTab === 'demarrage' ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginBottom: '16px' }}>
+                      {/* Bloc 1 : Jours de marché pour le secteur actif */}
+                      <div style={{ background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '13px', padding: '13px' }}>
+                        <div style={{ fontSize: '13px', fontWeight: 900, color: '#92400E', marginBottom: '4px' }}>
+                          🛍️ Jours de marché — {activeSec}
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#78350F', marginBottom: '10px' }}>
+                          Les jours cochés déclenchent automatiquement un bandeau d’alerte sur l’écran de démarrage et sur chaque QR Code du secteur <strong>{activeSec}</strong>.
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
+                          {DAY_KEYS_ORDER.map((d) => {
+                            const active = (draftMarketDays[activeSec]?.days || []).includes(d.key);
+                            return (
+                              <button
+                                key={d.key}
+                                type="button"
+                                onClick={() => toggleSectorMarketDay(activeSec, d.key)}
+                                style={{
+                                  padding: '6px 11px',
+                                  borderRadius: '999px',
+                                  border: active ? '1.5px solid #D97706' : '1px solid #E2E8F0',
+                                  background: active ? '#F59E0B' : '#FFFFFF',
+                                  color: active ? '#FFFFFF' : '#475569',
+                                  fontSize: '12px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {active ? '✓ ' : ''}{d.short}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#78350F', marginBottom: '4px' }}>
+                          Consigne / horaire spécifique jour de marché ({activeSec})
+                        </label>
+                        <input
+                          type="text"
+                          value={draftMarketDays[activeSec]?.note || ''}
+                          onChange={(e) => setSectorMarketNote(activeSec, e.target.value)}
+                          placeholder="Ex : Marché des Halles — passer avant 8h30 puis repasser à 13h30"
+                          style={{
+                            width: '100%',
+                            padding: '8px 11px',
+                            borderRadius: '9px',
+                            border: '1px solid #FCD34D',
+                            background: '#FFFFFF',
+                            fontSize: '12.5px',
+                            outline: 'none',
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                      </div>
+
+                      {/* Bloc 2 : Écran Démarrage de tournée & Formation (commun) */}
+                      <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '13px' }}>
+                        <div style={{ fontSize: '13px', fontWeight: 900, color: '#0B2D48', marginBottom: '4px' }}>
+                          🚀 Écran « Démarrage de tournée » &amp; Accès Formation (tous secteurs)
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#475569', marginBottom: '10px' }}>
+                          Affiché en tête de l’appli mobile avant le 1er QR Code (avec le nombre de sanitaires et le bouton « C’est parti ! »).
+                        </div>
+                        <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
+                          Consignes générales de démarrage (EPI, matériel, sécurité…)
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={draftGeneralInstructions}
+                          onChange={(e) => setDraftGeneralInstructions(e.target.value)}
+                          placeholder="Ex : Vérifier le plein papier/savon dans le véhicule avant départ. Porter les gants EPI. En cas de sanitaire fermé, appeler le 02 immédiatement."
+                          style={{
+                            width: '100%',
+                            padding: '8px 11px',
+                            borderRadius: '9px',
+                            border: '1px solid #CBD5E1',
+                            background: '#FFFFFF',
+                            fontSize: '12.5px',
+                            outline: 'none',
+                            resize: 'vertical',
+                            marginBottom: '10px',
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
+                              Intitulé du bouton formation
+                            </label>
+                            <input
+                              type="text"
+                              value={draftTrainingLabel}
+                              onChange={(e) => setDraftTrainingLabel(e.target.value)}
+                              placeholder="🎓 Accès formation & mémo qualité"
+                              style={{
+                                width: '100%',
+                                padding: '8px 11px',
+                                borderRadius: '9px',
+                                border: '1px solid #CBD5E1',
+                                background: '#FFFFFF',
+                                fontSize: '12.5px',
+                                outline: 'none',
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
+                              Lien support de formation (URL https://…)
+                            </label>
+                            <input
+                              type="url"
+                              value={draftTrainingUrl}
+                              onChange={(e) => setDraftTrainingUrl(e.target.value)}
+                              placeholder="https://... (PDF fiche réflexe, vidéo, Base Doc)"
+                              style={{
+                                width: '100%',
+                                padding: '8px 11px',
+                                borderRadius: '9px',
+                                border: '1px solid #CBD5E1',
+                                background: '#FFFFFF',
+                                fontSize: '12.5px',
+                                outline: 'none',
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
                 </>
               );
             })()}
@@ -3653,7 +3903,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                   cursor: 'pointer',
                 }}
               >
-                {savingToursConfig ? 'Enregistrement...' : 'Enregistrer tournées & sens'}
+                {savingToursConfig ? 'Enregistrement...' : 'Enregistrer la configuration'}
               </button>
             </div>
           </div>
