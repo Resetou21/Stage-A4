@@ -18,10 +18,12 @@
     "jszip": "^3.10.2",
     "lucide-react": "^1.69.0",
     "monday-sdk-js": "0.5.9",
+    "pdf-lib": "^1.17.1",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "sonner": "^2.0.8",
+    "unpdf": "^3.1.0",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {

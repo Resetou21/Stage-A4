@@ -1000,12 +1000,106 @@ export async function updateDiffusionServiceContacts(
   }
 }
 
+export async function archiveBaseDocument(monday: any, itemId: string): Promise<void> {
+  const res: any = await monday.api(
+    `mutation ($itemId: ID!) {
+      archive_item(item_id: $itemId) { id }
+    }`,
+    { variables: { itemId: String(itemId) } }
+  );
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || 'Impossible d’archiver ce document.');
+  }
+}
+
+export async function extractPdfTextFromUrlOrFile(source: {
+  pdfUrl?: string;
+  localFile?: File;
+}): Promise<{ text: string; totalPages: number; isScannedEmpty: boolean; via: 'bridge' | 'browser' | 'local' }> {
+  const cleanExtracted = (raw: string) =>
+    raw
+      .replace(/\r\n/g, '\n')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+      .slice(0, 20_000);
+
+  // 1. Fichier PDF local fourni directement par l'utilisateur
+  if (source.localFile) {
+    const buf = new Uint8Array(await source.localFile.arrayBuffer());
+    const { extractText } = await import('unpdf');
+    const res = await extractText(buf, { mergePages: true });
+    const raw = Array.isArray(res.text) ? res.text.join('\n\n') : String(res.text || '');
+    const text = cleanExtracted(raw);
+    return {
+      text,
+      totalPages: Number(res.totalPages || 1),
+      isScannedEmpty: text.length < 15,
+      via: 'local',
+    };
+  }
+
+  const pdfUrl = String(source.pdfUrl || '').trim();
+  if (!pdfUrl) {
+    throw new Error('Aucun fichier PDF attaché à ce document.');
+  }
+
+  // 2. Priorité au Bridge serveur (aucune restriction CORS sur les URL S3 Monday)
+  try {
+    const resp = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/docs/extract-pdf`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pdfUrl }),
+    });
+    if (resp.ok) {
+      const json = await resp.json();
+      if (json?.ok) {
+        const text = cleanExtracted(String(json.text || ''));
+        return {
+          text,
+          totalPages: Number(json.totalPages || 1),
+          isScannedEmpty: Boolean(json.isScannedEmpty) || text.length < 15,
+          via: 'bridge',
+        };
+      }
+    }
+  } catch {
+    // Fallback navigateur ci-dessous
+  }
+
+  // 3. Fallback direct navigateur (fonctionne si l'URL S3 Monday autorise le CORS)
+  try {
+    const resp = await fetch(pdfUrl);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    const { extractText } = await import('unpdf');
+    const res = await extractText(buf, { mergePages: true });
+    const raw = Array.isArray(res.text) ? res.text.join('\n\n') : String(res.text || '');
+    const text = cleanExtracted(raw);
+    return {
+      text,
+      totalPages: Number(res.totalPages || 1),
+      isScannedEmpty: text.length < 15,
+      via: 'browser',
+    };
+  } catch {
+    throw new Error(
+      'Lecture directe du PDF Monday bloquée par le navigateur (CORS). Cliquez sur « Lire un PDF depuis mon PC » ou collez le texte ci-dessous.'
+    );
+  }
+}
+
 export async function translateDocumentText(
   title: string,
   content: string,
   targetLang: TranslationLangOption['code']
 ): Promise<{ translatedTitle: string; translatedContent: string }> {
-  // 1. Priorité au Bridge Groupe Facility si déployé
+  const isInvalidTranslation = (txt: string) => {
+    const up = String(txt || '').trim().toUpperCase();
+    return !up || up.includes('MYMEMORY WARNING') || up.includes('QUERY LENGTH LIMIT');
+  };
+
+  // 1. Priorité au Bridge Groupe Facility si disponible (supporte 20 000 car. + fallback serveur)
   try {
     const resp = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/docs/translate`, {
       method: 'POST',
@@ -1014,7 +1108,11 @@ export async function translateDocumentText(
     });
     if (resp.ok) {
       const json = await resp.json();
-      if (json?.ok) {
+      if (
+        json?.ok &&
+        (!title.trim() || !isInvalidTranslation(String(json.translatedTitle || ''))) &&
+        (!content.trim() || !isInvalidTranslation(String(json.translatedContent || '')))
+      ) {
         return {
           translatedTitle: String(json.translatedTitle || ''),
           translatedContent: String(json.translatedContent || ''),
@@ -1025,14 +1123,45 @@ export async function translateDocumentText(
     // fallback direct ci-dessous
   }
 
-  // 2. Fallback direct MyMemory public (fonctionne immédiatement même avant redéploiement du Bridge)
-  const translateOne = async (q: string): Promise<string> => {
+  // 2. Fallback direct navigateur : Google Translate GTX puis MyMemory (avec rejet strict des warnings quota)
+  const translateGoogle = async (q: string): Promise<string> => {
     const r = await fetch(
-      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(q)}&langpair=${encodeURIComponent(`fr|${targetLang}`)}`
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=fr&tl=${encodeURIComponent(
+        targetLang
+      )}&dt=t&q=${encodeURIComponent(q)}`
+    );
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    if (!Array.isArray(data) || !Array.isArray(data[0])) throw new Error('Format inattendu');
+    const joined = data[0]
+      .map((seg: any) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+      .join('')
+      .trim();
+    if (!joined) throw new Error('Vide');
+    return joined;
+  };
+
+  const translateMyMemory = async (q: string): Promise<string> => {
+    const r = await fetch(
+      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(q.slice(0, 460))}&langpair=${encodeURIComponent(
+        `fr|${targetLang}`
+      )}`
     );
     if (!r.ok) throw new Error(`Service de traduction indisponible (HTTP ${r.status})`);
     const j = await r.json();
-    return String(j?.responseData?.translatedText || q);
+    const out = String(j?.responseData?.translatedText || '').trim();
+    if (isInvalidTranslation(out) || Number(j?.responseStatus || 200) >= 400) {
+      throw new Error('Quota de traduction temporairement atteint.');
+    }
+    return out;
+  };
+
+  const translateOne = async (q: string): Promise<string> => {
+    try {
+      return await translateGoogle(q);
+    } catch {
+      return await translateMyMemory(q);
+    }
   };
 
   const translatedTitle = title.trim() ? await translateOne(title.trim()) : '';
@@ -1052,7 +1181,7 @@ export async function translateDocumentText(
         outLines.push('');
         continue;
       }
-      if ((buf + '\n' + c).length > 420) {
+      if ((buf + '\n' + c).length > 1200) {
         await flush();
       }
       buf = buf ? `${buf}\n${c}` : c;
@@ -1061,6 +1190,205 @@ export async function translateDocumentText(
   }
 
   return { translatedTitle, translatedContent: outLines.join('\n') };
+}
+
+function toSafePdfWinAnsi(text: string): string {
+  return String(text || '')
+    .replace(/[\u2018\u2019\u201A]/g, "'")
+    .replace(/[\u201C\u201D\u201E]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\u0152/g, 'OE')
+    .replace(/\u0153/g, 'oe')
+    .replace(/\u20AC/g, 'EUR')
+    .replace(/[\u0102\u0103]/g, (m) => (m === '\u0102' ? 'A' : 'a'))
+    .replace(/[\u0218\u015E\u0219\u015F]/g, (m) => (m === '\u0218' || m === '\u015E' ? 'S' : 's'))
+    .replace(/[\u021A\u0162\u021B\u0163]/g, (m) => (m === '\u021A' || m === '\u0162' ? 'T' : 't'))
+    .replace(/\u00A0/g, ' ')
+    .replace(/[^\x20-\x7E\xA1-\xFF\n]/g, '');
+}
+
+/**
+ * Génère un vrai fichier PDF Groupe Facility multi-pages à partir de la traduction
+ * pour pouvoir l'attacher en 1 clic directement dans Monday (colonne Traductions PDF).
+ */
+export async function generateTranslatedPdfFile(input: {
+  doc: BaseDocumentItem;
+  lang: TranslationLangOption;
+  translatedTitle: string;
+  translatedContent: string;
+}): Promise<{ file: File | null; requiresPrintFallback?: boolean }> {
+  // L'arabe (script RTL non-Latin) nécessite l'impression HTML navigateur pour préserver la ligature droite->gauche
+  if (input.lang.code === 'ar') {
+    return { file: null, requiresPrintFallback: true };
+  }
+
+  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
+  const pdfDoc = await PDFDocument.create();
+  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const pageWidth = 595.28; // A4 portrait
+  const pageHeight = 841.89;
+  const marginX = 44;
+  const contentWidth = pageWidth - marginX * 2;
+
+  const darkBlue = rgb(27 / 255, 69 / 255, 101 / 255); // #1B4565
+  const skyBlue = rgb(57 / 255, 169 / 255, 220 / 255); // #39A9DC
+  const gold = rgb(247 / 255, 172 / 255, 55 / 255); // #F7AC37
+  const slate = rgb(71 / 255, 85 / 255, 105 / 255);
+  const softBg = rgb(244 / 255, 249 / 255, 252 / 255);
+
+  const wrapParagraph = (
+    text: string,
+    font: typeof fontRegular,
+    fontSize: number,
+    maxW: number
+  ): string[] => {
+    const clean = toSafePdfWinAnsi(text).trim();
+    if (!clean) return [''];
+    const words = clean.split(/\s+/);
+    const lines: string[] = [];
+    let current = '';
+    for (const w of words) {
+      const candidate = current ? `${current} ${w}` : w;
+      if (font.widthOfTextAtSize(candidate, fontSize) <= maxW) {
+        current = candidate;
+      } else {
+        if (current) lines.push(current);
+        if (font.widthOfTextAtSize(w, fontSize) > maxW) {
+          let part = '';
+          for (const ch of w) {
+            if (font.widthOfTextAtSize(part + ch, fontSize) > maxW) {
+              if (part) lines.push(part);
+              part = ch;
+            } else {
+              part += ch;
+            }
+          }
+          current = part;
+        } else {
+          current = w;
+        }
+      }
+    }
+    if (current) lines.push(current);
+    return lines;
+  };
+
+  let page = pdfDoc.addPage([pageWidth, pageHeight]);
+  const pages = [page];
+
+  // En-tête charté Groupe Facility sur page 1
+  page.drawRectangle({ x: 0, y: pageHeight - 92, width: pageWidth, height: 92, color: darkBlue });
+  page.drawRectangle({ x: 0, y: pageHeight - 96, width: pageWidth, height: 4, color: skyBlue });
+  page.drawText('GROUPE FACILITY  |  BASE DOCUMENTAIRE', {
+    x: marginX,
+    y: pageHeight - 30,
+    size: 9.5,
+    font: fontBold,
+    color: gold,
+  });
+
+  const badgeText = toSafePdfWinAnsi(
+    `${input.doc.reference}  -  Indice ${input.doc.indice}  -  Version ${input.lang.shortTag} (${input.lang.label})`
+  );
+  page.drawText(badgeText, {
+    x: marginX,
+    y: pageHeight - 48,
+    size: 10.5,
+    font: fontBold,
+    color: rgb(1, 1, 1),
+  });
+
+  const titleLines = wrapParagraph(input.translatedTitle || input.doc.titre, fontBold, 14, contentWidth).slice(0, 2);
+  titleLines.forEach((tl, idx) => {
+    page.drawText(tl, {
+      x: marginX,
+      y: pageHeight - 67 - idx * 16,
+      size: 13.5,
+      font: fontBold,
+      color: rgb(1, 1, 1),
+    });
+  });
+
+  // Cartouche méta sous le bandeau
+  let cursorY = pageHeight - 122;
+  page.drawRectangle({ x: marginX, y: cursorY - 12, width: contentWidth, height: 24, color: softBg });
+  const metaLine = toSafePdfWinAnsi(
+    `Original : ${input.doc.fullName}  |  Date : ${formatFrDate(input.doc.dateModification || input.doc.dateCreation)}`
+  );
+  page.drawText(metaLine.slice(0, 96), {
+    x: marginX + 10,
+    y: cursorY - 4,
+    size: 8.8,
+    font: fontRegular,
+    color: slate,
+  });
+  cursorY -= 32;
+
+  const bodyFontSize = 10.5;
+  const lineHeight = 15.5;
+  const bottomLimit = 56;
+
+  const paragraphs = (input.translatedContent || '').split(/\r?\n/);
+  for (const rawP of paragraphs) {
+    if (!rawP.trim()) {
+      cursorY -= 8;
+      if (cursorY < bottomLimit) {
+        page = pdfDoc.addPage([pageWidth, pageHeight]);
+        pages.push(page);
+        cursorY = pageHeight - 54;
+      }
+      continue;
+    }
+
+    const wrapped = wrapParagraph(rawP, fontRegular, bodyFontSize, contentWidth);
+    for (const line of wrapped) {
+      if (cursorY < bottomLimit) {
+        page = pdfDoc.addPage([pageWidth, pageHeight]);
+        pages.push(page);
+        cursorY = pageHeight - 54;
+      }
+      page.drawText(line, {
+        x: marginX,
+        y: cursorY,
+        size: bodyFontSize,
+        font: fontRegular,
+        color: rgb(30 / 255, 41 / 255, 59 / 255),
+      });
+      cursorY -= lineHeight;
+    }
+    cursorY -= 4;
+  }
+
+  // Pied de page avec pagination sur toutes les pages
+  pages.forEach((p, idx) => {
+    p.drawLine({
+      start: { x: marginX, y: 38 },
+      end: { x: pageWidth - marginX, y: 38 },
+      thickness: 0.6,
+      color: rgb(203 / 255, 213 / 255, 225 / 255),
+    });
+    p.drawText(
+      toSafePdfWinAnsi(`${input.doc.reference} [${input.lang.shortTag}]  -  Groupe Facility Base Documentaire`),
+      { x: marginX, y: 24, size: 8.5, font: fontRegular, color: slate }
+    );
+    const pageStr = `Page ${idx + 1} / ${pages.length}`;
+    p.drawText(pageStr, {
+      x: pageWidth - marginX - fontRegular.widthOfTextAtSize(pageStr, 8.5),
+      y: 24,
+      size: 8.5,
+      font: fontBold,
+      color: darkBlue,
+    });
+  });
+
+  const pdfBytes = await pdfDoc.save();
+  const safeBytes = new Uint8Array(pdfBytes);
+  const fileName = `${sanitizeFileName(input.doc.fullName)} [${input.lang.shortTag}].pdf`;
+  const file = new File([safeBytes], fileName, { type: 'application/pdf', lastModified: Date.now() });
+  return { file };
 }
 
 function escapeHtml(s: string): string {
@@ -1121,12 +1449,16 @@ export function openPrintableTranslatedSheet(input: {
 </body>
 </html>`;
 
-  const w = window.open('', '_blank', 'width=900,height=760');
-  if (w) {
-    w.document.open();
-    w.document.write(html);
-    w.document.close();
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  const w = window.open(blobUrl, '_blank');
+  if (!w) {
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = `${sanitizeFileName(input.doc.fullName)} [${input.lang.shortTag}].html`;
+    a.click();
   }
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
 }
 
 export function exportBaseDocCsv(documents: BaseDocumentItem[]): void {

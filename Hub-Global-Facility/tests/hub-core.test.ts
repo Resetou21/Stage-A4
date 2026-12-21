@@ -12,6 +12,11 @@ import {
   parseOneOnOnePilote,
   sanitizeMondayText,
 } from '../src/services/planActionUtils.ts';
+import {
+  consolidateEmployeesForRhSync,
+  extractBirthdayFromDob,
+  normalizeEmployeeNameKey,
+} from '../src/services/rhSyncService.ts';
 
 test('mondayClient deduplicates simultaneous identical read queries and caches for TTL', async () => {
   invalidateMondayReadCache();
@@ -248,4 +253,28 @@ test('doesActionMatchPerson avoids Guillou surname collisions while matching exa
     doesActionMatchPerson({ ...baseAction, pilote: 'Guillou', ownerTokens: ['Guillou'] }, basePerson),
     false
   );
+});
+
+test('RH cascade sync normalizes inverted names, strips birth year (RGPD), and keeps multi-contract active employees', () => {
+  assert.equal(normalizeEmployeeNameKey('DUPONT Jean-Luc'), normalizeEmployeeNameKey('Jean Luc Dupont'));
+  assert.equal(normalizeEmployeeNameKey('Élodie GÉRAUD'), normalizeEmployeeNameKey('GERAUD Elodie'));
+
+  const b1 = extractBirthdayFromDob('1988-07-14');
+  assert.deepEqual(b1, { mmdd: '07-14', displayFr: '14/07' });
+  assert.equal(b1.mmdd.includes('1988'), false);
+  assert.deepEqual(extractBirthdayFromDob('14/07'), { mmdd: '07-14', displayFr: '14/07' });
+  assert.deepEqual(extractBirthdayFromDob('invalid'), { mmdd: '', displayFr: '' });
+
+  // Même salarié avec un ancien CDD terminé + un CDI en cours -> doit rester En poste !
+  const consolidated = consolidateEmployeesForRhSync([
+    { nom: 'MARTIN Sophie', dob: '1992-03-22', isActive: false },
+    { nom: 'Sophie MARTIN', dob: '', isActive: true },
+    { nom: 'LEFEVRE Paul', dob: '1980-11-05', isActive: false },
+  ]);
+  assert.equal(consolidated.length, 2);
+  const sophie = consolidated.find((e) => e.key === normalizeEmployeeNameKey('Sophie Martin'));
+  const paul = consolidated.find((e) => e.key === normalizeEmployeeNameKey('Paul Lefevre'));
+  assert.equal(sophie?.isActive, true);
+  assert.equal(sophie?.mmdd, '03-22');
+  assert.equal(paul?.isActive, false);
 });

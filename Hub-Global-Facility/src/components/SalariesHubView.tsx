@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Cake,
   CheckCircle2,
   ExternalLink,
   FileText,
-  FolderOpen,
   Info,
   Loader2,
   MessageCircle,
@@ -11,13 +11,20 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
-  Sparkles,
   UserCheck,
+  UserMinus,
+  UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 
 import FavoriteHeartButton from './FavoriteHeartButton';
+import FacilitySelect from './FacilitySelect';
 import HubTabBar from './HubTabBar';
+import {
+  createSingleEmployeeWithBirthday,
+  toggleEmployeeStatusWithBirthday,
+} from '../services/rhSyncService';
 
 interface SalariesHubViewProps {
   monday: any;
@@ -80,6 +87,18 @@ export default function SalariesHubView({
   const [search, setSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'actifs' | 'tous' | 'sans_tel' | 'sortis'>('actifs');
   const [selectedSalarieId, setSelectedSalarieId] = useState<string>('');
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  // Modale ajout rapide hebdomadaire (Salarié + Anniversaire JJ/MM synchronisé)
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [addName, setAddName] = useState('');
+  const [addPhone, setAddPhone] = useState('');
+  const [addLang, setAddLang] = useState('Français');
+  const [addSecteur, setAddSecteur] = useState('');
+  const [addChantier, setAddChantier] = useState('');
+  const [addBirthday, setAddBirthday] = useState('');
+  const [savingAdd, setSavingAdd] = useState(false);
 
   const loadData = useCallback(
     async (force = false) => {
@@ -154,7 +173,7 @@ export default function SalariesHubView({
               langue: m.get('color_mm9enz2j') || 'Français',
               secteur: m.get('color_mm9essp0') || '',
               chantier: m.get('text_mm9efgtq') || '',
-              statut: m.get('color_mm9ea1d9') || 'Actif',
+              statut: m.get('color_mm9ea1d9') || 'En poste',
               derniereMaj: m.get('date_mm9ekt1k') || '',
             };
           })
@@ -210,6 +229,68 @@ export default function SalariesHubView({
   useEffect(() => {
     void loadData(false);
   }, [loadData]);
+
+  const showNotice = (type: 'ok' | 'err', text: string) => {
+    setFeedback({ type, text });
+    window.setTimeout(() => {
+      setFeedback((prev) => (prev?.text === text ? null : prev));
+    }, 6000);
+  };
+
+  const handleCreateEmployee = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addName.trim() || savingAdd) return;
+    setSavingAdd(true);
+    try {
+      const res = await createSingleEmployeeWithBirthday(monday, {
+        name: addName.trim(),
+        telephone: addPhone.trim(),
+        langue: addLang,
+        secteur: addSecteur,
+        chantier: addChantier.trim(),
+        birthdayInput: addBirthday.trim(),
+      });
+      setShowAddModal(false);
+      setAddName('');
+      setAddPhone('');
+      setAddLang('Français');
+      setAddSecteur('');
+      setAddChantier('');
+      setAddBirthday('');
+      await loadData(true);
+      showNotice(
+        'ok',
+        `${addName.trim()} ajouté en « En poste »${
+          res.birthdaySynced ? ' + anniversaire (JJ/MM) synchronisé automatiquement' : ''
+        }.`
+      );
+    } catch (err: any) {
+      showNotice('err', err?.message || 'Impossible de créer ce salarié.');
+    } finally {
+      setSavingAdd(false);
+    }
+  };
+
+  const handleToggleEmployeeStatus = async (s: RhSalarie) => {
+    if (togglingId) return;
+    const isCurrentlySorti = s.statut.toLowerCase() === 'sorti';
+    const nextActive = isCurrentlySorti;
+    setTogglingId(s.id);
+    try {
+      const res = await toggleEmployeeStatusWithBirthday(monday, s.id, s.name, nextActive);
+      await loadData(true);
+      showNotice(
+        'ok',
+        `${s.name} passé en « ${nextActive ? 'En poste' : 'Sorti'} »${
+          res.birthdaySynced ? ' (Anniversaires mis à jour automatiquement)' : ''
+        }.`
+      );
+    } catch (err: any) {
+      showNotice('err', err?.message || 'Impossible de modifier le statut RH.');
+    } finally {
+      setTogglingId(null);
+    }
+  };
 
   const stats = useMemo(() => {
     const actifs = salaries.filter((s) => s.statut.toLowerCase() !== 'sorti');
@@ -317,6 +398,28 @@ export default function SalariesHubView({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 14px',
+                borderRadius: '10px',
+                border: 'none',
+                backgroundColor: '#F7AC37',
+                color: '#1B4565',
+                fontFamily: "'Ruda', sans-serif",
+                fontSize: '12.5px',
+                fontWeight: 900,
+                cursor: 'pointer',
+                boxShadow: '0 4px 12px rgba(0,0,0,0.16)',
+              }}
+            >
+              <UserPlus size={14} />
+              <span>Ajouter un salarié</span>
+            </button>
             <a
               href={`https://groupefacility.monday.com/boards/${BOARD_SALARIES_ID}`}
               target="_blank"
@@ -363,6 +466,32 @@ export default function SalariesHubView({
         </div>
 
         {/* KPIs rapides */}
+        {feedback && (
+          <div
+            style={{
+              padding: '10px 14px',
+              borderRadius: '11px',
+              backgroundColor: feedback.type === 'ok' ? '#ECFDF5' : '#FEF2F2',
+              border: `1.5px solid ${feedback.type === 'ok' ? '#6EE7B7' : '#FECACA'}`,
+              color: feedback.type === 'ok' ? '#047857' : '#B91C1C',
+              fontSize: '12.5px',
+              fontWeight: 800,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+            }}
+          >
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer' }}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: '12px' }}>
           {[
             { label: 'Salariés actifs', val: stats.totalActifs, sub: `${stats.totalSortis} sorti(s) exclu(s)`, color: '#1B4565' },
@@ -537,29 +666,57 @@ export default function SalariesHubView({
                                 color: isSorti ? '#DC2626' : '#0E7042',
                               }}
                             >
-                              {s.statut || 'Actif'}
+                              {s.statut || 'En poste'}
                             </span>
                           </td>
-                          <td style={{ padding: '10px 12px', textAlign: 'right' }}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedSalarieId(s.id);
-                                setActiveTab('dossier');
-                              }}
-                              style={{
-                                padding: '5px 10px',
-                                borderRadius: '8px',
-                                border: '1px solid #B7D8EA',
-                                backgroundColor: '#F4F9FC',
-                                color: '#1B4565',
-                                fontSize: '11.5px',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                              }}
-                            >
-                              Ouvrir le suivi
-                            </button>
+                          <td style={{ padding: '10px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                              <button
+                                type="button"
+                                disabled={togglingId === s.id}
+                                onClick={() => void handleToggleEmployeeStatus(s)}
+                                title={
+                                  isSorti
+                                    ? 'Repasser ce salarié en poste (met aussi à jour Anniversaires)'
+                                    : 'Marquer ce salarié comme Sorti (retiré aussi du bandeau Anniversaires)'
+                                }
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  padding: '5px 9px',
+                                  borderRadius: '8px',
+                                  border: `1px solid ${isSorti ? '#A7F3D0' : '#FECACA'}`,
+                                  backgroundColor: isSorti ? '#ECFDF5' : '#FEF2F2',
+                                  color: isSorti ? '#047857' : '#B91C1C',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  cursor: togglingId === s.id ? 'wait' : 'pointer',
+                                }}
+                              >
+                                {isSorti ? <UserCheck size={12} /> : <UserMinus size={12} />}
+                                <span>{togglingId === s.id ? '…' : isSorti ? 'Réactiver' : 'Sortie'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedSalarieId(s.id);
+                                  setActiveTab('dossier');
+                                }}
+                                style={{
+                                  padding: '5px 10px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #B7D8EA',
+                                  backgroundColor: '#F4F9FC',
+                                  color: '#1B4565',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                Suivi
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -789,6 +946,158 @@ export default function SalariesHubView({
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* MODALE AJOUT RAPIDE SALARIÉ (HEBDOMADAIRE + SYNCHRO AUTO ANNIVERSAIRES JJ/MM) */}
+        {showAddModal && (
+          <div
+            onClick={() => !savingAdd && setShowAddModal(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(11, 45, 72, 0.52)',
+              backdropFilter: 'blur(3px)',
+              zIndex: 9900,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '16px',
+            }}
+          >
+            <form
+              onSubmit={handleCreateEmployee}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                maxWidth: '520px',
+                backgroundColor: '#FFFFFF',
+                borderRadius: '18px',
+                boxShadow: '0 24px 60px rgba(11, 45, 72, 0.25)',
+                overflow: 'hidden',
+              }}
+            >
+              <div style={{ padding: '16px 20px', backgroundColor: '#1B4565', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900 }}>
+                    Ajouter un salarié (au fil de l’eau)
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.82)', marginTop: '2px' }}>
+                    Enregistré dans Liste des Salariés + Anniversaires (JJ/MM RGPD) sans attendre l’import BDESE
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingAdd}
+                  onClick={() => setShowAddModal(false)}
+                  style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <label style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565' }}>
+                  Nom &amp; Prénom *
+                  <input
+                    type="text"
+                    required
+                    value={addName}
+                    onChange={(e) => setAddName(e.target.value)}
+                    placeholder="Ex : DUPONT Marie"
+                    style={{ width: '100%', boxSizing: 'border-box', marginTop: '4px', padding: '8px 11px', borderRadius: '9px', border: '1.5px solid #CFE3F0', fontSize: '13px', color: '#1B4565' }}
+                  />
+                </label>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <label style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565' }}>
+                    Téléphone WhatsApp
+                    <input
+                      type="text"
+                      value={addPhone}
+                      onChange={(e) => setAddPhone(e.target.value)}
+                      placeholder="06 12 34 56 78"
+                      style={{ width: '100%', boxSizing: 'border-box', marginTop: '4px', padding: '8px 11px', borderRadius: '9px', border: '1.5px solid #CFE3F0', fontSize: '13px', color: '#1B4565' }}
+                    />
+                  </label>
+                  <label style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                      <Cake size={12} color="#D66927" /> Anniversaire (JJ/MM)
+                    </span>
+                    <input
+                      type="text"
+                      value={addBirthday}
+                      onChange={(e) => setAddBirthday(e.target.value)}
+                      placeholder="Ex : 14/07 (sans année)"
+                      style={{ width: '100%', boxSizing: 'border-box', marginTop: '4px', padding: '8px 11px', borderRadius: '9px', border: '1.5px solid #CFE3F0', fontSize: '13px', color: '#1B4565' }}
+                    />
+                  </label>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <div style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '4px' }}>Langue</div>
+                    <FacilitySelect
+                      compact
+                      minWidth="100%"
+                      value={addLang}
+                      onChange={setAddLang}
+                      options={['Français', 'Portugais', 'Espagnol', 'Anglais', 'Italien', 'Arabe'].map((l) => ({
+                        value: l,
+                        label: l,
+                      }))}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '4px' }}>Secteur / Animatrice</div>
+                    <FacilitySelect
+                      compact
+                      minWidth="100%"
+                      value={addSecteur}
+                      onChange={setAddSecteur}
+                      options={[
+                        { value: '', label: 'Non défini' },
+                        { value: 'Natacha THOMAS', label: 'Natacha THOMAS' },
+                        { value: 'Ketty PAULIN', label: 'Ketty PAULIN' },
+                        { value: 'Émilie TOBIE', label: 'Émilie TOBIE' },
+                        { value: 'GROUPE FACILITY', label: 'GROUPE FACILITY' },
+                        { value: 'SIEGE', label: 'SIEGE' },
+                        { value: 'Divers', label: 'Divers' },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <label style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565' }}>
+                  Chantier principal (optionnel)
+                  <input
+                    type="text"
+                    value={addChantier}
+                    onChange={(e) => setAddChantier(e.target.value)}
+                    placeholder="Ex : Clinique Jules Verne, Siège..."
+                    style={{ width: '100%', boxSizing: 'border-box', marginTop: '4px', padding: '8px 11px', borderRadius: '9px', border: '1.5px solid #CFE3F0', fontSize: '13px', color: '#1B4565' }}
+                  />
+                </label>
+              </div>
+
+              <div style={{ padding: '12px 20px', borderTop: '1px solid #E2EEF6', backgroundColor: '#F8FBFE', display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={savingAdd}
+                  onClick={() => setShowAddModal(false)}
+                  style={{ padding: '8px 14px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingAdd || !addName.trim()}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '9px', border: 'none', backgroundColor: '#39A9DC', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: savingAdd ? 'wait' : 'pointer' }}
+                >
+                  <UserPlus size={14} /> {savingAdd ? 'Enregistrement…' : 'Ajouter le salarié'}
+                </button>
+              </div>
+            </form>
           </div>
         )}
       </div>

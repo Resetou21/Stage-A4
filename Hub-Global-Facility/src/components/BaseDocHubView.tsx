@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Archive,
   BookOpen,
   Check,
   CheckCircle2,
@@ -14,14 +15,18 @@ import {
   History,
   Info,
   Languages,
+  Loader2,
   Mail,
+  Printer,
   RefreshCw,
   Search,
   Send,
+  Sparkles,
   Upload,
   Users,
   X,
 } from 'lucide-react';
+import FacilitySelect from './FacilitySelect';
 import {
   BASE_DOC_BOARD_URL,
   BASE_DOC_DIRECTORY_BOARD_URL,
@@ -34,14 +39,17 @@ import {
   DocTypeCode,
   TRANSLATION_LANGS,
   TranslationLangOption,
+  archiveBaseDocument,
   computeNextDocNumber,
   computeNextIndice,
   createBaseDocument,
   exportBaseDocCsv,
+  extractPdfTextFromUrlOrFile,
   fetchBaseDocumentaireData,
   formatDocFullName,
   formatDocReference,
   formatFrDate,
+  generateTranslatedPdfFile,
   getDocServiceMeta,
   getDocTypeMeta,
   getTodayIso,
@@ -418,13 +426,19 @@ export default function BaseDocHubView({
   // Modal Détail / Historique / Traductions (Section 10)
   const [detailDocId, setDetailDocId] = useState<string | null>(null);
   const [detailSubTab, setDetailSubTab] = useState<'history' | 'translations'>('history');
+  const [transMode, setTransMode] = useState<'auto' | 'upload'>('auto');
   const [transLang, setTransLang] = useState<TranslationLangOption['code']>('en');
   const [transUploadFile, setTransUploadFile] = useState<File | null>(null);
   const [uploadingTrans, setUploadingTrans] = useState(false);
+  const [extractingPdf, setExtractingPdf] = useState(false);
+  const [extractPdfInfo, setExtractPdfInfo] = useState<string>('');
   const [transSourceText, setTransSourceText] = useState('');
   const [transResultTitle, setTransResultTitle] = useState('');
   const [transResultText, setTransResultText] = useState('');
   const [translating, setTranslating] = useState(false);
+  const [savingGeneratedPdf, setSavingGeneratedPdf] = useState(false);
+  const [confirmArchiveId, setConfirmArchiveId] = useState<string | null>(null);
+  const [archivingDocId, setArchivingDocId] = useState<string | null>(null);
 
   // Édition Annuaire Services
   const [editingDirId, setEditingDirId] = useState<string | null>(null);
@@ -435,6 +449,7 @@ export default function BaseDocHubView({
   const createFileInputRef = useRef<HTMLInputElement | null>(null);
   const editFileInputRef = useRef<HTMLInputElement | null>(null);
   const transFileInputRef = useRef<HTMLInputElement | null>(null);
+  const transLocalPdfExtractRef = useRef<HTMLInputElement | null>(null);
 
   const notify = useCallback((type: 'ok' | 'warn' | 'err', text: string) => {
     setToast({ type, text });
@@ -480,15 +495,20 @@ export default function BaseDocHubView({
     void loadData();
   }, [loadData]);
 
-  // Services auxquels l'utilisateur connecté appartient (détecté via son e-mail dans l'Annuaire Diffusion)
+  // Services auxquels l'utilisateur connecté appartient (détecté via son e-mail exact ou nom complet)
   const myDiffusionServices = useMemo(() => {
     const emailNorm = (userEmail || '').trim().toLowerCase();
     const nameNorm = (userName || '').trim().toLowerCase();
     const matched: string[] = [];
     for (const row of directory) {
-      const hasEmail = emailNorm && row.emails.includes(emailNorm);
-      const hasName = nameNorm.length >= 4 && row.contactsLabel.toLowerCase().includes(nameNorm.split(' ')[0]);
-      if (hasEmail || hasName) {
+      const hasEmail = Boolean(emailNorm && row.emails.includes(emailNorm));
+      const hasFullName = Boolean(
+        nameNorm.length >= 5 &&
+          row.contactsLabel
+            .split(/[,;\n]+/)
+            .some((part) => part.trim().toLowerCase() === nameNorm)
+      );
+      if (hasEmail || hasFullName) {
         matched.push(row.serviceName);
       }
     }
@@ -721,6 +741,7 @@ export default function BaseDocHubView({
     const meta = getDocServiceMeta(code);
     if (meta.defaultDiffusion.length > 0) {
       setCreateTargetServices(meta.defaultDiffusion);
+      setCreateExcludedEmails([]);
     }
   };
 
@@ -886,12 +907,48 @@ export default function BaseDocHubView({
     }
   };
 
-  // Traduction automatique + fiche imprimable PDF (Section 10)
+  // Extraction automatique du texte du PDF (depuis Monday ou fichier local)
+  const handleExtractPdfText = useCallback(
+    async (doc: BaseDocumentItem, localFile?: File) => {
+      const activePdfUrl = doc.pdfFiles[0]?.url;
+      if (!localFile && !activePdfUrl) {
+        setExtractPdfInfo('Aucun PDF attaché à ce document : collez votre texte français ci-dessous.');
+        return;
+      }
+      setExtractingPdf(true);
+      setExtractPdfInfo('Lecture du PDF en cours…');
+      try {
+        const res = await extractPdfTextFromUrlOrFile(
+          localFile ? { localFile } : { pdfUrl: activePdfUrl }
+        );
+        if (res.isScannedEmpty || !res.text.trim()) {
+          setExtractPdfInfo(
+            'Ce PDF semble être une image scannée (sans texte sélectionnable). Collez le texte ci-dessous ou déposez votre PDF déjà traduit.'
+          );
+        } else {
+          setTransSourceText(res.text);
+          setExtractPdfInfo(
+            `✅ Texte extrait automatiquement (${res.totalPages} page${res.totalPages > 1 ? 's' : ''}, ${res.text.length} caractères).`
+          );
+        }
+      } catch (err: any) {
+        setExtractPdfInfo(
+          err?.message ||
+            'Lecture directe du PDF impossible : utilisez « Lire un PDF local » ou collez le texte français.'
+        );
+      } finally {
+        setExtractingPdf(false);
+      }
+    },
+    []
+  );
+
+  // Traduction automatique + génération PDF directe dans Monday (Section 10)
   const handleRunAutoTranslate = async () => {
     if (!detailDoc) return;
     const src = transSourceText.trim();
     if (!src && !detailDoc.titre) {
-      notify('err', 'Collez le texte du document à traduire.');
+      notify('err', 'Extrayez le texte du PDF ou collez le contenu français à traduire.');
       return;
     }
     setTranslating(true);
@@ -899,11 +956,70 @@ export default function BaseDocHubView({
       const res = await translateDocumentText(detailDoc.titre, src, transLang);
       setTransResultTitle(res.translatedTitle || detailDoc.titre);
       setTransResultText(res.translatedContent || '');
-      notify('ok', 'Traduction générée ! Vous pouvez la relire puis exporter la fiche PDF traduite.');
+      notify(
+        'ok',
+        'Traduction prête ! Relisez si besoin puis cliquez sur « Générer le PDF & enregistrer dans Monday ».'
+      );
     } catch (err: any) {
       notify('err', err?.message || 'Traduction indisponible pour le moment.');
     } finally {
       setTranslating(false);
+    }
+  };
+
+  const handleSaveGeneratedTranslationPdf = async () => {
+    if (!detailDoc || savingGeneratedPdf) return;
+    const langMeta = TRANSLATION_LANGS.find((l) => l.code === transLang) || TRANSLATION_LANGS[0];
+    setSavingGeneratedPdf(true);
+    try {
+      const built = await generateTranslatedPdfFile({
+        doc: detailDoc,
+        lang: langMeta,
+        translatedTitle: transResultTitle || detailDoc.titre,
+        translatedContent: transResultText || '',
+      });
+      if (built.requiresPrintFallback || !built.file) {
+        openPrintableTranslatedSheet({
+          doc: detailDoc,
+          lang: langMeta,
+          translatedTitle: transResultTitle || detailDoc.titre,
+          translatedContent: transResultText || '',
+        });
+        notify(
+          'warn',
+          'Pour l’arabe (sens droite → gauche), la fiche imprimable a été ouverte : enregistrez-la en PDF puis déposez-la via l’onglet « Déposer un PDF déjà traduit ».'
+        );
+        return;
+      }
+      const uploaded = await uploadDocumentTranslationPdf(
+        monday,
+        detailDoc,
+        langMeta.shortTag,
+        built.file,
+        userName || userEmail || 'Utilisateur'
+      );
+      if (!uploaded) throw new Error('Échec du téléversement du PDF traduit sur Monday.');
+      await loadData();
+      notify('ok', `PDF traduit [${langMeta.shortTag}] généré et attaché dans Monday : ${uploaded.name}`);
+    } catch (err: any) {
+      notify('err', err?.message || 'Impossible de générer ou enregistrer le PDF traduit.');
+    } finally {
+      setSavingGeneratedPdf(false);
+    }
+  };
+
+  const handleArchiveDoc = async (doc: BaseDocumentItem) => {
+    setArchivingDocId(doc.id);
+    try {
+      await archiveBaseDocument(monday, doc.id);
+      setConfirmArchiveId(null);
+      if (detailDocId === doc.id) setDetailDocId(null);
+      await loadData();
+      notify('ok', `Document « ${doc.reference} » archivé (récupérable dans les archives Monday).`);
+    } catch (err: any) {
+      notify('err', err?.message || 'Impossible d’archiver ce document.');
+    } finally {
+      setArchivingDocId(null);
     }
   };
 
@@ -922,14 +1038,6 @@ export default function BaseDocHubView({
     }
   };
 
-  const toggleServiceSelection = (list: string[], setList: (v: string[]) => void, name: string) => {
-    if (list.includes(name)) {
-      setList(list.filter((s) => s !== name));
-    } else {
-      setList([...list, name]);
-    }
-  };
-
   const filteredEditCandidates = useMemo(() => {
     const q = editDocSearch.trim().toLowerCase();
     if (!q) return documents;
@@ -943,10 +1051,15 @@ export default function BaseDocHubView({
   const openDetailModal = (doc: BaseDocumentItem, tab: 'history' | 'translations' = 'history') => {
     setDetailDocId(doc.id);
     setDetailSubTab(tab);
+    setTransMode('auto');
     setTransUploadFile(null);
-    setTransSourceText(doc.modificationApportee || '');
+    setTransSourceText('');
+    setExtractPdfInfo('');
     setTransResultTitle('');
     setTransResultText('');
+    if (tab === 'translations' && doc.pdfFiles[0]?.url) {
+      void handleExtractPdfText(doc);
+    }
   };
 
   return (
@@ -1304,47 +1417,60 @@ export default function BaseDocHubView({
               />
             </div>
 
-            <select
+            <FacilitySelect
+              compact
+              minWidth="175px"
               value={filterType}
-              onChange={(e) => setFilterType(e.target.value)}
-              style={{
-                padding: '7px 10px',
-                borderRadius: '9px',
-                border: '1px solid #CFE3F0',
-                fontSize: '12.5px',
-                color: '#1B4565',
-                backgroundColor: '#FFFFFF',
-                fontWeight: 700,
-              }}
-            >
-              <option value="ALL">Tous types (7)</option>
-              {DOC_TYPES.map((dt) => (
-                <option key={dt.code} value={dt.code}>
-                  {dt.code} — {dt.label}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setFilterType(val)}
+              options={[
+                { value: 'ALL', label: `Tous types (${DOC_TYPES.length})` },
+                ...DOC_TYPES.map((dt) => ({
+                  value: dt.code,
+                  label: `${dt.code} — ${dt.label}`,
+                })),
+              ]}
+            />
 
-            <select
+            <FacilitySelect
+              compact
+              searchable
+              minWidth="195px"
               value={filterService}
-              onChange={(e) => setFilterService(e.target.value)}
-              style={{
-                padding: '7px 10px',
-                borderRadius: '9px',
-                border: '1px solid #CFE3F0',
-                fontSize: '12.5px',
-                color: '#1B4565',
-                backgroundColor: '#FFFFFF',
-                fontWeight: 700,
-              }}
-            >
-              <option value="ALL">Tous services (10)</option>
-              {DOC_SERVICES.map((ds) => (
-                <option key={ds.code} value={ds.code}>
-                  {ds.code} — {ds.label}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setFilterService(val)}
+              options={[
+                { value: 'ALL', label: `Tous services (${DOC_SERVICES.length})` },
+                ...DOC_SERVICES.map((ds) => ({
+                  value: ds.code,
+                  label: `${ds.code} — ${ds.label}`,
+                })),
+              ]}
+            />
+
+            {(searchQuery.trim() || filterType !== 'ALL' || filterService !== 'ALL') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setFilterType('ALL');
+                  setFilterService('ALL');
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '6px 10px',
+                  borderRadius: '9px',
+                  border: '1px solid #FECACA',
+                  backgroundColor: '#FEF2F2',
+                  color: '#B91C1C',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={12} /> Réinitialiser
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1392,28 +1518,18 @@ export default function BaseDocHubView({
               </span>
             )}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={{ fontSize: '12px', color: '#4E7694', fontWeight: 700 }}>Voir comme :</span>
-            <select
+            <FacilitySelect
+              compact
+              minWidth="210px"
               value={manualRecipientService}
-              onChange={(e) => setManualRecipientService(e.target.value)}
-              style={{
-                padding: '5px 10px',
-                borderRadius: '8px',
-                border: '1px solid #CFE3F0',
-                fontSize: '12px',
-                fontWeight: 700,
-                color: '#1B4565',
-                backgroundColor: '#FFFFFF',
-              }}
-            >
-              <option value="">Mes services automatiques</option>
-              {DIFFUSION_SERVICES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => setManualRecipientService(val)}
+              options={[
+                { value: '', label: 'Mes services automatiques' },
+                ...DIFFUSION_SERVICES.map((s) => ({ value: s, label: s })),
+              ]}
+            />
           </div>
         </div>
       )}
@@ -1542,29 +1658,52 @@ export default function BaseDocHubView({
                     </div>
                   ) : (
                     <>
-                      <div style={{ fontSize: '12px', color: '#3989B7', fontWeight: 700 }}>
-                        {row.contactsLabel || 'Aucun nom renseigné'}
-                      </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                         {row.emails.length > 0 ? (
-                          row.emails.map((em) => (
-                            <span
-                              key={em}
-                              style={{
-                                fontSize: '11px',
-                                padding: '3px 8px',
-                                borderRadius: '6px',
-                                backgroundColor: '#F8FBFE',
-                                border: '1px solid #DCEBF5',
-                                color: '#1B4565',
-                              }}
-                            >
-                              {em}
-                            </span>
-                          ))
+                          row.emails.map((em) => {
+                            const matchedUser = mondayUsers.find((u) => u.email.toLowerCase() === em.toLowerCase());
+                            const label = matchedUser ? matchedUser.name : em;
+                            return (
+                              <span
+                                key={em}
+                                title={em}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  padding: '3.5px 9px 3.5px 4px',
+                                  borderRadius: '999px',
+                                  backgroundColor: '#EBF6FC',
+                                  border: '1px solid #BAE6FD',
+                                  color: '#0B2D48',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    width: '20px',
+                                    height: '20px',
+                                    borderRadius: '50%',
+                                    backgroundColor: getChipAvatarColor(label),
+                                    color: '#FFFFFF',
+                                    fontSize: '9px',
+                                    fontWeight: 800,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  {getChipInitials(label)}
+                                </span>
+                                <span>{label}</span>
+                              </span>
+                            );
+                          })
                         ) : (
                           <span style={{ fontSize: '11.5px', color: '#94A3B8', fontStyle: 'italic' }}>
-                            Aucun e-mail renseigné
+                            Aucun destinataire configuré
                           </span>
                         )}
                       </div>
@@ -1673,7 +1812,11 @@ export default function BaseDocHubView({
                     return (
                       <tr key={doc.id} style={{ borderBottom: '1px solid #EEF5FA' }}>
                         <td style={{ padding: '12px 14px', minWidth: '240px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                          <div
+                            onClick={() => openDetailModal(doc, 'history')}
+                            title="Cliquer pour ouvrir la fiche, l’historique et les traductions"
+                            style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap', cursor: 'pointer' }}
+                          >
                             <span
                               style={{
                                 fontFamily: "'Ruda', sans-serif",
@@ -1866,27 +2009,29 @@ export default function BaseDocHubView({
                             <button
                               type="button"
                               onClick={() => openDetailModal(doc, 'translations')}
-                              title="Traductions multilingues (EN, ES, PT...)"
+                              title="Traduire automatiquement ce PDF ou attacher une version traduite (EN, ES, PT...)"
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                justifyContent: 'center',
-                                width: '30px',
-                                height: '30px',
+                                gap: '4px',
+                                padding: '6px 9px',
                                 borderRadius: '8px',
                                 border: '1px solid #A7F3D0',
                                 backgroundColor: '#ECFDF5',
                                 color: '#047857',
+                                fontSize: '11.5px',
+                                fontWeight: 800,
                                 cursor: 'pointer',
                               }}
                             >
-                              <Languages size={14} />
+                              <Languages size={13} />
+                              <span>Traduire{doc.translationFiles.length > 0 ? ` (${doc.translationFiles.length})` : ''}</span>
                             </button>
 
                             <button
                               type="button"
                               onClick={() => openDetailModal(doc, 'history')}
-                              title="Historique des révisions et anciennes versions"
+                              title="Historique des révisions et anciennes versions PDF"
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -1902,6 +2047,52 @@ export default function BaseDocHubView({
                             >
                               <History size={14} />
                             </button>
+
+                            {!isViewerAccount &&
+                              (isAdmin ||
+                                (normalizedSelfEmail && doc.emailCreateur === normalizedSelfEmail)) &&
+                              (confirmArchiveId === doc.id ? (
+                                <button
+                                  type="button"
+                                  disabled={archivingDocId === doc.id}
+                                  onClick={() => void handleArchiveDoc(doc)}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '6px 9px',
+                                    borderRadius: '8px',
+                                    border: 'none',
+                                    backgroundColor: '#DC2626',
+                                    color: '#FFFFFF',
+                                    fontSize: '11px',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {archivingDocId === doc.id ? 'Archivage…' : 'Confirmer'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmArchiveId(doc.id)}
+                                  title="Archiver ce document (récupérable sur Monday)"
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    width: '30px',
+                                    height: '30px',
+                                    borderRadius: '8px',
+                                    border: '1px solid #FECACA',
+                                    backgroundColor: '#FEF2F2',
+                                    color: '#B91C1C',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <Archive size={13} />
+                                </button>
+                              ))}
                           </div>
                         </td>
                       </tr>
@@ -1982,7 +2173,7 @@ export default function BaseDocHubView({
             >
               <div>
                 <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#3989B7', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  Étape 7 · Nom automatique du document
+                  Aperçu en direct · Renommage automatique (Étape 7)
                 </div>
                 <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565', marginTop: '1px' }}>
                   {previewFullName}
@@ -2682,8 +2873,28 @@ export default function BaseDocHubView({
 
                   {/* Étape 4 : Nouveau fichier PDF */}
                   <section>
-                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '6px' }}>
-                      Étape 4 · Nouveau fichier PDF *
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', marginBottom: '6px' }}>
+                      <span style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565' }}>
+                        Étape 4 · Nouveau fichier PDF *
+                      </span>
+                      {selectedEditDoc.pdfFiles[0]?.url && (
+                        <a
+                          href={selectedEditDoc.pdfFiles[0].url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            fontSize: '11.5px',
+                            fontWeight: 700,
+                            color: '#3989B7',
+                            textDecoration: 'none',
+                          }}
+                        >
+                          <FileText size={12} /> Voir la version actuelle ({selectedEditDoc.indice}) <ExternalLink size={11} />
+                        </a>
+                      )}
                     </div>
                     <input
                       ref={editFileInputRef}
@@ -2943,7 +3154,12 @@ export default function BaseDocHubView({
               </button>
               <button
                 type="button"
-                onClick={() => setDetailSubTab('translations')}
+                onClick={() => {
+                  setDetailSubTab('translations');
+                  if (!transSourceText.trim() && detailDoc.pdfFiles[0]?.url && !extractingPdf) {
+                    void handleExtractPdfText(detailDoc);
+                  }
+                }}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -3101,40 +3317,95 @@ export default function BaseDocHubView({
                     )}
                   </div>
 
-                  {/* Choix langue cible */}
-                  <div style={{ padding: '14px 16px', borderRadius: '12px', backgroundColor: '#F8FBFE', border: '1px solid #DCEBF5', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                      <span style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565' }}>
-                        Langue cible
-                      </span>
+                  {/* Choix langue cible + mode clair */}
+                  <div style={{ padding: '15px 16px', borderRadius: '13px', backgroundColor: '#F8FBFE', border: '1.5px solid #DCEBF5', display: 'flex', flexDirection: 'column', gap: '13px' }}>
+                    <div>
+                      <div style={{ fontSize: '12px', fontWeight: 900, color: '#1B4565', marginBottom: '7px' }}>
+                        1. Choisissez la langue cible
+                      </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                        {TRANSLATION_LANGS.map((l) => (
-                          <button
-                            key={l.code}
-                            type="button"
-                            onClick={() => setTransLang(l.code)}
-                            style={{
-                              padding: '5px 10px',
-                              borderRadius: '8px',
-                              border: `1.5px solid ${transLang === l.code ? '#047857' : '#DCEBF5'}`,
-                              backgroundColor: transLang === l.code ? '#ECFDF5' : '#FFFFFF',
-                              color: '#1B4565',
-                              fontSize: '12px',
-                              fontWeight: 800,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {l.flag} {l.label}
-                          </button>
-                        ))}
+                        {TRANSLATION_LANGS.map((l) => {
+                          const act = transLang === l.code;
+                          return (
+                            <button
+                              key={l.code}
+                              type="button"
+                              onClick={() => {
+                                setTransLang(l.code);
+                                setTransResultTitle('');
+                                setTransResultText('');
+                              }}
+                              style={{
+                                padding: '6px 11px',
+                                borderRadius: '9px',
+                                border: `1.5px solid ${act ? '#047857' : '#DCEBF5'}`,
+                                backgroundColor: act ? '#ECFDF5' : '#FFFFFF',
+                                color: act ? '#065F46' : '#1B4565',
+                                fontSize: '12px',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {l.flag} {l.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
-                    {/* Option A : Déposer directement un PDF traduit */}
-                    {!isViewerAccount && (
-                      <div style={{ paddingTop: '8px', borderTop: '1px dashed #CFE3F0' }}>
-                        <div style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '6px' }}>
-                          Option 1 · Déposer un PDF déjà traduit (renommé auto [{TRANSLATION_LANGS.find((l) => l.code === transLang)?.shortTag}])
+                    {/* Switcher propre : Traduction auto vs Upload PDF déjà prêt */}
+                    <div style={{ display: 'inline-flex', gap: '4px', padding: '3px', borderRadius: '10px', backgroundColor: '#E2EEF6', width: 'fit-content' }}>
+                      <button
+                        type="button"
+                        onClick={() => setTransMode('auto')}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '6px 12px',
+                          borderRadius: '8px',
+                          border: 'none',
+                          backgroundColor: transMode === 'auto' ? '#FFFFFF' : 'transparent',
+                          color: transMode === 'auto' ? '#1B4565' : '#4E7694',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                          boxShadow: transMode === 'auto' ? '0 1px 3px rgba(11,45,72,0.1)' : 'none',
+                        }}
+                      >
+                        <Sparkles size={13} color="#39A9DC" />
+                        Traduire automatiquement ce PDF
+                      </button>
+                      {!isViewerAccount && (
+                        <button
+                          type="button"
+                          onClick={() => setTransMode('upload')}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '6px 12px',
+                            borderRadius: '8px',
+                            border: 'none',
+                            backgroundColor: transMode === 'upload' ? '#FFFFFF' : 'transparent',
+                            color: transMode === 'upload' ? '#1B4565' : '#4E7694',
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            boxShadow: transMode === 'upload' ? '0 1px 3px rgba(11,45,72,0.1)' : 'none',
+                          }}
+                        >
+                          <Upload size={13} color="#047857" />
+                          Déposer un PDF déjà traduit
+                        </button>
+                      )}
+                    </div>
+
+                    {transMode === 'upload' && !isViewerAccount ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
+                        <div style={{ fontSize: '12px', color: '#475569' }}>
+                          Importez un PDF déjà traduit (ex. depuis Canva ou Word) — il sera automatiquement renommé avec la mention{' '}
+                          <strong>[{TRANSLATION_LANGS.find((l) => l.code === transLang)?.shortTag}]</strong> et ajouté au document.
                         </div>
                         <input
                           ref={transFileInputRef}
@@ -3147,17 +3418,17 @@ export default function BaseDocHubView({
                           <button
                             type="button"
                             onClick={() => transFileInputRef.current?.click()}
-                            style={{ padding: '7px 12px', borderRadius: '8px', border: '1px solid #CFE3F0', backgroundColor: '#FFFFFF', color: '#1B4565', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                            style={{ padding: '8px 13px', borderRadius: '9px', border: '1.5px solid #CFE3F0', backgroundColor: '#FFFFFF', color: '#1B4565', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
                           >
-                            {transUploadFile ? transUploadFile.name : 'Choisir un PDF traduit...'}
+                            {transUploadFile ? transUploadFile.name : 'Choisir un PDF traduit…'}
                           </button>
                           <button
                             type="button"
                             disabled={!transUploadFile || uploadingTrans}
                             onClick={() => void handleUploadTranslation()}
                             style={{
-                              padding: '7px 14px',
-                              borderRadius: '8px',
+                              padding: '8px 15px',
+                              borderRadius: '9px',
                               border: 'none',
                               backgroundColor: '#047857',
                               color: '#FFFFFF',
@@ -3167,108 +3438,231 @@ export default function BaseDocHubView({
                               opacity: !transUploadFile ? 0.5 : 1,
                             }}
                           >
-                            {uploadingTrans ? 'Envoi...' : 'Attacher au document'}
+                            {uploadingTrans ? 'Envoi sur Monday…' : 'Attacher au document'}
                           </button>
                         </div>
                       </div>
-                    )}
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        {/* Extraction automatique du texte du PDF */}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                          <span style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565' }}>
+                            2. Texte français du document ({transSourceText.length.toLocaleString('fr-FR')} car.)
+                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            <input
+                              ref={transLocalPdfExtractRef}
+                              type="file"
+                              accept="application/pdf,.pdf"
+                              style={{ display: 'none' }}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f && detailDoc) void handleExtractPdfText(detailDoc, f);
+                                e.target.value = '';
+                              }}
+                            />
+                            {detailDoc.pdfFiles[0]?.url && (
+                              <button
+                                type="button"
+                                disabled={extractingPdf}
+                                onClick={() => void handleExtractPdfText(detailDoc)}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '5px 10px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #B8DCF0',
+                                  backgroundColor: '#FFFFFF',
+                                  color: '#1B4565',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                  cursor: extractingPdf ? 'wait' : 'pointer',
+                                }}
+                              >
+                                {extractingPdf ? <Loader2 size={12} className="animate-spin" /> : <FileText size={12} color="#39A9DC" />}
+                                Relire le PDF Monday
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={extractingPdf}
+                              onClick={() => transLocalPdfExtractRef.current?.click()}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '5px 10px',
+                                borderRadius: '8px',
+                                border: '1px solid #CBD5E1',
+                                backgroundColor: '#FFFFFF',
+                                color: '#475569',
+                                fontSize: '11.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Upload size={12} /> Lire un PDF depuis mon PC
+                            </button>
+                          </div>
+                        </div>
 
-                    {/* Option B : Traduction automatique + Fiche PDF traduite */}
-                    <div style={{ paddingTop: '8px', borderTop: '1px dashed #CFE3F0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <div style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565' }}>
-                        Option 2 · Traduire le contenu en 1 clic & générer une fiche PDF traduite Groupe Facility
-                      </div>
-                      <textarea
-                        rows={4}
-                        value={transSourceText}
-                        onChange={(e) => setTransSourceText(e.target.value)}
-                        placeholder="Collez ici les consignes ou le texte français du document à traduire..."
-                        style={{
-                          width: '100%',
-                          boxSizing: 'border-box',
-                          padding: '9px 11px',
-                          borderRadius: '9px',
-                          border: '1px solid #CFE3F0',
-                          fontSize: '12.5px',
-                          fontFamily: 'inherit',
-                          color: '#1B4565',
-                        }}
-                      />
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          disabled={translating}
-                          onClick={() => void handleRunAutoTranslate()}
+                        {extractPdfInfo && (
+                          <div
+                            style={{
+                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              padding: '7px 10px',
+                              borderRadius: '8px',
+                              backgroundColor: extractPdfInfo.startsWith('✅') ? '#ECFDF5' : '#FFFBEB',
+                              border: `1px solid ${extractPdfInfo.startsWith('✅') ? '#A7F3D0' : '#FDE68A'}`,
+                              color: extractPdfInfo.startsWith('✅') ? '#047857' : '#92400E',
+                            }}
+                          >
+                            {extractPdfInfo}
+                          </div>
+                        )}
+
+                        <textarea
+                          rows={5}
+                          value={transSourceText}
+                          onChange={(e) => setTransSourceText(e.target.value)}
+                          placeholder="Le texte du PDF s’affiche ici automatiquement (ou collez votre texte français)…"
                           style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            padding: '8px 14px',
+                            width: '100%',
+                            boxSizing: 'border-box',
+                            padding: '9px 11px',
                             borderRadius: '9px',
-                            border: 'none',
-                            backgroundColor: '#39A9DC',
-                            color: '#FFFFFF',
+                            border: '1.5px solid #CFE3F0',
+                            backgroundColor: '#FFFFFF',
                             fontSize: '12.5px',
-                            fontWeight: 800,
-                            cursor: translating ? 'wait' : 'pointer',
+                            fontFamily: 'inherit',
+                            color: '#1B4565',
+                            lineHeight: 1.5,
                           }}
-                        >
-                          <Languages size={14} />
-                          {translating
-                            ? 'Traduction en cours...'
-                            : `Traduire en ${TRANSLATION_LANGS.find((l) => l.code === transLang)?.label}`}
-                        </button>
-                        {(transResultTitle || transResultText) && (
+                        />
+
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                           <button
                             type="button"
-                            onClick={() =>
-                              openPrintableTranslatedSheet({
-                                doc: detailDoc,
-                                lang: TRANSLATION_LANGS.find((l) => l.code === transLang) || TRANSLATION_LANGS[0],
-                                translatedTitle: transResultTitle,
-                                translatedContent: transResultText,
-                              })
-                            }
+                            disabled={translating || extractingPdf}
+                            onClick={() => void handleRunAutoTranslate()}
                             style={{
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: '6px',
-                              padding: '8px 14px',
+                              padding: '9px 15px',
                               borderRadius: '9px',
                               border: 'none',
-                              backgroundColor: '#1B4565',
+                              backgroundColor: '#39A9DC',
                               color: '#FFFFFF',
                               fontSize: '12.5px',
                               fontWeight: 800,
-                              cursor: 'pointer',
+                              cursor: translating ? 'wait' : 'pointer',
                             }}
                           >
-                            <Download size={14} /> Exporter fiche PDF traduite
+                            {translating ? <Loader2 size={14} className="animate-spin" /> : <Languages size={14} />}
+                            {translating
+                              ? 'Traduction en cours…'
+                              : `Traduire en ${TRANSLATION_LANGS.find((l) => l.code === transLang)?.label}`}
                           </button>
+
+                          {(transResultTitle || transResultText) && !isViewerAccount && (
+                            <button
+                              type="button"
+                              disabled={savingGeneratedPdf}
+                              onClick={() => void handleSaveGeneratedTranslationPdf()}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '9px 15px',
+                                borderRadius: '9px',
+                                border: 'none',
+                                backgroundColor: '#047857',
+                                color: '#FFFFFF',
+                                fontSize: '12.5px',
+                                fontWeight: 800,
+                                cursor: savingGeneratedPdf ? 'wait' : 'pointer',
+                              }}
+                            >
+                              {savingGeneratedPdf ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                              {savingGeneratedPdf
+                                ? 'Génération & envoi PDF…'
+                                : `Générer le PDF [${TRANSLATION_LANGS.find((l) => l.code === transLang)?.shortTag}] & enregistrer dans Monday`}
+                            </button>
+                          )}
+
+                          {(transResultTitle || transResultText) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openPrintableTranslatedSheet({
+                                  doc: detailDoc,
+                                  lang: TRANSLATION_LANGS.find((l) => l.code === transLang) || TRANSLATION_LANGS[0],
+                                  translatedTitle: transResultTitle,
+                                  translatedContent: transResultText,
+                                })
+                              }
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '8px 12px',
+                                borderRadius: '9px',
+                                border: '1px solid #CBD5E1',
+                                backgroundColor: '#FFFFFF',
+                                color: '#1B4565',
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Printer size={13} /> Aperçu / Imprimer
+                            </button>
+                          )}
+                        </div>
+
+                        {(transResultTitle || transResultText) && (
+                          <div style={{ padding: '12px 13px', borderRadius: '10px', backgroundColor: '#FFFFFF', border: '1.5px solid #A7F3D0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ fontSize: '11px', fontWeight: 800, color: '#047857', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                              Résultat traduit (modifiable avant génération du PDF)
+                            </div>
+                            <input
+                              type="text"
+                              value={transResultTitle}
+                              onChange={(e) => setTransResultTitle(e.target.value)}
+                              style={{
+                                width: '100%',
+                                boxSizing: 'border-box',
+                                padding: '6px 9px',
+                                borderRadius: '7px',
+                                border: '1px solid #D1FAE5',
+                                fontSize: '13px',
+                                fontWeight: 800,
+                                color: '#065F46',
+                              }}
+                            />
+                            <textarea
+                              rows={5}
+                              value={transResultText}
+                              onChange={(e) => setTransResultText(e.target.value)}
+                              style={{
+                                width: '100%',
+                                boxSizing: 'border-box',
+                                padding: '7px 9px',
+                                borderRadius: '7px',
+                                border: '1px solid #E2EEF6',
+                                fontSize: '12.5px',
+                                color: '#1B4565',
+                                fontFamily: 'inherit',
+                                lineHeight: 1.55,
+                              }}
+                            />
+                          </div>
                         )}
                       </div>
-                      {(transResultTitle || transResultText) && (
-                        <div style={{ padding: '10px 12px', borderRadius: '9px', backgroundColor: '#FFFFFF', border: '1px solid #A7F3D0' }}>
-                          <div style={{ fontSize: '12px', fontWeight: 900, color: '#047857', marginBottom: '4px' }}>
-                            {transResultTitle}
-                          </div>
-                          <textarea
-                            rows={4}
-                            value={transResultText}
-                            onChange={(e) => setTransResultText(e.target.value)}
-                            style={{
-                              width: '100%',
-                              boxSizing: 'border-box',
-                              border: 'none',
-                              outline: 'none',
-                              fontSize: '12.5px',
-                              color: '#1B4565',
-                              fontFamily: 'inherit',
-                            }}
-                          />
-                        </div>
-                      )}
-                    </div>
+                    )}
                   </div>
                 </>
               )}

@@ -9,6 +9,10 @@ import type {
   BdeseMonthlyRecord,
   BdeseParseResult,
 } from './bdeseParser';
+import {
+  syncEmployeesToRhAndBirthdays,
+  type RhCascadeSyncResult,
+} from './rhSyncService';
 
 export const BDESE_WORKSPACE_ID = '8524206';
 
@@ -896,14 +900,21 @@ export async function upsertBdeseImport(
   monday: any,
   parsed: BdeseParseResult,
   existing: BdeseLoadedData,
-  options?: { syncDetailBoards?: boolean; onProgress?: (step: string) => void }
-): Promise<{ monthsUpserted: number; annualUpserted: boolean; detailRowsSynced: number; detailWarnings: string[] }> {
+  options?: { syncDetailBoards?: boolean; syncRhAndBirthdays?: boolean; onProgress?: (step: string) => void }
+): Promise<{
+  monthsUpserted: number;
+  annualUpserted: boolean;
+  detailRowsSynced: number;
+  detailWarnings: string[];
+  rhCascade?: RhCascadeSyncResult;
+}> {
   const year = parsed.year;
   const groupsCopy = { ...existing.monthlyGroupsByYear };
   let monthsUpserted = 0;
   let detailRowsSynced = 0;
   const detailWarnings: string[] = [];
   const syncDetailBoards = options?.syncDetailBoards !== false;
+  const syncRhAndBirthdays = options?.syncRhAndBirthdays !== false;
 
   const existingMonthMap = new Map<string, BdeseMonthlyRecord>();
   existing.monthly.forEach((m) => existingMonthMap.set(`${m.year}-${m.month}`, m));
@@ -1429,7 +1440,20 @@ export async function upsertBdeseImport(
     }
   }
 
-  return { monthsUpserted, annualUpserted, detailRowsSynced, detailWarnings };
+  // 5. Synchronisation en cascade RGPD -> 👥 Liste des Salariés (5108574616) + 🎂 Anniversaires (5108873404)
+  let rhCascade: RhCascadeSyncResult | undefined;
+  if (syncRhAndBirthdays && parsed.employees.length > 0) {
+    rhCascade = await syncEmployeesToRhAndBirthdays(
+      monday,
+      parsed.employees.map((e) => ({ nom: e.nom, dob: e.dob, isActive: e.isActive })),
+      options?.onProgress
+    );
+    if (rhCascade.warnings.length > 0) {
+      detailWarnings.push(...rhCascade.warnings);
+    }
+  }
+
+  return { monthsUpserted, annualUpserted, detailRowsSynced, detailWarnings, rhCascade };
 }
 
 export function exportBdeseToExcel(

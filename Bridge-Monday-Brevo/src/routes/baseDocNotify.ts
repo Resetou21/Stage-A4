@@ -242,25 +242,133 @@ baseDocNotifyRouter.post('/api/docs/notify', async (req: Request, res: Response)
 
 const SUPPORTED_TRANSLATION_LANGS = new Set(['en', 'es', 'pt', 'ar', 'ro', 'de', 'it', 'pl', 'ru']);
 
-async function translateChunkMyMemory(text: string, targetLang: string): Promise<string> {
-  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(`fr|${targetLang}`)}`;
+function isAllowedMondayAssetUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    return (
+      h === 'monday.com' ||
+      h.endsWith('.monday.com') ||
+      h.endsWith('.monday.app') ||
+      h.endsWith('.amazonaws.com') ||
+      h.endsWith('.cloudfront.net')
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function translateChunkGoogle(text: string, targetLang: string): Promise<string> {
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=fr&tl=${encodeURIComponent(
+    targetLang
+  )}&dt=t&q=${encodeURIComponent(text)}`;
   const resp = await fetch(url, {
     method: 'GET',
     headers: { accept: 'application/json' },
   });
   if (!resp.ok) {
-    throw new Error(`Service de traduction indisponible (HTTP ${resp.status})`);
+    throw new Error(`Google Translate HTTP ${resp.status}`);
+  }
+  const data = (await resp.json()) as any;
+  if (!Array.isArray(data) || !Array.isArray(data[0])) {
+    throw new Error('Format de réponse traduction inattendu.');
+  }
+  const joined = data[0]
+    .map((seg: any) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+    .join('')
+    .trim();
+  if (!joined) throw new Error('Réponse de traduction vide.');
+  return joined;
+}
+
+async function translateChunkMyMemory(text: string, targetLang: string): Promise<string> {
+  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(
+    `fr|${targetLang}`
+  )}`;
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers: { accept: 'application/json' },
+  });
+  if (!resp.ok) {
+    throw new Error(`MyMemory HTTP ${resp.status}`);
   }
   const json = (await resp.json()) as {
     responseStatus?: number;
     responseData?: { translatedText?: string };
   };
   const out = String(json?.responseData?.translatedText || '').trim();
-  if (!out) {
-    throw new Error('Réponse de traduction vide.');
+  if (
+    !out ||
+    out.toUpperCase().includes('MYMEMORY WARNING') ||
+    out.toUpperCase().includes('QUERY LENGTH LIMIT') ||
+    Number(json?.responseStatus || 200) >= 400
+  ) {
+    throw new Error('Quota ou limite MyMemory atteinte.');
   }
   return out;
 }
+
+async function translateChunkReliable(text: string, targetLang: string): Promise<string> {
+  try {
+    return await translateChunkGoogle(text, targetLang);
+  } catch {
+    return await translateChunkMyMemory(text.slice(0, 460), targetLang);
+  }
+}
+
+/**
+ * POST /api/docs/extract-pdf
+ * Extrait automatiquement le texte d'un PDF hébergé sur Monday (contourne le CORS navigateur).
+ */
+baseDocNotifyRouter.post('/api/docs/extract-pdf', async (req: Request, res: Response) => {
+  const pdfUrl = String(req.body?.pdfUrl || '').trim();
+  if (!pdfUrl || !isAllowedMondayAssetUrl(pdfUrl)) {
+    return res.status(400).json({ ok: false, error: 'URL PDF Monday invalide ou non autorisée.' });
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    const resp = await fetch(pdfUrl, { signal: controller.signal });
+    clearTimeout(timer);
+
+    if (!resp.ok) {
+      return res.status(502).json({ ok: false, error: `Impossible de télécharger le PDF (HTTP ${resp.status}).` });
+    }
+    const arrayBuf = await resp.arrayBuffer();
+    if (arrayBuf.byteLength > 15 * 1024 * 1024) {
+      return res.status(413).json({ ok: false, error: 'PDF trop volumineux (> 15 Mo) pour l’extraction automatique.' });
+    }
+
+    // unpdf est un module ESM pur : import() dynamique natif pour rester compatible avec le build CommonJS
+    const dynamicImport = new Function('m', 'return import(m)') as (m: string) => Promise<any>;
+    const { extractText } = await dynamicImport('unpdf');
+    const extracted = await extractText(new Uint8Array(arrayBuf), { mergePages: true });
+    const rawText = Array.isArray(extracted.text) ? extracted.text.join('\n\n') : String(extracted.text || '');
+    const cleanText = rawText
+      .replace(/\r\n/g, '\n')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+      .slice(0, 20_000);
+
+    return res.status(200).json({
+      ok: true,
+      text: cleanText,
+      totalPages: Number(extracted.totalPages || 1),
+      isScannedEmpty: cleanText.length < 15,
+    });
+  } catch (err) {
+    logger.warn('Échec extraction texte PDF Base Documentaire', {
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Extraction PDF impossible pour ce fichier.',
+    });
+  }
+});
 
 /**
  * POST /api/docs/translate
@@ -278,12 +386,12 @@ baseDocNotifyRouter.post('/api/docs/translate', async (req: Request, res: Respon
   if (!title && !content) {
     return res.status(400).json({ ok: false, error: 'Titre ou texte à traduire requis.' });
   }
-  if (content.length > 6000) {
-    return res.status(400).json({ ok: false, error: 'Texte limité à 6 000 caractères par traduction.' });
+  if (content.length > 20_000) {
+    return res.status(400).json({ ok: false, error: 'Texte limité à 20 000 caractères par traduction.' });
   }
 
   try {
-    const translatedTitle = title ? await translateChunkMyMemory(title, targetLang) : '';
+    const translatedTitle = title ? await translateChunkReliable(title, targetLang) : '';
     const translatedLines: string[] = [];
 
     if (content) {
@@ -291,7 +399,7 @@ baseDocNotifyRouter.post('/api/docs/translate', async (req: Request, res: Respon
       let buffer = '';
       const flushBuffer = async () => {
         if (!buffer.trim()) return;
-        const translated = await translateChunkMyMemory(buffer, targetLang);
+        const translated = await translateChunkReliable(buffer, targetLang);
         translatedLines.push(translated);
         buffer = '';
       };
@@ -303,7 +411,7 @@ baseDocNotifyRouter.post('/api/docs/translate', async (req: Request, res: Respon
           translatedLines.push('');
           continue;
         }
-        if ((buffer + '\n' + clean).length > 420) {
+        if ((buffer + '\n' + clean).length > 1400) {
           await flushBuffer();
         }
         buffer = buffer ? `${buffer}\n${clean}` : clean;

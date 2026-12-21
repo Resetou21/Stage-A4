@@ -387,6 +387,7 @@ export default function BdeseHubView({
   const [syncing, setSyncing] = useState<boolean>(false);
   const [syncProgress, setSyncProgress] = useState<string | null>(null);
   const [syncDetailBoards, setSyncDetailBoards] = useState<boolean>(true);
+  const [syncRhAndBirthdays, setSyncRhAndBirthdays] = useState<boolean>(true);
   const [showAllQuals, setShowAllQuals] = useState<boolean>(false);
   const [importFeedback, setImportFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -602,17 +603,28 @@ export default function BdeseHubView({
     try {
       const res = await upsertBdeseImport(monday, parseResult, data, {
         syncDetailBoards,
+        syncRhAndBirthdays,
         onProgress: (step) => setSyncProgress(step),
       });
       const detailPart =
-        res.detailRowsSynced > 0 ? ` + ${res.detailRowsSynced} lignes détaillées synchronisées` : '';
+        res.detailRowsSynced > 0 ? ` + ${res.detailRowsSynced} lignes détaillées` : '';
+      const rhBits: string[] = [];
+      if (res.rhCascade) {
+        if (res.rhCascade.salariesCreated > 0) rhBits.push(`+${res.rhCascade.salariesCreated} salarié(s)`);
+        if (res.rhCascade.salariesExited > 0) rhBits.push(`${res.rhCascade.salariesExited} sortie(s)`);
+        if (res.rhCascade.salariesReactivated > 0) rhBits.push(`${res.rhCascade.salariesReactivated} réactivé(s)`);
+        const bCount = res.rhCascade.birthdaysCreated + res.rhCascade.birthdaysUpdated;
+        if (bCount > 0) rhBits.push(`${bCount} anniversaire(s) MAJ`);
+        if (res.rhCascade.birthdaysExited > 0) rhBits.push(`${res.rhCascade.birthdaysExited} anniv. sorti(s)`);
+      }
+      const rhPart = rhBits.length > 0 ? ` · Synchro RH & Anniversaires : ${rhBits.join(', ')}` : '';
       const warnPart =
         res.detailWarnings.length > 0 ? ` (${res.detailWarnings.join(' · ')})` : '';
       setImportFeedback({
         type: 'ok',
         text: `Synchronisation Monday terminée : ${res.monthsUpserted} mois mis à jour${
           res.annualUpserted ? ` + Synthèse annuelle BDESE ${parseResult.year}` : ''
-        }${detailPart}.${warnPart}`,
+        }${detailPart}${rhPart}.${warnPart}`,
       });
       setSelectedYear(parseResult.year);
       await loadData(true);
@@ -1560,6 +1572,26 @@ export default function BdeseHubView({
                 style={{ accentColor: '#0F766E', width: '14px', height: '14px' }}
               />
               Synchroniser aussi les archives détaillées (Contrats par mois &amp; Base Salariés RH — sans doublon)
+            </label>
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                marginTop: '2px',
+                fontWeight: 800,
+                color: '#1B4565',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={syncRhAndBirthdays}
+                onChange={(e) => setSyncRhAndBirthdays(e.target.checked)}
+                style={{ accentColor: '#39A9DC', width: '14px', height: '14px' }}
+              />
+              Mettre à jour en cascade l’Annuaire Salariés (entrées/sorties sans écraser tél./langue) + les Anniversaires (JJ/MM RGPD)
             </label>
           </div>
 
