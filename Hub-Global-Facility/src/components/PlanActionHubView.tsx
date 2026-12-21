@@ -1259,6 +1259,25 @@ export default function PlanActionHubView({
     const showOwners =
       item.ownerTokens.length > 0 && !(opts?.hideSingleOwner && item.ownerTokens.length === 1);
 
+    // Mise en forme visuelle propre :
+    // 1) Si le titre est au format "Titre court : longue explication" sans description séparée, on les hiérarchise visuellement.
+    // 2) Si un texte >240 car. sans ":" a été rangé en entier dans avancement, on évite de répéter deux fois le début sur la carte.
+    let displayTitle = item.name;
+    let displayDesc = item.avancement;
+    if (!displayDesc && displayTitle.length > 95) {
+      const colonIdx = displayTitle.indexOf(':');
+      if (colonIdx >= 8 && colonIdx <= 115) {
+        displayTitle = displayTitle.slice(0, colonIdx).trim();
+        displayDesc = displayTitle ? item.name.slice(colonIdx + 1).trim() : '';
+      }
+    } else if (displayDesc && displayTitle.endsWith('…')) {
+      const prefix = displayTitle.slice(0, -1).trim();
+      if (prefix.length >= 30 && displayDesc.startsWith(prefix)) {
+        const rest = displayDesc.slice(prefix.length).trim();
+        displayDesc = rest ? `…${rest}` : '';
+      }
+    }
+
     return (
       <div
         key={item.id}
@@ -1309,20 +1328,29 @@ export default function PlanActionHubView({
         </button>
 
         {/* Contenu principal cliquable */}
-        <div onClick={() => openEditModal(item)} style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}>
+        <div
+          onClick={() => openEditModal(item)}
+          style={{ flex: 1, minWidth: 0, overflow: 'hidden', cursor: 'pointer' }}
+        >
           <div
             style={{
               fontSize: '14px',
               fontWeight: 800,
               color: item.isDone ? '#64748B' : '#0B2D48',
               textDecoration: item.isDone ? 'line-through' : 'none',
-              lineHeight: 1.35,
+              lineHeight: 1.38,
+              overflowWrap: 'anywhere',
+              wordBreak: 'break-word',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
             }}
           >
-            {item.name}
+            {displayTitle}
           </div>
 
-          {item.avancement && !item.isDone && (
+          {displayDesc && !item.isDone && (
             <div
               style={{
                 fontSize: '12.5px',
@@ -1330,13 +1358,15 @@ export default function PlanActionHubView({
                 lineHeight: 1.45,
                 marginTop: '4px',
                 whiteSpace: 'pre-line',
+                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
                 display: '-webkit-box',
                 WebkitLineClamp: 3,
                 WebkitBoxOrient: 'vertical',
                 overflow: 'hidden',
               }}
             >
-              {item.avancement}
+              {displayDesc}
             </div>
           )}
 
@@ -2590,7 +2620,7 @@ export default function PlanActionHubView({
                         {showPersonHistory && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '7px', maxHeight: '190px', overflowY: 'auto' }}>
                             {selectedPerson.updates.map((u) => (
-                              <div key={u.id} style={{ padding: '8px 10px', borderRadius: '9px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: '12px', color: '#334155', whiteSpace: 'pre-wrap' }}>
+                              <div key={u.id} style={{ padding: '8px 10px', borderRadius: '9px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: '12px', color: '#334155', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                                 <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', marginBottom: '2px' }}>
                                   {u.creatorName} · {formatDateTimeFr(u.createdAt)}
                                 </div>
@@ -3305,15 +3335,22 @@ export default function PlanActionHubView({
             >
               <form id="plan-action-form" onSubmit={handleSubmitModal} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div>
-                  <input
-                    type="text"
+                  <textarea
+                    rows={draft.name.length > 75 ? 2 : 1}
                     required
                     autoFocus={!editingItem}
                     disabled={isViewerAccount}
                     value={draft.name}
-                    onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
+                    onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value.replace(/\r?\n/g, ' ') }))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const form = e.currentTarget.form;
+                        if (form) form.requestSubmit();
+                      }
+                    }}
                     placeholder="Quelle est l’action à mener ? *"
-                    style={{ width: '100%', boxSizing: 'border-box', padding: '10px 13px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '14px', fontWeight: 700, color: '#0B2D48' }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: '10px 13px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '14px', fontWeight: 700, color: '#0B2D48', lineHeight: 1.4, resize: 'vertical', fontFamily: 'inherit', overflowWrap: 'anywhere' }}
                   />
                   {draft.name.trim().length > 220 && (
                     <div style={{ marginTop: '4px', fontSize: '11.5px', fontWeight: 600, color: '#0369A1' }}>
@@ -3677,7 +3714,7 @@ export default function PlanActionHubView({
                             <span style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>{u.creatorName}</span>
                             <span style={{ fontSize: '10.5px', color: '#64748B' }}>{formatDateTimeFr(u.createdAt)}</span>
                           </div>
-                          <div style={{ fontSize: '12.5px', color: '#334155', whiteSpace: 'pre-wrap', lineHeight: 1.4 }}>{u.textBody}</div>
+                          <div style={{ fontSize: '12.5px', color: '#334155', whiteSpace: 'pre-wrap', lineHeight: 1.4, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{u.textBody}</div>
                         </div>
                       ))
                     )}

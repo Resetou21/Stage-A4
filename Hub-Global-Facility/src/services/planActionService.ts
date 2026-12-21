@@ -522,7 +522,7 @@ function parseRawActionItem(raw: any): PlanActionItem {
   const responsableIds = extractPersonIds(respCol);
   const responsableNames = respCol?.text || '';
   const pilote = colMap.get(PLAN_ACTION_COLS.pilote)?.text || '';
-  const demandeur = colMap.get(PLAN_ACTION_COLS.demandeur)?.text || '';
+  const demandeur = prettifyMondayUserName(colMap.get(PLAN_ACTION_COLS.demandeur)?.text || '');
   const echeance = (colMap.get(PLAN_ACTION_COLS.echeance)?.text || '').slice(0, 10);
   const avancement = extractLongText(colMap.get(PLAN_ACTION_COLS.avancement));
   const dateCloture = (colMap.get(PLAN_ACTION_COLS.dateCloture)?.text || '').slice(0, 10);
@@ -579,7 +579,7 @@ function parseRawOneOnOne(raw: any): OneOnOnePerson {
     personIds: extractPersonIds(respCol),
     personMondayNames: respCol?.text || '',
     frequence: colMap.get(PLAN_ACTION_COLS.pilote)?.text || 'Hebdomadaire',
-    suiviPar: colMap.get(PLAN_ACTION_COLS.demandeur)?.text || '',
+    suiviPar: prettifyMondayUserName(colMap.get(PLAN_ACTION_COLS.demandeur)?.text || ''),
     prochainPoint,
     dernierPoint,
     notes: extractLongText(colMap.get(PLAN_ACTION_COLS.avancement)),
