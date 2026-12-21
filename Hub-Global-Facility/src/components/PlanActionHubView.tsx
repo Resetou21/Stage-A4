@@ -2697,22 +2697,22 @@ export default function PlanActionHubView({
                     <button
                       type="button"
                       onClick={() => openCreateModal({ person: selectedPerson, title: quickTitle, echeance: quickDue })}
-                      title="Ouvrir avec PDF & description"
+                      title="Ouvrir la fiche complète (Description, Priorité, Pièces jointes PDF)"
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
-                        gap: '4px',
-                        padding: '7px 9px',
+                        gap: '5px',
+                        padding: '7px 10px',
                         borderRadius: '8px',
-                        border: '1px solid #CBD5E1',
-                        backgroundColor: '#F8FAFC',
-                        color: '#0B2D48',
+                        border: '1px solid #BAE6FD',
+                        backgroundColor: '#F0F9FF',
+                        color: '#0369A1',
                         fontSize: '12px',
                         fontWeight: 700,
                         cursor: 'pointer',
                       }}
                     >
-                      <Paperclip size={13} color="#0097D7" /> PDF
+                      <FileText size={13} color="#0097D7" /> + Description / PDF
                     </button>
                     {quickTitle.trim().length > 220 && (
                       <div style={{ flexBasis: '100%', fontSize: '11.5px', fontWeight: 600, color: '#0369A1', paddingLeft: '24px' }}>
@@ -2997,6 +2997,36 @@ export default function PlanActionHubView({
                 }}
               >
                 Ajouter
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const foundP = quickOwnerKey.startsWith('p:')
+                    ? peopleMeetings.find((p) => p.id === quickOwnerKey.slice(2))
+                    : undefined;
+                  openCreateModal({
+                    person: foundP,
+                    service: selectedService !== 'ALL' ? selectedService : foundP?.service || quickService,
+                    title: quickTitle,
+                    echeance: quickDue,
+                  });
+                }}
+                title="Ouvrir la fiche complète (Description, Priorité, Pièces jointes PDF)"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '7px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid #BAE6FD',
+                  backgroundColor: '#F0F9FF',
+                  color: '#0369A1',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <FileText size={13} color="#0097D7" /> + Description / PDF
               </button>
               {quickTitle.trim().length > 220 && (
                 <div style={{ flexBasis: '100%', fontSize: '11.5px', fontWeight: 600, color: '#0369A1', paddingLeft: '24px' }}>
