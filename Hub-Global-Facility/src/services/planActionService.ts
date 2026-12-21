@@ -1,4 +1,4 @@
-import { fetchMondayUsers, MondayDirectoryUser, notifyMentionedUsers } from './inboxService';
+import { buildMentionHtmlBody, fetchMondayUsers, MondayDirectoryUser, notifyMentionedUsers } from './inboxService';
 import { BREVO_BRIDGE_URL } from './brevoCampaignService';
 import { bridgeFetch } from './bridgeFetch';
 import {
@@ -1714,6 +1714,27 @@ export async function sendPlanActionHubBell(
 ): Promise<number> {
   if (!personItemId || subscribedTargets.length === 0) return 0;
   try {
+    // 1. Créer une vraie Update avec @mentions Monday pour que l'alerte apparaisse dans le tiroir "Notifs" du Hub Global
+    const mentionPrefix = subscribedTargets.map((u) => `@${u.name}`).join(' ');
+    const fullText = `🔔 ${mentionPrefix} — ${message}`;
+    const { html } = buildMentionHtmlBody(fullText, subscribedTargets);
+    try {
+      await monday.api(
+        `mutation ($itemId: ID!, $body: String!) {
+          create_update(item_id: $itemId, body: $body) { id }
+        }`,
+        {
+          variables: {
+            itemId: String(personItemId),
+            body: html,
+          },
+        }
+      );
+    } catch {
+      // non bloquant
+    }
+
+    // 2. Déclencher aussi la cloche native Monday.com
     await notifyMentionedUsers(monday, subscribedTargets, personItemId, message);
     return subscribedTargets.length;
   } catch {

@@ -246,6 +246,7 @@ export default function PlanActionHubView({
   const [recapIncludeAttachments, setRecapIncludeAttachments] = useState(true);
   const [recapCopyMe, setRecapCopyMe] = useState(true);
   const [recapTestSelfOnly, setRecapTestSelfOnly] = useState(false);
+  const [recapSendEmail, setRecapSendEmail] = useState(true);
   const [recapAlsoHubBell, setRecapAlsoHubBell] = useState(true);
   const [sendingRecap, setSendingRecap] = useState(false);
 
@@ -1259,82 +1260,116 @@ export default function PlanActionHubView({
     setRecapIncludeNotes(Boolean(personNotesDraft.trim()));
     setRecapIncludeDone(false);
     setRecapIncludeAttachments(true);
-    setRecapCopyMe(Boolean(userEmail && userEmail.includes('@')));
+    setRecapCopyMe(false);
     setRecapTestSelfOnly(false);
+    setRecapSendEmail(true);
     setRecapAlsoHubBell(true);
     setRecapModalOpen(true);
   };
 
   const handleSendRecap = async () => {
     if (!selectedPerson || sendingRecap) return;
+    if (!recapSendEmail && !recapAlsoHubBell) {
+      toast.error('Cochez au moins un canal : E-mail et/ou Notification Hub.');
+      return;
+    }
+
     const selfEm = (userEmail || '').trim().toLowerCase();
-    const finalEmails = recapTestSelfOnly
+    const baseEmails = recapTestSelfOnly
       ? selfEm.includes('@')
         ? [selfEm]
         : []
-      : Array.from(
-          new Set([
-            ...recapRecipients.map((r) => r.email.toLowerCase()),
-            ...(recapCopyMe && selfEm.includes('@') ? [selfEm] : []),
-          ])
-        );
+      : recapRecipients.map((r) => r.email.toLowerCase());
+
+    const alreadyHasSelf = Boolean(selfEm && baseEmails.includes(selfEm));
+    const finalEmails = Array.from(
+      new Set([
+        ...baseEmails,
+        ...(recapSendEmail && !recapTestSelfOnly && recapCopyMe && !alreadyHasSelf && selfEm.includes('@')
+          ? [selfEm]
+          : []),
+      ])
+    );
 
     if (finalEmails.length === 0) {
       toast.error('Ajoutez au moins un destinataire avec une adresse e-mail valide.');
       return;
     }
 
+    // Abonnés au tableau privé éligibles à la notification Hub & Monday (inclut soi-même si explicitement destinataire ou mode test !)
+    const recipientSet = new Set(baseEmails);
+    const bellTargets = recapAlsoHubBell
+      ? boardSubscribers.filter((u) => {
+          if (recapTestSelfOnly) {
+            return (userId && u.id === String(userId)) || (selfEm && u.email?.toLowerCase() === selfEm);
+          }
+          return Boolean(u.email && recipientSet.has(u.email.toLowerCase()));
+        })
+      : [];
+
+    if (!recapSendEmail && bellTargets.length === 0) {
+      toast.error(
+        'Aucun destinataire sélectionné n’est abonné au tableau privé Monday : cochez « Envoyer par e-mail » ou ajoutez la personne au tableau.'
+      );
+      return;
+    }
+
     setSendingRecap(true);
     try {
-      const res = await sendPlanActionRecapEmail({
-        targetName: selectedPerson.name,
-        isGroup: selectedPerson.isGroup,
-        memberNames: selectedPerson.memberNames,
-        service: selectedPerson.service,
-        frequence: selectedPerson.frequence,
-        prochainPoint: selectedPerson.prochainPoint,
-        senderName: userName || 'Direction Groupe Facility',
-        senderEmail: selfEm || undefined,
-        introMessage: recapIntro.trim(),
-        meetingNotes: recapIncludeNotes ? personNotesDraft.trim() : '',
-        openActions: personOpenActions,
-        doneActions: recapIncludeDone ? personDoneActions.slice(0, 15) : [],
-        pointAttachments: selectedPerson.attachments || [],
-        includeAttachments: recapIncludeAttachments,
-        recipients: finalEmails,
-      });
-
-      // Option complémentaire : notification cloche Hub/Monday uniquement si le mail est bien parti
-      let bellCount = 0;
-      if (res.status === 'sent' && recapAlsoHubBell && !recapTestSelfOnly) {
-        const recipientSet = new Set(recapRecipients.map((r) => r.email.toLowerCase()));
-        const bellTargets = boardSubscribers.filter(
-          (u) =>
-            u.id !== String(userId) &&
-            u.email &&
-            recipientSet.has(u.email.toLowerCase())
-        );
-        if (bellTargets.length > 0) {
-          bellCount = await sendPlanActionHubBell(
-            monday,
-            selectedPerson.id,
-            bellTargets,
-            `Récapitulatif « ${selectedPerson.name} » (${personOpenActions.length} action(s) en cours)${
-              selectedPerson.prochainPoint ? ` · Prochain point le ${formatShortFrDate(selectedPerson.prochainPoint)}` : ''
-            }`
-          );
-        }
+      let emailRes: Awaited<ReturnType<typeof sendPlanActionRecapEmail>> | null = null;
+      if (recapSendEmail) {
+        emailRes = await sendPlanActionRecapEmail({
+          targetName: selectedPerson.name,
+          isGroup: selectedPerson.isGroup,
+          memberNames: selectedPerson.memberNames,
+          service: selectedPerson.service,
+          frequence: selectedPerson.frequence,
+          prochainPoint: selectedPerson.prochainPoint,
+          senderName: userName || 'Direction Groupe Facility',
+          senderEmail: selfEm || undefined,
+          introMessage: recapIntro.trim(),
+          meetingNotes: recapIncludeNotes ? personNotesDraft.trim() : '',
+          openActions: personOpenActions,
+          doneActions: recapIncludeDone ? personDoneActions.slice(0, 15) : [],
+          pointAttachments: selectedPerson.attachments || [],
+          includeAttachments: recapIncludeAttachments,
+          recipients: finalEmails,
+        });
       }
 
-      if (res.status === 'sent') {
+      // Notification Hub Global (@mention dans Updates) + Cloche Monday.com
+      let bellCount = 0;
+      if (recapAlsoHubBell && bellTargets.length > 0 && (!recapSendEmail || emailRes?.status === 'sent')) {
+        bellCount = await sendPlanActionHubBell(
+          monday,
+          selectedPerson.id,
+          bellTargets,
+          `Récapitulatif « ${selectedPerson.name} » (${personOpenActions.length} action${personOpenActions.length > 1 ? 's' : ''} en cours)${
+            selectedPerson.prochainPoint ? ` · Prochain point le ${formatShortFrDate(selectedPerson.prochainPoint)}` : ''
+          }`
+        );
+      }
+
+      if (!recapSendEmail) {
+        if (bellCount > 0) {
+          toast.success(
+            `🔔 Notification Hub & Monday envoyée à ${bellCount} abonné(s) (aucun e-mail envoyé).`
+          );
+          setRecapModalOpen(false);
+          await loadData(true);
+        } else {
+          toast.error('Impossible d’envoyer la notification Hub.');
+        }
+      } else if (emailRes?.status === 'sent') {
         toast.success(
-          `${res.message}${bellCount > 0 ? ` + ${bellCount} notif(s) Hub` : ''}`
+          `${emailRes.message}${bellCount > 0 ? ` + 🔔 ${bellCount} notif(s) Hub & Monday` : ''}`
         );
         setRecapModalOpen(false);
-      } else if (res.status === 'bridge_not_deployed') {
-        toast.warning(res.message);
+        if (bellCount > 0) await loadData(true);
+      } else if (emailRes?.status === 'bridge_not_deployed') {
+        toast.warning(emailRes.message);
       } else {
-        toast.error(res.message);
+        toast.error(emailRes?.message || 'Échec de l’envoi.');
       }
     } finally {
       setSendingRecap(false);
@@ -1349,9 +1384,38 @@ export default function PlanActionHubView({
       const suggestedNext = suggestNextMeetingIso(person.frequence);
       const memoClean = personNotesDraft.trim();
 
-      const summaryLine = `✅ Point effectué le ${formatShortFrDate(todayIso)}${
-        memoClean ? `\n\n${memoClean}` : ''
-      }`;
+      // Calcul automatique du bilan d'actions sur la période
+      const lastPointIso = (person.dernierPoint || '').slice(0, 10);
+      const doneSinceLast = lastPointIso
+        ? personDoneActions.filter((a) => (a.dateCloture || a.updatedAt.slice(0, 10)) >= lastPointIso)
+        : personDoneActions;
+      const overdueCount = personOpenActions.filter((a) => a.isOverdue).length;
+      const blockedCount = personOpenActions.filter((a) => a.isBlocked).length;
+
+      const openExtra = [
+        overdueCount > 0 ? `${overdueCount} en retard` : '',
+        blockedCount > 0 ? `${blockedCount} bloquée(s)` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      const lines: string[] = [
+        `✅ Point effectué le ${formatShortFrDate(todayIso)}`,
+        `📊 Bilan : ${doneSinceLast.length} action(s) terminée(s) sur cette période (${personDoneActions.length} au total) · ${personOpenActions.length} encore en cours${openExtra ? ` (${openExtra})` : ''}`,
+      ];
+      if (doneSinceLast.length > 0) {
+        lines.push(
+          `✔ Terminées :\n${doneSinceLast
+            .slice(0, 12)
+            .map((a) => `• ${a.name}`)
+            .join('\n')}`
+        );
+      }
+      if (memoClean) {
+        lines.push(`📝 Notes du point :\n${memoClean}`);
+      }
+
+      const summaryLine = lines.join('\n\n');
       await addPlanActionUpdate(monday, person.id, summaryLine);
 
       await updateOneOnOnePerson(
@@ -1368,9 +1432,9 @@ export default function PlanActionHubView({
       lastSavedNotesRef.current = memoClean;
       setNotesSaveStatus('saved');
       toast.success(
-        suggestedNext
-          ? `Point validé · Prochain point fixé au ${formatShortFrDate(suggestedNext)}`
-          : 'Point validé et archivé dans l’historique'
+        `Point clôturé : ${doneSinceLast.length} terminée(s), ${personOpenActions.length} en cours${
+          suggestedNext ? ` · Prochain point le ${formatShortFrDate(suggestedNext)}` : ''
+        }`
       );
       await loadData(true);
     } catch (err: any) {
@@ -5052,28 +5116,66 @@ export default function PlanActionHubView({
                     </div>
                   );
                 })()}
-                {!recapTestSelfOnly && userEmail && userEmail.includes('@') && (
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 600, color: '#0B2D48', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={recapCopyMe}
-                      onChange={(e) => setRecapCopyMe(e.target.checked)}
-                      style={{ accentColor: '#0097D7' }}
-                    />
-                    <span>M’envoyer une copie ({userEmail})</span>
-                  </label>
-                )}
-                {!recapTestSelfOnly && (
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 600, color: '#0369A1', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={recapAlsoHubBell}
-                      onChange={(e) => setRecapAlsoHubBell(e.target.checked)}
-                      style={{ accentColor: '#0097D7' }}
-                    />
-                    <span>🔔 Envoyer aussi une notification Hub / Monday (si abonné au tableau)</span>
-                  </label>
-                )}
+                {/* Canaux d'envoi indépendants : E-mail et/ou Notification Hub & Monday */}
+                {(() => {
+                  const selfLow = (userEmail || '').trim().toLowerCase();
+                  const activeEmails = recapTestSelfOnly
+                    ? selfLow
+                      ? [selfLow]
+                      : []
+                    : recapRecipients.map((r) => r.email.toLowerCase());
+                  const alreadyContainsSelf = Boolean(selfLow && activeEmails.includes(selfLow));
+                  const activeSet = new Set(activeEmails);
+                  const eligibleHubUsers = boardSubscribers.filter((u) => {
+                    if (recapTestSelfOnly) {
+                      return (userId && u.id === String(userId)) || (selfLow && u.email?.toLowerCase() === selfLow);
+                    }
+                    return Boolean(u.email && activeSet.has(u.email.toLowerCase()));
+                  });
+                  return (
+                    <div style={{ marginTop: '4px', paddingTop: '8px', borderTop: '1px dashed #CBD5E1', display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                      <div style={{ fontSize: '11px', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        Canaux d’envoi
+                      </div>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700, color: '#0B2D48', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={recapSendEmail}
+                          onChange={(e) => setRecapSendEmail(e.target.checked)}
+                          style={{ accentColor: '#0097D7' }}
+                        />
+                        <span>📧 Envoyer par e-mail (Brevo + pièces jointes PDF)</span>
+                      </label>
+                      {recapSendEmail && !recapTestSelfOnly && !alreadyContainsSelf && selfLow.includes('@') && (
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingLeft: '22px', fontSize: '12px', fontWeight: 600, color: '#475569', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={recapCopyMe}
+                            onChange={(e) => setRecapCopyMe(e.target.checked)}
+                            style={{ accentColor: '#0097D7' }}
+                          />
+                          <span>M’envoyer aussi une copie ({userEmail})</span>
+                        </label>
+                      )}
+                      <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12.5px', fontWeight: 700, color: '#0369A1', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={recapAlsoHubBell}
+                          onChange={(e) => setRecapAlsoHubBell(e.target.checked)}
+                          style={{ accentColor: '#0097D7', marginTop: '2px' }}
+                        />
+                        <span>
+                          🔔 Envoyer une notification Hub (Notifs) &amp; Monday
+                          <div style={{ fontSize: '11px', fontWeight: 600, color: eligibleHubUsers.length > 0 ? '#047857' : '#B45309', marginTop: '1px' }}>
+                            {eligibleHubUsers.length > 0
+                              ? `✓ Abonné(s) notifié(s) : ${eligibleHubUsers.map((u) => u.name).join(', ')}`
+                              : 'ℹ️ Aucun destinataire sélectionné n’est abonné au tableau privé (seul l’e-mail partira).'}
+                          </div>
+                        </span>
+                      </label>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -5103,11 +5205,18 @@ export default function PlanActionHubView({
                 </button>
                 <button
                   type="button"
-                  disabled={sendingRecap}
+                  disabled={sendingRecap || (!recapSendEmail && !recapAlsoHubBell)}
                   onClick={() => void handleSendRecap()}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '9px', border: 'none', backgroundColor: '#0097D7', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: sendingRecap ? 'wait' : 'pointer' }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '9px', border: 'none', backgroundColor: '#0097D7', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: sendingRecap ? 'wait' : !recapSendEmail && !recapAlsoHubBell ? 'not-allowed' : 'pointer', opacity: !recapSendEmail && !recapAlsoHubBell ? 0.5 : 1 }}
                 >
-                  <Send size={13} /> {sendingRecap ? 'Envoi en cours…' : 'Envoyer par mail'}
+                  <Send size={13} />{' '}
+                  {sendingRecap
+                    ? 'Envoi en cours…'
+                    : recapSendEmail && recapAlsoHubBell
+                      ? 'Envoyer (Mail + Hub)'
+                      : recapSendEmail
+                        ? 'Envoyer par mail'
+                        : 'Envoyer notif Hub'}
                 </button>
               </div>
             </div>

@@ -2252,7 +2252,7 @@ export async function fetchInboxFeed(
                   tab: 'todo',
                   category: 'other',
                   severity: 'info',
-                  hubLabel: 'Points 1-to-1 (TEST)',
+                  hubLabel: 'Points 1-to-1',
                   sourceBoardName: String(board.name || "Plan d'Action Inter-Services"),
                   sourceBoardId: String(BOARD_PLAN_ACTION_ID),
                   title: `Point 1-to-1 prévu aujourd’hui avec ${String(it.name || '').trim()}`,
@@ -2324,7 +2324,7 @@ export async function fetchInboxFeed(
               tab: 'alerts',
               category: 'other',
               severity: 'critical',
-              hubLabel: "Plan d'Action Inter-Services (TEST)",
+              hubLabel: "Plan d'Action Inter-Services",
               sourceBoardName: String(board.name || "Plan d'Action Inter-Services"),
               sourceBoardId: String(BOARD_PLAN_ACTION_ID),
               title:
