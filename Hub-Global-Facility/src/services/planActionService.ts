@@ -71,12 +71,18 @@ export interface PlanActionDirectoryUser extends MondayDirectoryUser {
 }
 
 export const CORE_PLAN_ACTION_SERVICES: ServiceMeta[] = [
+  { value: 'Responsable de secteur', shortLabel: 'Resp. secteur', color: '#0284C7', bg: '#F0F9FF', border: '#BAE6FD', emoji: '🗺️' },
+  { value: 'Exploitation', shortLabel: 'Exploitation', color: '#0E7490', bg: '#ECFEFF', border: '#A5F3FC', emoji: '🏢' },
   { value: 'RH', shortLabel: 'RH', color: '#0F766E', bg: '#F0FDFA', border: '#99F6E4', emoji: '👥' },
+  { value: 'QHSE', shortLabel: 'QHSE', color: '#047857', bg: '#ECFDF5', border: '#A7F3D0', emoji: '🛡️' },
+  { value: 'Commercial', shortLabel: 'Commercial', color: '#B45309', bg: '#FFFBEB', border: '#FDE68A', emoji: '💼' },
   { value: 'Communication', shortLabel: 'Communication', color: '#C2410C', bg: '#FFF7ED', border: '#FED7AA', emoji: '📣' },
+  { value: 'Facturation / Compta', shortLabel: 'Facturation', color: '#1B4565', bg: '#EBF6FC', border: '#BAE6FD', emoji: '💶' },
   { value: 'Plannings', shortLabel: 'Plannings', color: '#1D4ED8', bg: '#EFF6FF', border: '#BFDBFE', emoji: '📅' },
   { value: 'Magasin', shortLabel: 'Magasin', color: '#7E22CE', bg: '#FAF5FF', border: '#E9D5FF', emoji: '📦' },
   { value: 'Parc véhicules', shortLabel: 'Parc véhicules', color: '#0B2D48', bg: '#EBF6FC', border: '#BAE6FD', emoji: '🚗' },
   { value: 'Parc matériel', shortLabel: 'Parc matériel', color: '#0369A1', bg: '#F0F9FF', border: '#BAE6FD', emoji: '🔧' },
+  { value: 'Informatique / IT', shortLabel: 'Informatique', color: '#4338CA', bg: '#EEF2FF', border: '#C7D2FE', emoji: '💻' },
   { value: 'Direction / Autre', shortLabel: 'Direction', color: '#475569', bg: '#F8FAFC', border: '#CBD5E1', emoji: '🏛️' },
 ];
 

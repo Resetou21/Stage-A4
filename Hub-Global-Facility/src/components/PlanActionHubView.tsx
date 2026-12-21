@@ -2252,30 +2252,53 @@ export default function PlanActionHubView({
               gap: '8px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
               <span style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48' }}>
                 Interlocuteurs &amp; Groupes
               </span>
               {!isViewerAccount && (
-                <button
-                  type="button"
-                  onClick={() => openAddPersonModal(false)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    padding: '5px 9px',
-                    borderRadius: '8px',
-                    border: 'none',
-                    backgroundColor: '#EBF6FC',
-                    color: '#0B2D48',
-                    fontSize: '11.5px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <UserPlus size={13} color="#0097D7" /> Ajouter
-                </button>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={() => openAddPersonModal(false)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '5px',
+                      padding: '6px 8px',
+                      borderRadius: '9px',
+                      border: '1px solid #BAE6FD',
+                      backgroundColor: '#F0F9FF',
+                      color: '#0B2D48',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <UserPlus size={13} color="#0097D7" /> + 1-to-1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAddPersonModal(true)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '5px',
+                      padding: '6px 8px',
+                      borderRadius: '9px',
+                      border: '1px solid #C7D2FE',
+                      backgroundColor: '#EEF2FF',
+                      color: '#3730A3',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Users size={13} color="#4338CA" /> + Groupe
+                  </button>
+                </div>
               )}
             </div>
 
@@ -2345,90 +2368,120 @@ export default function PlanActionHubView({
             {filteredPeopleMeetings.length === 0 ? (
               <div style={{ padding: '20px 10px', textAlign: 'center', fontSize: '12.5px', color: '#64748B' }}>
                 {oneOnOneScope === 'mine'
-                  ? 'Aucun point créé à votre nom — cliquez sur « + Ajouter » ou passez sur « Tous ».'
-                  : 'Ajoutez vos interlocuteurs de point 1-to-1.'}
+                  ? 'Aucun point créé à votre nom — cliquez sur « + 1-to-1 » ou « + Groupe », ou passez sur « Tous ».'
+                  : 'Ajoutez vos interlocuteurs (1-to-1) ou vos groupes / réunions.'}
               </div>
             ) : (
-              filteredPeopleMeetings.map((p) => {
-                const active = selectedPerson?.id === p.id;
-                const counts = personActionCounts.get(p.id) || { open: 0, overdue: 0 };
-                const isToday = p.daysUntilNext === 0;
-                const isLate = p.daysUntilNext !== null && p.daysUntilNext < 0;
-                const isTomorrow = p.daysUntilNext === 1;
-                const dateLabel = isToday
-                  ? "Aujourd'hui"
-                  : isLate
-                    ? `Dépassé (${Math.abs(p.daysUntilNext!)} j)`
-                    : isTomorrow
-                      ? 'Demain'
-                      : formatWeekdayShortFr(p.prochainPoint);
+              (() => {
+                const groupsList = filteredPeopleMeetings.filter((x) => x.isGroup);
+                const soloList = filteredPeopleMeetings.filter((x) => !x.isGroup);
+                const renderRowBtn = (p: OneOnOnePerson) => {
+                  const active = selectedPerson?.id === p.id;
+                  const counts = personActionCounts.get(p.id) || { open: 0, overdue: 0 };
+                  const isToday = p.daysUntilNext === 0;
+                  const isLate = p.daysUntilNext !== null && p.daysUntilNext < 0;
+                  const isTomorrow = p.daysUntilNext === 1;
+                  const dateLabel = isToday
+                    ? "Aujourd'hui"
+                    : isLate
+                      ? `Dépassé (${Math.abs(p.daysUntilNext!)} j)`
+                      : isTomorrow
+                        ? 'Demain'
+                        : formatWeekdayShortFr(p.prochainPoint);
+
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectPerson(p.id)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '9px 10px',
+                        borderRadius: '11px',
+                        border: active
+                          ? `1.5px solid ${p.isGroup ? '#4338CA' : '#0097D7'}`
+                          : '1px solid transparent',
+                        backgroundColor: active ? (p.isGroup ? '#EEF2FF' : '#F0F9FF') : '#FFFFFF',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        width: '100%',
+                      }}
+                    >
+                      {p.isGroup ? (
+                        <div
+                          style={{
+                            width: '34px',
+                            height: '34px',
+                            borderRadius: '10px',
+                            background: 'linear-gradient(135deg, #4338CA 0%, #0097D7 100%)',
+                            color: '#FFFFFF',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Users size={16} />
+                        </div>
+                      ) : (
+                        <PersonAvatar
+                          name={p.name}
+                          photoThumb={getPhotoForName(p.name, p.personIds)}
+                          size={34}
+                          radius={10}
+                        />
+                      )}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {p.name}
+                        </div>
+                        <div style={{ fontSize: '11px', marginTop: '2px', fontWeight: isToday || isLate ? 800 : 600, color: isLate ? '#B91C1C' : isToday ? '#C2410C' : '#64748B' }}>
+                          {p.isGroup ? `${p.memberNames.length} membres · ` : ''}{isToday ? '🔥 ' : isLate ? '⚠️ ' : ''}{dateLabel}
+                        </div>
+                      </div>
+                      {counts.open > 0 && (
+                        <span
+                          style={{
+                            padding: '2px 7px',
+                            borderRadius: '999px',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            backgroundColor: counts.overdue > 0 ? '#FEF2F2' : '#F1F5F9',
+                            color: counts.overdue > 0 ? '#B91C1C' : '#334155',
+                          }}
+                        >
+                          {counts.open}
+                        </span>
+                      )}
+                    </button>
+                  );
+                };
 
                 return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => handleSelectPerson(p.id)}
-                    style={{
-                      textAlign: 'left',
-                      padding: '9px 10px',
-                      borderRadius: '11px',
-                      border: active ? '1.5px solid #0097D7' : '1px solid transparent',
-                      backgroundColor: active ? '#F0F9FF' : '#FFFFFF',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '10px',
-                    }}
-                  >
-                    {p.isGroup ? (
-                      <div
-                        style={{
-                          width: '34px',
-                          height: '34px',
-                          borderRadius: '10px',
-                          background: 'linear-gradient(135deg, #4338CA 0%, #0097D7 100%)',
-                          color: '#FFFFFF',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <Users size={16} />
-                      </div>
-                    ) : (
-                      <PersonAvatar
-                        name={p.name}
-                        photoThumb={getPhotoForName(p.name, p.personIds)}
-                        size={34}
-                        radius={10}
-                      />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    {groupsList.length > 0 && (
+                      <>
+                        <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#4338CA', textTransform: 'uppercase', letterSpacing: '0.04em', padding: '4px 4px 2px' }}>
+                          👥 Groupes &amp; Réunions ({groupsList.length})
+                        </div>
+                        {groupsList.map(renderRowBtn)}
+                      </>
                     )}
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {p.name}
-                      </div>
-                      <div style={{ fontSize: '11px', marginTop: '2px', fontWeight: isToday || isLate ? 800 : 600, color: isLate ? '#B91C1C' : isToday ? '#C2410C' : '#64748B' }}>
-                        {p.isGroup ? `${p.memberNames.length} membres · ` : ''}{isToday ? '🔥 ' : isLate ? '⚠️ ' : ''}{dateLabel}
-                      </div>
-                    </div>
-                    {counts.open > 0 && (
-                      <span
-                        style={{
-                          padding: '2px 7px',
-                          borderRadius: '999px',
-                          fontSize: '11px',
-                          fontWeight: 800,
-                          backgroundColor: counts.overdue > 0 ? '#FEF2F2' : '#F1F5F9',
-                          color: counts.overdue > 0 ? '#B91C1C' : '#334155',
-                        }}
-                      >
-                        {counts.open}
-                      </span>
+                    {soloList.length > 0 && (
+                      <>
+                        {groupsList.length > 0 && (
+                          <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em', padding: '8px 4px 2px', borderTop: '1px solid #F1F5F9', marginTop: '4px' }}>
+                            👤 Points 1-to-1 ({soloList.length})
+                          </div>
+                        )}
+                        {soloList.map(renderRowBtn)}
+                      </>
                     )}
-                  </button>
+                  </div>
                 );
-              })
+              })()
             )}
           </div>
 
@@ -3585,27 +3638,38 @@ export default function PlanActionHubView({
               backgroundColor: '#FFFFFF',
               borderRadius: '18px',
               width: '100%',
-              maxWidth: '460px',
+              maxWidth: '640px',
+              maxHeight: '90vh',
+              display: 'flex',
+              flexDirection: 'column',
               overflow: 'hidden',
-              boxShadow: '0 22px 54px rgba(11, 45, 72, 0.25)',
+              boxShadow: '0 24px 60px rgba(11, 45, 72, 0.28)',
             }}
           >
             <div
               style={{
-                background: 'linear-gradient(135deg, #0B2D48 0%, #154C79 100%)',
+                background: newPersonIsGroup
+                  ? 'linear-gradient(135deg, #312E81 0%, #154C79 65%, #0097D7 100%)'
+                  : 'linear-gradient(135deg, #0B2D48 0%, #154C79 100%)',
                 color: '#FFFFFF',
-                padding: '14px 18px',
+                padding: '15px 20px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
+                flexShrink: 0,
               }}
             >
-              <div style={{ fontSize: '15px', fontWeight: 800 }}>
-                {editingPerson
-                  ? `Modifier — ${editingPerson.name}`
-                  : newPersonIsGroup
-                    ? 'Créer un groupe / réunion multi-personnes'
-                    : 'Ajouter un interlocuteur 1-to-1'}
+              <div>
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#BAE6FD', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  {newPersonIsGroup ? 'Réunion multi-personnes' : 'Point individuel 1-to-1'}
+                </div>
+                <div style={{ fontSize: '16px', fontWeight: 800, marginTop: '2px' }}>
+                  {editingPerson
+                    ? `Modifier — ${editingPerson.name}`
+                    : newPersonIsGroup
+                      ? 'Créer un groupe / réunion'
+                      : 'Ajouter un interlocuteur 1-to-1'}
+                </div>
               </div>
               <button
                 type="button"
@@ -3614,17 +3678,34 @@ export default function PlanActionHubView({
                   setEditingPerson(null);
                   setConfirmArchivePerson(false);
                 }}
-                style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}
+                style={{ width: '32px', height: '32px', borderRadius: '9px', border: '1px solid rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.1)', color: '#FFFFFF', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
               >
-                <X size={18} />
+                <X size={17} />
               </button>
             </div>
-            <form onSubmit={handleCreateOrEditPerson} style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px', maxHeight: '78vh', overflowY: 'auto' }}>
-              {/* Bascule 1 personne / Groupe multi-personnes */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', padding: '3px', borderRadius: '10px', backgroundColor: '#F1F5F9' }}>
+
+            <form
+              id="plan-person-form"
+              onSubmit={handleCreateOrEditPerson}
+              style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: '15px', overflowY: 'auto', flex: 1 }}
+            >
+              {/* Bascule claire 1 personne / Groupe multi-personnes */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                 {[
-                  { isGrp: false, label: '👤 1 personne (1-to-1)' },
-                  { isGrp: true, label: '👥 Groupe / Réunion' },
+                  {
+                    isGrp: false,
+                    title: '👤 1 personne (1-to-1)',
+                    sub: 'Suivi individuel classique',
+                    accent: '#0097D7',
+                    bg: '#F0F9FF',
+                  },
+                  {
+                    isGrp: true,
+                    title: '👥 Groupe / Réunion',
+                    sub: 'Plusieurs personnes + attribution par membre',
+                    accent: '#4338CA',
+                    bg: '#EEF2FF',
+                  },
                 ].map((opt) => {
                   const act = newPersonIsGroup === opt.isGrp;
                   return (
@@ -3633,232 +3714,344 @@ export default function PlanActionHubView({
                       type="button"
                       onClick={() => setNewPersonIsGroup(opt.isGrp)}
                       style={{
-                        padding: '7px 8px',
-                        borderRadius: '8px',
-                        border: 'none',
-                        fontSize: '12px',
-                        fontWeight: 800,
+                        textAlign: 'left',
+                        padding: '10px 12px',
+                        borderRadius: '11px',
+                        border: act ? `2px solid ${opt.accent}` : '1.5px solid #E2E8F0',
+                        backgroundColor: act ? opt.bg : '#FFFFFF',
                         cursor: 'pointer',
-                        backgroundColor: act ? '#FFFFFF' : 'transparent',
-                        color: act ? '#0B2D48' : '#64748B',
-                        boxShadow: act ? '0 1px 3px rgba(11, 45, 72, 0.1)' : 'none',
                       }}
                     >
-                      {opt.label}
+                      <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#0B2D48' }}>{opt.title}</div>
+                      <div style={{ fontSize: '11px', color: '#64748B', marginTop: '2px' }}>{opt.sub}</div>
                     </button>
                   );
                 })}
               </div>
 
+              {/* ÉTAPE 1 : Nom (ou choix du collaborateur en mode 1-to-1) */}
               {!newPersonIsGroup ? (
-                <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
-                    Collaborateur Monday ({assignableUsers.length} comptes en direct)
-                  </label>
-                  <FacilitySelect
-                    value={newPersonMondayId}
-                    options={mondayUserSelectOptions}
-                    searchable
-                    minWidth="100%"
-                    onChange={(uid) => {
-                      setNewPersonMondayId(uid);
-                      const found = assignableUsers.find((u) => u.id === uid);
-                      if (found) setNewPersonName(found.name);
-                    }}
-                  />
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
+                      1. Collaborateur Monday ({assignableUsers.length} comptes)
+                    </label>
+                    <FacilitySelect
+                      value={newPersonMondayId}
+                      options={mondayUserSelectOptions}
+                      searchable
+                      minWidth="100%"
+                      onChange={(uid) => {
+                        setNewPersonMondayId(uid);
+                        const found = assignableUsers.find((u) => u.id === uid);
+                        if (found) setNewPersonName(found.name);
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
+                      Nom affiché *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newPersonName}
+                      onChange={(e) => setNewPersonName(e.target.value)}
+                      placeholder="Ex : Natacha Thomas, Christophe Le Mauff…"
+                      style={{ width: '100%', boxSizing: 'border-box', padding: '9px 11px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '13px', fontWeight: 600, color: '#0B2D48' }}
+                    />
+                  </div>
                 </div>
               ) : (
-                <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '11px', padding: '10px 11px', display: 'flex', flexDirection: 'column', gap: '7px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <label style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>
-                      Membres du groupe ({newGroupMembers.length})
+                <>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
+                      1. Nom du groupe / de la réunion *
                     </label>
+                    <input
+                      type="text"
+                      required
+                      value={newPersonName}
+                      onChange={(e) => setNewPersonName(e.target.value)}
+                      placeholder="Ex : CODIR Direction, Équipe Responsables de Secteur, Point Atelier…"
+                      style={{ width: '100%', boxSizing: 'border-box', padding: '10px 12px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '13.5px', fontWeight: 700, color: '#0B2D48' }}
+                    />
                   </div>
-                  {newGroupMembers.length > 0 && (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
-                      {newGroupMembers.map((m) => (
-                        <span
-                          key={m}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            padding: '3px 8px',
-                            borderRadius: '999px',
-                            backgroundColor: '#EBF6FC',
-                            border: '1px solid #BAE6FD',
-                            color: '#0B2D48',
-                            fontSize: '11.5px',
-                            fontWeight: 700,
-                          }}
-                        >
-                          <span>{m}</span>
-                          <button
-                            type="button"
-                            onClick={() => setNewGroupMembers((prev) => prev.filter((x) => x !== m))}
-                            style={{ border: 'none', background: 'transparent', color: '#64748B', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
-                          >
-                            <X size={11} />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  <input
-                    type="text"
-                    value={newGroupMemberSearch}
-                    onChange={(e) => setNewGroupMemberSearch(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && newGroupMemberSearch.trim()) {
-                        e.preventDefault();
-                        const val = newGroupMemberSearch.trim();
-                        if (!newGroupMembers.some((m) => normStr(m) === normStr(val))) {
-                          setNewGroupMembers((prev) => [...prev, val]);
-                        }
-                        setNewGroupMemberSearch('');
-                      }
-                    }}
-                    placeholder="Rechercher un collaborateur Monday (ou taper un nom + Entrée)…"
-                    style={{ width: '100%', boxSizing: 'border-box', padding: '6px 9px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '12px', color: '#0B2D48' }}
-                  />
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', maxHeight: '115px', overflowY: 'auto' }}>
-                    {assignableUsers
-                      .filter((u) => {
-                        const q = normStr(newGroupMemberSearch);
-                        return !q || normStr(`${u.name} ${u.email}`).includes(q);
-                      })
-                      .map((u) => {
-                        const picked = newGroupMembers.some((m) => normStr(m) === normStr(u.name));
-                        return (
-                          <button
-                            key={u.id}
-                            type="button"
-                            onClick={() =>
-                              setNewGroupMembers((prev) =>
-                                picked
-                                  ? prev.filter((x) => normStr(x) !== normStr(u.name))
-                                  : [...prev, u.name]
-                              )
+
+                  {/* ÉTAPE 2 : Membres du groupe (grille 2 colonnes claire avec avatars + cases à cocher) */}
+                  <div style={{ backgroundColor: '#F8FAFC', border: '1.5px solid #E2E8F0', borderRadius: '12px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '9px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>
+                        2. Membres du groupe{' '}
+                        <span style={{ color: '#4338CA' }}>({newGroupMembers.length} sélectionné{newGroupMembers.length > 1 ? 's' : ''})</span>
+                      </span>
+                      <div style={{ position: 'relative', minWidth: '210px', flex: '0 1 250px' }}>
+                        <Search size={13} color="#94A3B8" style={{ position: 'absolute', left: '9px', top: '50%', transform: 'translateY(-50%)' }} />
+                        <input
+                          type="text"
+                          value={newGroupMemberSearch}
+                          onChange={(e) => setNewGroupMemberSearch(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && newGroupMemberSearch.trim()) {
+                              e.preventDefault();
+                              const val = newGroupMemberSearch.trim();
+                              if (!newGroupMembers.some((m) => normStr(m) === normStr(val))) {
+                                setNewGroupMembers((prev) => [...prev, val]);
+                              }
+                              setNewGroupMemberSearch('');
                             }
+                          }}
+                          placeholder="Filtrer ou taper un nom + Entrée…"
+                          style={{ width: '100%', boxSizing: 'border-box', padding: '6px 9px 6px 28px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '12px', color: '#0B2D48' }}
+                        />
+                      </div>
+                    </div>
+
+                    {newGroupMembers.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', paddingBottom: '6px', borderBottom: '1px dashed #CBD5E1' }}>
+                        {newGroupMembers.map((m) => (
+                          <span
+                            key={m}
                             style={{
                               display: 'inline-flex',
                               alignItems: 'center',
-                              gap: '4px',
-                              padding: '4px 8px',
+                              gap: '5px',
+                              padding: '3px 9px 3px 4px',
                               borderRadius: '999px',
-                              border: picked ? '1.5px solid #0097D7' : '1px solid #CBD5E1',
-                              backgroundColor: picked ? '#0097D7' : '#FFFFFF',
-                              color: picked ? '#FFFFFF' : '#0B2D48',
+                              backgroundColor: '#EEF2FF',
+                              border: '1px solid #A5B4FC',
+                              color: '#312E81',
                               fontSize: '11.5px',
-                              fontWeight: 700,
-                              cursor: 'pointer',
+                              fontWeight: 800,
                             }}
                           >
-                            {picked && <Check size={11} strokeWidth={3} />}
-                            <span>{u.name}</span>
-                          </button>
-                        );
-                      })}
+                            <PersonAvatar name={m} photoThumb={getPhotoForName(m)} size={18} radius="50%" />
+                            <span>{m}</span>
+                            <button
+                              type="button"
+                              onClick={() => setNewGroupMembers((prev) => prev.filter((x) => x !== m))}
+                              style={{ border: 'none', background: 'transparent', color: '#6366F1', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                            >
+                              <X size={12} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '6px', maxHeight: '175px', overflowY: 'auto', paddingRight: '2px' }}>
+                      {assignableUsers
+                        .filter((u) => {
+                          const q = normStr(newGroupMemberSearch);
+                          return !q || normStr(`${u.name} ${u.email}`).includes(q);
+                        })
+                        .map((u) => {
+                          const picked = newGroupMembers.some((m) => normStr(m) === normStr(u.name));
+                          return (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() =>
+                                setNewGroupMembers((prev) =>
+                                  picked
+                                    ? prev.filter((x) => normStr(x) !== normStr(u.name))
+                                    : [...prev, u.name]
+                                )
+                              }
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                padding: '7px 9px',
+                                borderRadius: '10px',
+                                border: picked ? '1.5px solid #0097D7' : '1px solid #E2E8F0',
+                                backgroundColor: picked ? '#EBF6FC' : '#FFFFFF',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  width: '16px',
+                                  height: '16px',
+                                  borderRadius: '4px',
+                                  border: picked ? '1.5px solid #0097D7' : '1.5px solid #94A3B8',
+                                  backgroundColor: picked ? '#0097D7' : '#FFFFFF',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {picked && <Check size={11} color="#FFFFFF" strokeWidth={3} />}
+                              </span>
+                              <PersonAvatar name={u.name} photoThumb={u.photoThumb} size={24} radius="50%" />
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ fontSize: '12px', fontWeight: 700, color: '#0B2D48', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {u.name}
+                                </div>
+                                {u.email && (
+                                  <div style={{ fontSize: '10.5px', color: '#64748B', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {u.email}
+                                  </div>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                    </div>
+
+                    {newGroupMemberSearch.trim() &&
+                      !assignableUsers.some((u) => normStr(u.name) === normStr(newGroupMemberSearch)) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const val = newGroupMemberSearch.trim();
+                            if (!newGroupMembers.some((m) => normStr(m) === normStr(val))) {
+                              setNewGroupMembers((prev) => [...prev, val]);
+                            }
+                            setNewGroupMemberSearch('');
+                          }}
+                          style={{ alignSelf: 'flex-start', padding: '5px 10px', borderRadius: '8px', border: '1px solid #BAE6FD', backgroundColor: '#F0F9FF', color: '#0369A1', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                        >
+                          + Ajouter « {newGroupMemberSearch.trim()} » (hors Monday)
+                        </button>
+                      )}
                   </div>
-                </div>
+                </>
               )}
 
+              {/* ÉTAPE 3 : Service (pilules visibles directement — zéro chevauchement !) */}
               <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
-                  {newPersonIsGroup ? 'Nom du groupe / de la réunion *' : 'Nom affiché *'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newPersonName}
-                  onChange={(e) => setNewPersonName(e.target.value)}
-                  placeholder={newPersonIsGroup ? 'Ex : CODIR Direction, Point Exploitation…' : 'Ex : Natacha Thomas, Christophe Le Mauff…'}
-                  style={{ width: '100%', boxSizing: 'border-box', padding: '9px 11px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '13px', color: '#0B2D48' }}
-                />
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                    <label style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>Service</label>
-                    {!addingPersonCustomService && (
-                      <button
-                        type="button"
-                        onClick={() => setAddingPersonCustomService(true)}
-                        style={{ border: 'none', background: 'transparent', color: '#0097D7', fontSize: '11px', fontWeight: 700, cursor: 'pointer', padding: 0 }}
-                      >
-                        + Nouveau
-                      </button>
-                    )}
-                  </div>
-                  <FacilitySelect value={newPersonService} options={serviceSelectOptions} minWidth="100%" onChange={setNewPersonService} />
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                  <label style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>
+                    {newPersonIsGroup ? '3. Service / Pôle concerné' : '2. Service / Pôle concerné'}
+                  </label>
+                  {!addingPersonCustomService && (
+                    <button
+                      type="button"
+                      onClick={() => setAddingPersonCustomService(true)}
+                      style={{ border: 'none', background: 'transparent', color: '#0097D7', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer', padding: 0 }}
+                    >
+                      + Autre service
+                    </button>
+                  )}
                 </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {availableServices.map((srv) => {
+                    const active = normStr(newPersonService) === normStr(srv.value);
+                    return (
+                      <button
+                        key={srv.value}
+                        type="button"
+                        onClick={() => setNewPersonService(srv.value)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '6px 10px',
+                          borderRadius: '999px',
+                          border: active ? `1.5px solid ${srv.color}` : '1px solid #E2E8F0',
+                          backgroundColor: active ? srv.bg : '#FFFFFF',
+                          color: active ? srv.color : '#475569',
+                          fontSize: '12px',
+                          fontWeight: active ? 800 : 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span>{srv.emoji}</span>
+                        <span>{srv.value}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {addingPersonCustomService && (
+                  <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
+                    <input
+                      type="text"
+                      value={personCustomServiceInput}
+                      onChange={(e) => setPersonCustomServiceInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleCreatePersonCustomService();
+                        }
+                      }}
+                      placeholder="Nom du nouveau service…"
+                      style={{ flex: 1, padding: '7px 10px', borderRadius: '8px', border: '1.5px solid #0097D7', fontSize: '12.5px', color: '#0B2D48' }}
+                    />
+                    <button type="button" onClick={handleCreatePersonCustomService} style={{ padding: '7px 12px', borderRadius: '8px', border: 'none', backgroundColor: '#0097D7', color: '#FFFFFF', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>
+                      Ajouter
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* ÉTAPE 4 : Rythme & Prochain point */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>Rythme</label>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
+                    Rythme des points
+                  </label>
                   <FacilitySelect value={newPersonFreq} options={frequencySelectOptions} minWidth="100%" onChange={setNewPersonFreq} />
                 </div>
-              </div>
-              {addingPersonCustomService && (
-                <div style={{ display: 'flex', gap: '6px' }}>
-                  <input
-                    type="text"
-                    value={personCustomServiceInput}
-                    onChange={(e) => setPersonCustomServiceInput(e.target.value)}
-                    placeholder="Nouveau service (ex : QHSE, Commercial…)"
-                    style={{ flex: 1, padding: '7px 10px', borderRadius: '8px', border: '1.5px solid #0097D7', fontSize: '12.5px', color: '#0B2D48' }}
-                  />
-                  <button type="button" onClick={handleCreatePersonCustomService} style={{ padding: '7px 11px', borderRadius: '8px', border: 'none', backgroundColor: '#0097D7', color: '#FFFFFF', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>
-                    OK
-                  </button>
-                </div>
-              )}
-              <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
-                  Date du prochain point
-                </label>
-                <input
-                  type="date"
-                  value={newPersonNextDate}
-                  onChange={(e) => setNewPersonNextDate(e.target.value)}
-                  style={{ width: '100%', boxSizing: 'border-box', padding: '8px 10px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '13px', color: '#0B2D48' }}
-                />
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
                 <div>
-                  {editingPerson &&
-                    (confirmArchivePerson ? (
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                        <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#B91C1C' }}>Supprimer ?</span>
-                        <button type="button" disabled={creatingPerson} onClick={() => void handleArchivePerson()} style={{ padding: '5px 9px', borderRadius: '7px', border: 'none', backgroundColor: '#DC2626', color: '#FFFFFF', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}>
-                          Oui
-                        </button>
-                        <button type="button" onClick={() => setConfirmArchivePerson(false)} style={{ padding: '5px 8px', borderRadius: '7px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '11.5px', cursor: 'pointer' }}>
-                          Non
-                        </button>
-                      </div>
-                    ) : (
-                      <button type="button" onClick={() => setConfirmArchivePerson(true)} title="Supprimer cet interlocuteur de la liste (archivé dans Monday)" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#B91C1C', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>
-                        <Trash2 size={13} /> Supprimer
-                      </button>
-                    ))}
-                </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAddPersonOpen(false);
-                      setEditingPerson(null);
-                      setConfirmArchivePerson(false);
-                    }}
-                    style={{ padding: '8px 13px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
-                  >
-                    Annuler
-                  </button>
-                  <button type="submit" disabled={creatingPerson} style={{ padding: '8px 16px', borderRadius: '9px', border: 'none', backgroundColor: '#0B2D48', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: creatingPerson ? 'wait' : 'pointer' }}>
-                    {creatingPerson ? 'Enregistrement…' : editingPerson ? 'Enregistrer' : 'Ajouter'}
-                  </button>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
+                    Date du prochain point
+                  </label>
+                  <input
+                    type="date"
+                    value={newPersonNextDate}
+                    onChange={(e) => setNewPersonNextDate(e.target.value)}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: '8px 10px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '13px', color: '#0B2D48' }}
+                  />
                 </div>
               </div>
             </form>
+
+            {/* Pied de modale fixe */}
+            <div style={{ padding: '12px 20px', borderTop: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flexShrink: 0 }}>
+              <div>
+                {editingPerson &&
+                  (confirmArchivePerson ? (
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#B91C1C' }}>Supprimer ?</span>
+                      <button type="button" disabled={creatingPerson} onClick={() => void handleArchivePerson()} style={{ padding: '5px 9px', borderRadius: '7px', border: 'none', backgroundColor: '#DC2626', color: '#FFFFFF', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}>
+                        Oui
+                      </button>
+                      <button type="button" onClick={() => setConfirmArchivePerson(false)} style={{ padding: '5px 8px', borderRadius: '7px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '11.5px', cursor: 'pointer' }}>
+                        Non
+                      </button>
+                    </div>
+                  ) : (
+                    <button type="button" onClick={() => setConfirmArchivePerson(true)} title="Supprimer de la liste (archivé dans Monday)" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#B91C1C', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>
+                      <Trash2 size={13} /> Supprimer
+                    </button>
+                  ))}
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddPersonOpen(false);
+                    setEditingPerson(null);
+                    setConfirmArchivePerson(false);
+                  }}
+                  style={{ padding: '8px 14px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Annuler
+                </button>
+                <button type="submit" form="plan-person-form" disabled={creatingPerson} style={{ padding: '8px 18px', borderRadius: '9px', border: 'none', backgroundColor: newPersonIsGroup ? '#4338CA' : '#0B2D48', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: creatingPerson ? 'wait' : 'pointer' }}>
+                  {creatingPerson
+                    ? 'Enregistrement…'
+                    : editingPerson
+                      ? 'Enregistrer'
+                      : newPersonIsGroup
+                        ? 'Créer le groupe'
+                        : 'Ajouter'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
