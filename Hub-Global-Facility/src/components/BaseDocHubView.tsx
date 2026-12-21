@@ -397,7 +397,7 @@ export default function BaseDocHubView({
   // Modal Création (8 étapes)
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createDate, setCreateDate] = useState(getTodayIso());
-  const [createIndice, setCreateIndice] = useState('A');
+  const createIndice = 'A';
   const [createType, setCreateType] = useState<DocTypeCode>('PR');
   const [infoTooltipType, setInfoTooltipType] = useState<DocTypeCode | null>(null);
   const [createService, setCreateService] = useState<DocServiceCode>('QUA');
@@ -715,7 +715,6 @@ export default function BaseDocHubView({
   // Ouvrir Création réinitialisée
   const openCreateModal = () => {
     setCreateDate(getTodayIso());
-    setCreateIndice('A');
     setCreateType('PR');
     setInfoTooltipType(null);
     setCreateService('QUA');
@@ -2213,15 +2212,10 @@ export default function BaseDocHubView({
                       }}
                     />
                   </label>
-                  <label style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
-                    Indice initial (ex : A, 00, V1)
-                    <input
-                      type="text"
-                      required
-                      maxLength={10}
-                      value={createIndice}
-                      onChange={(e) => setCreateIndice(e.target.value)}
-                      placeholder="A"
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
+                    Indice initial (automatique)
+                    <div
+                      title="Indice attribué automatiquement à la création"
                       style={{
                         width: '100%',
                         boxSizing: 'border-box',
@@ -2229,12 +2223,20 @@ export default function BaseDocHubView({
                         padding: '8px 10px',
                         borderRadius: '9px',
                         border: '1.5px solid #CFE3F0',
+                        backgroundColor: '#F1F8FD',
                         fontSize: '13px',
-                        fontWeight: 800,
+                        fontWeight: 900,
                         color: '#1B4565',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        userSelect: 'none',
                       }}
-                    />
-                  </label>
+                    >
+                      <span>Indice {createIndice}</span>
+                      <span style={{ fontSize: '11px', fontWeight: 700, color: '#3989B7' }}>🔒 Auto</span>
+                    </div>
+                  </div>
                 </div>
               </section>
 
@@ -2810,14 +2812,10 @@ export default function BaseDocHubView({
                           }}
                         />
                       </label>
-                      <label style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
-                        Nouvel indice (actuel : {selectedEditDoc.indice})
-                        <input
-                          type="text"
-                          required
-                          maxLength={10}
-                          value={editIndice}
-                          onChange={(e) => setEditIndice(e.target.value)}
+                      <div style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
+                        Nouvel indice automatique (actuel : {selectedEditDoc.indice})
+                        <div
+                          title="Indice incrémenté automatiquement à chaque révision"
                           style={{
                             width: '100%',
                             boxSizing: 'border-box',
@@ -2829,9 +2827,18 @@ export default function BaseDocHubView({
                             fontSize: '13px',
                             fontWeight: 900,
                             color: '#D66927',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            userSelect: 'none',
                           }}
-                        />
-                      </label>
+                        >
+                          <span>
+                            {selectedEditDoc.indice} → Indice {editIndice}
+                          </span>
+                          <span style={{ fontSize: '11px', fontWeight: 700, color: '#C2410C' }}>🔒 Auto</span>
+                        </div>
+                      </div>
                     </div>
                     <label style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
                       Modification apportée * (sera indiquée dans l’e-mail d’alerte et l’historique)
