@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createApp } from '../src/index';
+import { buildPlanActionRecapHtml } from '../src/routes/planActionRecap';
 import { isAllowedFacilityOrigin, createRateLimiter } from '../src/middleware/security';
 import { analyzeEmailTags } from '../src/routes/chantiersEmailSanitizer';
 import {
@@ -530,4 +531,31 @@ test('fetchBrevoCampaignEventsByTag tracks sentByStep per step tag and ignores t
     if (prevKey === undefined) delete process.env.BREVO_API_KEY;
     else process.env.BREVO_API_KEY = prevKey;
   }
+});
+
+test('buildPlanActionRecapHtml renders Group/1-to-1 recap cleanly and escapes HTML', () => {
+  const html = buildPlanActionRecapHtml({
+    targetName: 'Stéphanie MOREAU',
+    isGroup: false,
+    service: 'Magasin',
+    frequence: 'Mensuel',
+    prochainPoint: '2026-12-28',
+    senderName: 'Vincent RIVIÈRE',
+    meetingNotes: 'Point stocks <urgent> & revalorisations',
+    openActions: [
+      {
+        name: 'Consultation fournisseurs',
+        avancement: 'Solliciter 3 fournisseurs',
+        statut: 'En cours',
+        priorite: 'Haute',
+        echeance: '2026-12-21',
+        isOverdue: false,
+      },
+    ],
+  });
+  assert.ok(html.includes('Stéphanie MOREAU'));
+  assert.ok(html.includes('Consultation fournisseurs'));
+  assert.ok(html.includes('28/12/2026'));
+  assert.ok(html.includes('&lt;urgent&gt;'));
+  assert.ok(!html.includes('<urgent>'));
 });

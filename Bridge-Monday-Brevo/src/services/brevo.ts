@@ -895,6 +895,7 @@ export interface SendCustomHtmlEmailInput {
   subject: string;
   htmlContent: string;
   tags?: string[];
+  replyTo?: { email: string; name?: string };
   attachment?: Array<{ name: string; content: string }>;
 }
 
@@ -917,6 +918,14 @@ export async function sendCustomHtmlEmail(
     subject: input.subject.trim(),
     htmlContent: input.htmlContent,
     tags: input.tags && input.tags.length > 0 ? input.tags : ['tournee-sanitaire-test'],
+    ...(input.replyTo?.email && input.replyTo.email.includes('@')
+      ? {
+          replyTo: {
+            email: input.replyTo.email.trim(),
+            ...(input.replyTo.name?.trim() ? { name: input.replyTo.name.trim() } : {}),
+          },
+        }
+      : {}),
     ...(input.attachment && input.attachment.length > 0 ? { attachment: input.attachment } : {}),
   };
 

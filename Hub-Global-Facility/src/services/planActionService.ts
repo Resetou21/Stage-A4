@@ -1,4 +1,6 @@
 import { fetchMondayUsers, MondayDirectoryUser, notifyMentionedUsers } from './inboxService';
+import { BREVO_BRIDGE_URL } from './brevoCampaignService';
+import { bridgeFetch } from './bridgeFetch';
 import {
   doesActionMatchPerson,
   doesActionMatchSingleName,
@@ -1569,6 +1571,136 @@ export function printPlanActionReport(
     w.document.open();
     w.document.write(html);
     w.document.close();
+  }
+}
+
+export interface SendPlanActionRecapResult {
+  status: 'sent' | 'bridge_not_deployed' | 'error';
+  sentCount: number;
+  totalRecipients: number;
+  message: string;
+}
+
+export async function sendPlanActionRecapEmail(payload: {
+  targetName: string;
+  isGroup: boolean;
+  memberNames?: string[];
+  service: string;
+  frequence: string;
+  prochainPoint?: string;
+  senderName: string;
+  senderEmail?: string;
+  introMessage?: string;
+  meetingNotes?: string;
+  openActions: PlanActionItem[];
+  doneActions?: PlanActionItem[];
+  recipients: string[];
+}): Promise<SendPlanActionRecapResult> {
+  const uniqueEmails = Array.from(
+    new Set(
+      payload.recipients
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+    )
+  );
+  if (uniqueEmails.length === 0) {
+    return {
+      status: 'error',
+      sentCount: 0,
+      totalRecipients: 0,
+      message: 'Ajoutez au moins une adresse e-mail destinataire.',
+    };
+  }
+
+  try {
+    const resp = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/plan-action/send-recap`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetName: payload.targetName,
+        isGroup: payload.isGroup,
+        memberNames: payload.memberNames || [],
+        service: payload.service,
+        frequence: payload.frequence,
+        prochainPoint: payload.prochainPoint || '',
+        senderName: payload.senderName || 'Direction Groupe Facility',
+        senderEmail: payload.senderEmail || '',
+        introMessage: payload.introMessage || '',
+        meetingNotes: payload.meetingNotes || '',
+        openActions: payload.openActions.map((a) => ({
+          name: a.name,
+          avancement: a.avancement,
+          statut: a.statut,
+          priorite: a.priorite,
+          echeance: a.echeance,
+          isOverdue: a.isOverdue,
+          isDone: a.isDone,
+          displayOwner: a.displayOwner,
+          service: a.service,
+        })),
+        doneActions: (payload.doneActions || []).map((a) => ({
+          name: a.name,
+          avancement: a.avancement,
+          statut: a.statut,
+          priorite: a.priorite,
+          echeance: a.echeance,
+          isOverdue: false,
+          isDone: true,
+          displayOwner: a.displayOwner,
+          service: a.service,
+        })),
+        recipients: uniqueEmails,
+      }),
+    });
+
+    if (resp.status === 404) {
+      return {
+        status: 'bridge_not_deployed',
+        sentCount: 0,
+        totalRecipients: uniqueEmails.length,
+        message: 'La route mail du Bridge est prête en local — elle sera active dès le prochain déploiement du Bridge.',
+      };
+    }
+
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || !json?.ok) {
+      return {
+        status: 'error',
+        sentCount: Number(json?.sentCount || 0),
+        totalRecipients: uniqueEmails.length,
+        message: json?.error || `Échec d'envoi (HTTP ${resp.status}).`,
+      };
+    }
+
+    const sentCount = Number(json.sentCount || 0);
+    return {
+      status: 'sent',
+      sentCount,
+      totalRecipients: uniqueEmails.length,
+      message: `Récapitulatif envoyé par mail à ${sentCount}/${uniqueEmails.length} destinataire(s).`,
+    };
+  } catch (err: any) {
+    return {
+      status: 'error',
+      sentCount: 0,
+      totalRecipients: uniqueEmails.length,
+      message: err?.message || 'Service mail momentanément indisponible.',
+    };
+  }
+}
+
+export async function sendPlanActionHubBell(
+  monday: any,
+  personItemId: string,
+  subscribedTargets: PlanActionDirectoryUser[],
+  message: string
+): Promise<number> {
+  if (!personItemId || subscribedTargets.length === 0) return 0;
+  try {
+    await notifyMentionedUsers(monday, subscribedTargets, personItemId, message);
+    return subscribedTargets.length;
+  } catch {
+    return 0;
   }
 }
 

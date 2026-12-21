@@ -11,6 +11,7 @@ import { chantiersEmailSanitizerRouter } from './routes/chantiersEmailSanitizer'
 import { indicateursClientsRouter, triggerAutoMonthlySnapshotIfNeeded } from './routes/indicateursClients';
 import { whatsappWebhookRouter } from './routes/whatsappWebhook';
 import { baseDocNotifyRouter } from './routes/baseDocNotify';
+import { planActionRecapRouter } from './routes/planActionRecap';
 import { logger } from './utils/logger';
 import {
   RequestWithRawBody,
@@ -93,6 +94,8 @@ export function createApp() {
   app.use('/api/indicateurs', requireMondayAppAuth);
   app.use('/api/docs', requireMondayAppAuth);
   app.post('/api/docs/notify', messagingSendLimiter);
+  app.use('/api/plan-action', requireMondayAppAuth);
+  app.post('/api/plan-action/send-recap', messagingSendLimiter);
   app.post('/api/sanitaire/agents', requireMondayAppAuth);
   app.post('/api/sanitaire/config', requireMondayAppAuth);
 
@@ -146,6 +149,9 @@ export function createApp() {
 
   // Base Documentaire : alertes mail automatiques + traductions multilingues
   app.use(baseDocNotifyRouter);
+
+  // Plan d'Action Inter-Services : envoi mail récapitulatif 1-to-1 / Groupe
+  app.use(planActionRecapRouter);
 
   return app;
 }

@@ -14,6 +14,7 @@ import {
   History,
   List,
   Lock,
+  Mail,
   MessageSquare,
   Paperclip,
   Pencil,
@@ -66,6 +67,8 @@ import {
   PlanActionPriority,
   PlanActionStatus,
   printPlanActionReport,
+  sendPlanActionHubBell,
+  sendPlanActionRecapEmail,
   ServiceMeta,
   sortActionsForOneOnOne,
   suggestNextMeetingIso,
@@ -167,6 +170,7 @@ export default function PlanActionHubView({
   monday,
   userId = '',
   userName = '',
+  userEmail = '',
   isViewerAccount = false,
 }: PlanActionHubViewProps) {
   const [loading, setLoading] = useState(true);
@@ -230,6 +234,19 @@ export default function PlanActionHubView({
   const [groupMemberFilter, setGroupMemberFilter] = useState<string>('ALL');
   const [includeMemberSoloActions, setIncludeMemberSoloActions] = useState(false);
   const [groupQuickAssignees, setGroupQuickAssignees] = useState<string[]>([]);
+
+  // Modale d'envoi du récapitulatif par e-mail (+ notif cloche Hub si abonné)
+  const [recapModalOpen, setRecapModalOpen] = useState(false);
+  const [recapRecipients, setRecapRecipients] = useState<Array<{ email: string; name: string }>>([]);
+  const [recapSearch, setRecapSearch] = useState('');
+  const [recapPickerOpen, setRecapPickerOpen] = useState(false);
+  const [recapIntro, setRecapIntro] = useState('');
+  const [recapIncludeNotes, setRecapIncludeNotes] = useState(true);
+  const [recapIncludeDone, setRecapIncludeDone] = useState(false);
+  const [recapCopyMe, setRecapCopyMe] = useState(true);
+  const [recapTestSelfOnly, setRecapTestSelfOnly] = useState(false);
+  const [recapAlsoHubBell, setRecapAlsoHubBell] = useState(true);
+  const [sendingRecap, setSendingRecap] = useState(false);
 
   // États optimistes & archivage rapide sur les cartes
   const [savingItemId, setSavingItemId] = useState<string | null>(null);
@@ -1202,6 +1219,121 @@ export default function PlanActionHubView({
       toast.error(err?.message || 'Erreur lors de la sauvegarde.');
     } finally {
       setSavingPersonMeta(false);
+    }
+  };
+
+  const openRecapModal = (person: OneOnOnePerson) => {
+    const initial: Array<{ email: string; name: string }> = [];
+    const seen = new Set<string>();
+    const addByNameOrId = (nm: string, id?: string) => {
+      const matched =
+        (id ? assignableUsers.find((u) => u.id === id) : undefined) ||
+        assignableUsers.find((u) => normStr(u.name) === normStr(nm)) ||
+        assignableUsers.find(
+          (u) => normStr(u.name).includes(normStr(nm)) || normStr(nm).includes(normStr(u.name))
+        );
+      if (matched?.email && matched.email.includes('@')) {
+        const low = matched.email.trim().toLowerCase();
+        if (!seen.has(low)) {
+          seen.add(low);
+          initial.push({ email: low, name: matched.name });
+        }
+      }
+    };
+
+    if (person.isGroup) {
+      person.memberNames.forEach((m) => addByNameOrId(m));
+    } else {
+      addByNameOrId(person.name, person.personIds[0]);
+    }
+
+    setRecapRecipients(initial);
+    setRecapSearch('');
+    setRecapPickerOpen(false);
+    setRecapIntro(
+      person.isGroup
+        ? `Bonjour à tous,\n\nVoici le récapitulatif de notre point « ${person.name} » et les actions en cours.`
+        : `Bonjour ${(person.name.split(/\s+/)[0] || '').trim()},\n\nVoici le récapitulatif de notre point et tes actions en cours.`
+    );
+    setRecapIncludeNotes(Boolean(personNotesDraft.trim()));
+    setRecapIncludeDone(false);
+    setRecapCopyMe(Boolean(userEmail && userEmail.includes('@')));
+    setRecapTestSelfOnly(false);
+    setRecapAlsoHubBell(true);
+    setRecapModalOpen(true);
+  };
+
+  const handleSendRecap = async () => {
+    if (!selectedPerson || sendingRecap) return;
+    const selfEm = (userEmail || '').trim().toLowerCase();
+    const finalEmails = recapTestSelfOnly
+      ? selfEm.includes('@')
+        ? [selfEm]
+        : []
+      : Array.from(
+          new Set([
+            ...recapRecipients.map((r) => r.email.toLowerCase()),
+            ...(recapCopyMe && selfEm.includes('@') ? [selfEm] : []),
+          ])
+        );
+
+    if (finalEmails.length === 0) {
+      toast.error('Ajoutez au moins un destinataire avec une adresse e-mail valide.');
+      return;
+    }
+
+    setSendingRecap(true);
+    try {
+      const res = await sendPlanActionRecapEmail({
+        targetName: selectedPerson.name,
+        isGroup: selectedPerson.isGroup,
+        memberNames: selectedPerson.memberNames,
+        service: selectedPerson.service,
+        frequence: selectedPerson.frequence,
+        prochainPoint: selectedPerson.prochainPoint,
+        senderName: userName || 'Direction Groupe Facility',
+        senderEmail: selfEm || undefined,
+        introMessage: recapIntro.trim(),
+        meetingNotes: recapIncludeNotes ? personNotesDraft.trim() : '',
+        openActions: personOpenActions,
+        doneActions: recapIncludeDone ? personDoneActions.slice(0, 15) : [],
+        recipients: finalEmails,
+      });
+
+      // Option complémentaire : notification cloche Hub/Monday uniquement si le mail est bien parti
+      let bellCount = 0;
+      if (res.status === 'sent' && recapAlsoHubBell && !recapTestSelfOnly) {
+        const recipientSet = new Set(recapRecipients.map((r) => r.email.toLowerCase()));
+        const bellTargets = boardSubscribers.filter(
+          (u) =>
+            u.id !== String(userId) &&
+            u.email &&
+            recipientSet.has(u.email.toLowerCase())
+        );
+        if (bellTargets.length > 0) {
+          bellCount = await sendPlanActionHubBell(
+            monday,
+            selectedPerson.id,
+            bellTargets,
+            `Récapitulatif « ${selectedPerson.name} » (${personOpenActions.length} action(s) en cours)${
+              selectedPerson.prochainPoint ? ` · Prochain point le ${formatShortFrDate(selectedPerson.prochainPoint)}` : ''
+            }`
+          );
+        }
+      }
+
+      if (res.status === 'sent') {
+        toast.success(
+          `${res.message}${bellCount > 0 ? ` + ${bellCount} notif(s) Hub` : ''}`
+        );
+        setRecapModalOpen(false);
+      } else if (res.status === 'bridge_not_deployed') {
+        toast.warning(res.message);
+      } else {
+        toast.error(res.message);
+      }
+    } finally {
+      setSendingRecap(false);
     }
   };
 
@@ -2657,6 +2789,29 @@ export default function PlanActionHubView({
                           </div>
                         ) : (
                           <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteHeaderPersonId(null);
+                                openRecapModal(selectedPerson);
+                              }}
+                              title="Envoyer le récapitulatif des actions par e-mail (et notification Hub)"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '7px 11px',
+                                borderRadius: '9px',
+                                border: '1px solid #BAE6FD',
+                                backgroundColor: '#F0F9FF',
+                                color: '#0369A1',
+                                fontSize: '12px',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Mail size={13} color="#0097D7" /> Envoyer récap
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -4544,6 +4699,362 @@ export default function PlanActionHubView({
                     <Check size={15} /> {submittingModal ? 'Enregistrement…' : editingItem ? 'Enregistrer' : 'Créer l’action'}
                   </button>
                 )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* =================================================================== */}
+      {/* MODALE 3 : ENVOYER LE RÉCAPITULATIF PAR E-MAIL (+ NOTIF HUB)        */}
+      {/* =================================================================== */}
+      {recapModalOpen && selectedPerson && (
+        <div
+          onClick={() => !sendingRecap && setRecapModalOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(11, 45, 72, 0.52)',
+            backdropFilter: 'blur(3px)',
+            zIndex: 9920,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              width: '100%',
+              maxWidth: '600px',
+              maxHeight: '90vh',
+              overflow: 'hidden',
+              display: 'flex',
+              flexDirection: 'column',
+              boxShadow: '0 24px 60px rgba(11, 45, 72, 0.28)',
+            }}
+          >
+            <div
+              style={{
+                background: 'linear-gradient(135deg, #0B2D48 0%, #154C79 65%, #0097D7 100%)',
+                color: '#FFFFFF',
+                padding: '15px 20px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#BAE6FD', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  Envoi récapitulatif · {selectedPerson.isGroup ? 'Groupe' : 'Point 1-to-1'}
+                </div>
+                <div style={{ fontSize: '16px', fontWeight: 800, marginTop: '2px' }}>
+                  📧 {selectedPerson.name}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={sendingRecap}
+                onClick={() => setRecapModalOpen(false)}
+                style={{ width: '32px', height: '32px', borderRadius: '9px', border: '1px solid rgba(255,255,255,0.22)', backgroundColor: 'rgba(255,255,255,0.1)', color: '#FFFFFF', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            <div style={{ padding: '18px 20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {/* Destinataires à puces propres (exactement comme Personne(s) concernée(s)) */}
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                  <label style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>
+                    Destinataire(s) ({recapTestSelfOnly ? 1 : recapRecipients.length})
+                  </label>
+                  {userEmail && userEmail.includes('@') && (
+                    <div style={{ display: 'inline-flex', gap: '3px', padding: '2px', borderRadius: '8px', backgroundColor: '#F1F5F9' }}>
+                      {[
+                        { test: false, label: 'Normal' },
+                        { test: true, label: '🧪 Moi seul (test)' },
+                      ].map((m) => {
+                        const act = recapTestSelfOnly === m.test;
+                        return (
+                          <button
+                            key={String(m.test)}
+                            type="button"
+                            onClick={() => setRecapTestSelfOnly(m.test)}
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              border: 'none',
+                              backgroundColor: act ? (m.test ? '#FFF7ED' : '#FFFFFF') : 'transparent',
+                              color: act ? (m.test ? '#C2410C' : '#0B2D48') : '#64748B',
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {recapTestSelfOnly ? (
+                  <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#FFF7ED', border: '1.5px solid #FDBA74', fontSize: '12px', fontWeight: 700, color: '#C2410C' }}>
+                    🧪 Mode test : envoyé uniquement à <strong>{userEmail}</strong> (aucun autre destinataire alerté).
+                  </div>
+                ) : (
+                  <div>
+                    <div
+                      onClick={() => setRecapPickerOpen(true)}
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '6px 9px',
+                        borderRadius: '10px',
+                        border: recapPickerOpen ? '1.5px solid #0097D7' : '1.5px solid #CBD5E1',
+                        backgroundColor: '#FFFFFF',
+                        minHeight: '40px',
+                        cursor: 'text',
+                      }}
+                    >
+                      {recapRecipients.map((r) => (
+                        <span
+                          key={r.email}
+                          title={r.email}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '2.5px 8px 2.5px 4px',
+                            borderRadius: '999px',
+                            backgroundColor: '#EBF6FC',
+                            border: '1px solid #BAE6FD',
+                            color: '#0B2D48',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                          }}
+                        >
+                          <PersonAvatar name={r.name} photoThumb={getPhotoForName(r.name)} size={19} radius="50%" />
+                          <span>{r.name}</span>
+                          <button
+                            type="button"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              setRecapRecipients((prev) => prev.filter((x) => x.email !== r.email));
+                            }}
+                            style={{ border: 'none', background: 'transparent', color: '#64748B', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                          >
+                            <X size={12} />
+                          </button>
+                        </span>
+                      ))}
+                      <input
+                        type="text"
+                        value={recapSearch}
+                        onFocus={() => setRecapPickerOpen(true)}
+                        onChange={(e) => {
+                          setRecapSearch(e.target.value);
+                          setRecapPickerOpen(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && recapSearch.trim()) {
+                            e.preventDefault();
+                            const clean = recapSearch.trim().toLowerCase();
+                            const found = assignableUsers.find(
+                              (u) =>
+                                u.email &&
+                                (normStr(u.name).includes(normStr(recapSearch)) ||
+                                  u.email.toLowerCase().includes(clean)) &&
+                                !recapRecipients.some((r) => r.email === u.email.toLowerCase())
+                            );
+                            if (found && !clean.includes('@')) {
+                              setRecapRecipients((prev) => [
+                                ...prev,
+                                { email: found.email.toLowerCase(), name: found.name },
+                              ]);
+                              setRecapSearch('');
+                            } else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+                              if (!recapRecipients.some((r) => r.email === clean)) {
+                                setRecapRecipients((prev) => [...prev, { email: clean, name: clean }]);
+                              }
+                              setRecapSearch('');
+                            }
+                          }
+                        }}
+                        placeholder={recapRecipients.length ? '+ Ajouter…' : 'Choisir un collaborateur ou saisir un e-mail…'}
+                        style={{ flex: '1 1 130px', minWidth: '110px', border: 'none', outline: 'none', fontSize: '12.5px', color: '#0B2D48' }}
+                      />
+                    </div>
+
+                    {recapPickerOpen && (
+                      <div style={{ marginTop: '4px', borderRadius: '10px', border: '1px solid #BAE6FD', backgroundColor: '#FFFFFF', boxShadow: '0 10px 24px rgba(11, 45, 72, 0.14)', maxHeight: '165px', overflowY: 'auto', padding: '5px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 7px 5px', fontSize: '10.5px', color: '#64748B', fontWeight: 700 }}>
+                          <span>Collaborateurs Monday avec e-mail</span>
+                          <button type="button" onClick={() => setRecapPickerOpen(false)} style={{ border: 'none', background: 'transparent', color: '#0097D7', fontWeight: 700, fontSize: '11px', cursor: 'pointer' }}>
+                            Fermer
+                          </button>
+                        </div>
+                        {assignableUsers
+                          .filter((u) => {
+                            if (!u.email || !u.email.includes('@')) return false;
+                            if (recapRecipients.some((r) => r.email === u.email.toLowerCase())) return false;
+                            const q = normStr(recapSearch);
+                            return !q || normStr(`${u.name} ${u.email}`).includes(q);
+                          })
+                          .slice(0, 15)
+                          .map((u) => (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() => {
+                                setRecapRecipients((prev) => [
+                                  ...prev,
+                                  { email: u.email.toLowerCase(), name: u.name },
+                                ]);
+                                setRecapSearch('');
+                              }}
+                              style={{ width: '100%', textAlign: 'left', padding: '5px 8px', borderRadius: '8px', border: 'none', backgroundColor: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
+                            >
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', fontWeight: 700, color: '#0B2D48' }}>
+                                <PersonAvatar name={u.name} photoThumb={u.photoThumb} size={22} radius="50%" />
+                                <span>{u.name}</span>
+                              </span>
+                              <span style={{ fontSize: '11px', color: '#64748B' }}>{u.email}</span>
+                            </button>
+                          ))}
+                        {/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recapSearch.trim().toLowerCase()) &&
+                          !recapRecipients.some((r) => r.email === recapSearch.trim().toLowerCase()) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const em = recapSearch.trim().toLowerCase();
+                                setRecapRecipients((prev) => [...prev, { email: em, name: em }]);
+                                setRecapSearch('');
+                              }}
+                              style={{ width: '100%', textAlign: 'left', padding: '7px 8px', borderRadius: '8px', border: 'none', backgroundColor: '#F0F9FF', color: '#0369A1', fontSize: '12px', fontWeight: 700, cursor: 'pointer', marginTop: '3px' }}
+                            >
+                              + Ajouter « {recapSearch.trim().toLowerCase()} » (hors Monday)
+                            </button>
+                          )}
+                      </div>
+                    )}
+                    {recapRecipients.length === 0 && (
+                      <div style={{ marginTop: '4px', fontSize: '11.5px', color: '#B45309', fontWeight: 600 }}>
+                        ℹ️ Aucune adresse e-mail détectée automatiquement pour « {selectedPerson.name} » — choisissez un compte ou saisissez son adresse + Entrée.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Message d'introduction */}
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
+                  Petit mot d’accompagnement (optionnel)
+                </label>
+                <textarea
+                  rows={3}
+                  value={recapIntro}
+                  onChange={(e) => setRecapIntro(e.target.value)}
+                  style={{ width: '100%', boxSizing: 'border-box', padding: '8px 11px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '12.5px', color: '#0B2D48', fontFamily: 'inherit', resize: 'vertical' }}
+                />
+              </div>
+
+              {/* Options de contenu & canaux */}
+              <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '11px 13px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  Contenu inclus dans le mail
+                </div>
+                <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0B2D48' }}>
+                  ✅ Actions en cours ({personOpenActions.length})
+                  {selectedPerson.prochainPoint ? ` · Prochain point le ${formatShortFrDate(selectedPerson.prochainPoint)}` : ''}
+                </div>
+                {personNotesDraft.trim() && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 600, color: '#0B2D48', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={recapIncludeNotes}
+                      onChange={(e) => setRecapIncludeNotes(e.target.checked)}
+                      style={{ accentColor: '#0097D7' }}
+                    />
+                    <span>Inclure les « Notes du point » (décocher si notes privées)</span>
+                  </label>
+                )}
+                {personDoneActions.length > 0 && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 600, color: '#0B2D48', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={recapIncludeDone}
+                      onChange={(e) => setRecapIncludeDone(e.target.checked)}
+                      style={{ accentColor: '#0097D7' }}
+                    />
+                    <span>Inclure aussi les actions terminées ({personDoneActions.length})</span>
+                  </label>
+                )}
+                {!recapTestSelfOnly && userEmail && userEmail.includes('@') && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 600, color: '#0B2D48', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={recapCopyMe}
+                      onChange={(e) => setRecapCopyMe(e.target.checked)}
+                      style={{ accentColor: '#0097D7' }}
+                    />
+                    <span>M’envoyer une copie ({userEmail})</span>
+                  </label>
+                )}
+                {!recapTestSelfOnly && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 600, color: '#0369A1', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={recapAlsoHubBell}
+                      onChange={(e) => setRecapAlsoHubBell(e.target.checked)}
+                      style={{ accentColor: '#0097D7' }}
+                    />
+                    <span>🔔 Envoyer aussi une notification Hub / Monday (si abonné au tableau)</span>
+                  </label>
+                )}
+              </div>
+            </div>
+
+            <div style={{ padding: '12px 20px', borderTop: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() =>
+                  printPlanActionReport(
+                    `${selectedPerson.isGroup ? 'Réunion' : 'Point 1-to-1'} — ${selectedPerson.name}`,
+                    `${selectedPerson.service} · ${selectedPerson.frequence}`,
+                    recapIncludeDone ? [...personOpenActions, ...personDoneActions] : personOpenActions,
+                    recapIncludeNotes ? personNotesDraft : ''
+                  )
+                }
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '7px 11px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#0B2D48', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+              >
+                <Printer size={13} /> Aperçu / PDF
+              </button>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={sendingRecap}
+                  onClick={() => setRecapModalOpen(false)}
+                  style={{ padding: '8px 13px', borderRadius: '9px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  disabled={sendingRecap}
+                  onClick={() => void handleSendRecap()}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '9px', border: 'none', backgroundColor: '#0097D7', color: '#FFFFFF', fontSize: '12.5px', fontWeight: 800, cursor: sendingRecap ? 'wait' : 'pointer' }}
+                >
+                  <Send size={13} /> {sendingRecap ? 'Envoi en cours…' : 'Envoyer par mail'}
+                </button>
               </div>
             </div>
           </div>
