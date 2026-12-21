@@ -1,6 +1,6 @@
 import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
-import { InventairesConsommablesBoard, TableauCompletChantierBoard, clearBoardCache } from '@api/BoardSDK';
+import { InventairesConsommablesBoard, TableauCompletChantierBoard, callMondayApi, clearBoardCache } from '@api/BoardSDK';
 import { BOARD_IDS } from '@api/columnMap';
 
 const ANIMATEURS = ['Natacha THOMAS', 'Ketty PAULIN', 'Emilie TOBIE', 'Andre LEVESQUE'] as const;
@@ -19,10 +19,22 @@ const inFlightDue = new Map<string, Promise<any>>();
 
 const actionsCache = new Map<string, { timestamp: number; data: any }>();
 const inFlightActions = new Map<string, Promise<any>>();
+const actionNotesCache = new Map<string, { timestamp: number; notes: ActionNoteEntry[] }>();
+
+export type ActionNoteEntry = {
+  id: string;
+  itemId: string;
+  actionType: 'À récupérer' | 'Avenant' | 'Général';
+  text: string;
+  createdAt: string;
+  dateFormatted: string;
+  authorName: string;
+};
 
 export function clearInventoryCaches() {
   dueCache.clear();
   actionsCache.clear();
+  actionNotesCache.clear();
 }
 
 export function clearChantiersCache() {
@@ -922,12 +934,201 @@ export const getSiteInventoryHistory = createServerFn({ method: 'GET' })
     return processSiteHistory(items);
   });
 
+function sanitizeNoteText(raw: string): string {
+  return String(raw || '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .trim()
+    .slice(0, 20000);
+}
+
+function escapeNoteHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\n/g, '<br/>');
+}
+
+function formatNoteDateFr(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function parseInventoryUpdateEntry(itemId: string, raw: any): ActionNoteEntry | null {
+  const rawBody = String(raw?.text_body || '').trim();
+  if (!rawBody) return null;
+
+  let actionType: ActionNoteEntry['actionType'] = 'Général';
+  let text = rawBody;
+
+  const recupMatch = rawBody.match(/^(?:📦\s*)?\[(?:Action entreprise\s*[·\-]\s*)?R[ée]cup[ée]ration\]\s*/i);
+  const avenantMatch = rawBody.match(/^(?:📝\s*)?\[(?:Action entreprise\s*[·\-]\s*)?Avenant\]\s*/i);
+
+  if (recupMatch) {
+    actionType = 'À récupérer';
+    text = rawBody.slice(recupMatch[0].length).trim();
+  } else if (avenantMatch) {
+    actionType = 'Avenant';
+    text = rawBody.slice(avenantMatch[0].length).trim();
+  }
+
+  if (!text) return null;
+  const createdAt = String(raw?.created_at || '');
+  return {
+    id: String(raw?.id || `${itemId}-${Date.now()}`),
+    itemId: String(itemId),
+    actionType,
+    text,
+    createdAt,
+    dateFormatted: formatNoteDateFr(createdAt),
+    authorName: String(raw?.creator?.name || 'Animatrice').trim(),
+  };
+}
+
+async function createInventoryUpdateOnMonday(
+  itemId: string,
+  type: 'À récupérer' | 'Avenant',
+  noteText: string
+): Promise<ActionNoteEntry> {
+  const clean = sanitizeNoteText(noteText);
+  if (!clean) throw new Error('Le texte de l’action entreprise est vide.');
+
+  const tagLabel = type === 'Avenant' ? '📝 [Action entreprise · Avenant]' : '📦 [Action entreprise · Récupération]';
+  const htmlBody = `<p><strong>${tagLabel}</strong><br/>${escapeNoteHtml(clean)}</p>`;
+
+  const res: any = await callMondayApi(
+    `mutation CreateInventoryActionNote($itemId: ID!, $body: String!) {
+      create_update(item_id: $itemId, body: $body) {
+        id
+        text_body
+        created_at
+        creator { name }
+      }
+    }`,
+    {
+      variables: { itemId: String(itemId), body: htmlBody },
+      bypassCache: true,
+    }
+  );
+
+  if (res?.errors?.length) {
+    throw new Error(res.errors[0]?.message || "Impossible d'enregistrer l'action entreprise sur Monday.");
+  }
+
+  const u = res?.data?.create_update ?? res?.create_update;
+  const createdAt = String(u?.created_at || new Date().toISOString());
+  const entry: ActionNoteEntry = {
+    id: String(u?.id || `${itemId}-${Date.now()}`),
+    itemId: String(itemId),
+    actionType: type,
+    text: clean,
+    createdAt,
+    dateFormatted: formatNoteDateFr(createdAt),
+    authorName: String(u?.creator?.name || 'Moi').trim(),
+  };
+
+  const prev = actionNotesCache.get(String(itemId))?.notes || [];
+  actionNotesCache.set(String(itemId), {
+    timestamp: Date.now(),
+    notes: [entry, ...prev.filter((n) => n.id !== entry.id)],
+  });
+
+  return entry;
+}
+
+export const getInventoryActionNotes = createServerFn({ method: 'GET' })
+  .validator(z.object({
+    itemIds: z.array(z.string().min(1)),
+    forceRefresh: z.boolean().optional(),
+  }))
+  .handler(async ({ data }) => {
+    const uniqueIds = Array.from(new Set(data.itemIds.map((id) => String(id).trim()).filter(Boolean)));
+    const result: Record<string, ActionNoteEntry[]> = {};
+    if (uniqueIds.length === 0) return result;
+
+    const now = Date.now();
+    const toFetch: string[] = [];
+    for (const id of uniqueIds) {
+      const cached = !data.forceRefresh ? actionNotesCache.get(id) : undefined;
+      if (cached && now - cached.timestamp < 45000) {
+        result[id] = cached.notes;
+      } else {
+        toFetch.push(id);
+      }
+    }
+
+    const CHUNK = 80;
+    for (let i = 0; i < toFetch.length; i += CHUNK) {
+      const chunk = toFetch.slice(i, i + CHUNK);
+      const res: any = await callMondayApi(
+        `query GetInventoryActionNotes($ids: [ID!]) {
+          items(ids: $ids) {
+            id
+            updates(limit: 25) {
+              id
+              text_body
+              created_at
+              creator { name }
+            }
+          }
+        }`,
+        {
+          variables: { ids: chunk },
+          bypassCache: true,
+        }
+      );
+
+      const items = res?.data?.items ?? res?.items ?? [];
+      const seenInChunk = new Set<string>();
+      for (const it of items) {
+        const itId = String(it?.id || '');
+        if (!itId) continue;
+        seenInChunk.add(itId);
+        const parsed = (it.updates || [])
+          .map((u: any) => parseInventoryUpdateEntry(itId, u))
+          .filter((x: ActionNoteEntry | null): x is ActionNoteEntry => Boolean(x))
+          .sort((a: ActionNoteEntry, b: ActionNoteEntry) => b.createdAt.localeCompare(a.createdAt));
+        result[itId] = parsed;
+        actionNotesCache.set(itId, { timestamp: Date.now(), notes: parsed });
+      }
+      for (const id of chunk) {
+        if (!seenInChunk.has(id)) {
+          result[id] = [];
+          actionNotesCache.set(id, { timestamp: Date.now(), notes: [] });
+        }
+      }
+    }
+
+    return result;
+  });
+
+export const addInventoryActionNote = createServerFn({ method: 'POST' })
+  .validator(z.object({
+    itemId: z.string().min(1),
+    type: z.enum(['À récupérer', 'Avenant']),
+    text: z.string().min(1),
+  }))
+  .handler(async ({ data }) => {
+    return createInventoryUpdateOnMonday(data.itemId, data.type, data.text);
+  });
+
 export const markActionDone = createServerFn({ method: 'POST' })
   .validator(z.object({
     itemId: z.string().min(1),
     itemIds: z.array(z.string()).optional(),
     type: z.enum(['À récupérer', 'Avenant']),
     done: z.boolean(),
+    actionNote: z.string().optional(),
   }))
   .handler(async ({ data }) => {
     const patch = data.type === 'Avenant' ? { avenantRalis: data.done } : { rcuprationRalise: data.done };
@@ -940,9 +1141,13 @@ export const markActionDone = createServerFn({ method: 'POST' })
         })
       )
     );
+    let createdNote: ActionNoteEntry | null = null;
+    if (data.actionNote && data.actionNote.trim()) {
+      createdNote = await createInventoryUpdateOnMonday(data.itemId, data.type, data.actionNote);
+    }
     clearBoardCache(BOARD_IDS.INVENTAIRES_CONSOMMABLES);
     actionsCache.clear();
-    return { ok: true };
+    return { ok: true, createdNote };
   });
 
 export const markAvenantDemande = createServerFn({ method: 'POST' })
@@ -974,6 +1179,7 @@ export const updateInventoryActionRecord = createServerFn({ method: 'POST' })
     done: z.boolean().optional(),
     avenantDemande: z.boolean().optional(),
     quantities: z.record(z.string(), z.number().finite()).optional(),
+    actionNote: z.string().optional(),
   }))
   .handler(async ({ data }) => {
     const patch: Record<string, unknown> = {};
@@ -994,20 +1200,30 @@ export const updateInventoryActionRecord = createServerFn({ method: 'POST' })
         }
       }
     }
-    if (Object.keys(patch).length === 0) return { ok: true };
+    const hasPatch = Object.keys(patch).length > 0;
+    const hasNote = Boolean(data.actionNote && data.actionNote.trim());
+    if (!hasPatch && !hasNote) return { ok: true, createdNote: null as ActionNoteEntry | null };
 
-    const board = new InventairesConsommablesBoard();
-    const ids = Array.from(new Set([data.itemId, ...(data.itemIds || [])]));
-    await Promise.all(
-      ids.map((id) =>
-        board.item(id).update(patch as any).execute().catch((err) => {
-          console.warn(`[updateInventoryActionRecord] Update skipped for item ${id}:`, err?.message || err);
-        })
-      )
-    );
+    if (hasPatch) {
+      const board = new InventairesConsommablesBoard();
+      const ids = Array.from(new Set([data.itemId, ...(data.itemIds || [])]));
+      await Promise.all(
+        ids.map((id) =>
+          board.item(id).update(patch as any).execute().catch((err) => {
+            console.warn(`[updateInventoryActionRecord] Update skipped for item ${id}:`, err?.message || err);
+          })
+        )
+      );
+    }
+
+    let createdNote: ActionNoteEntry | null = null;
+    if (hasNote && data.actionNote) {
+      createdNote = await createInventoryUpdateOnMonday(data.itemId, data.type, data.actionNote);
+    }
+
     clearBoardCache(BOARD_IDS.INVENTAIRES_CONSOMMABLES);
     clearInventoryCaches();
-    return { ok: true };
+    return { ok: true, createdNote };
   });
 
 export const getEconomies = createServerFn({ method: 'GET' })

@@ -16,14 +16,19 @@ import {
   Calendar,
   CheckCircle2,
   Save,
+  MessageSquarePlus,
+  Send,
 } from 'lucide-react';
 import { normalize } from '@generated/lib/normalize';
 import { toast } from 'sonner';
 import {
+  addInventoryActionNote,
+  getInventoryActionNotes,
   getInventoryActions,
   markActionDone,
   markAvenantDemande,
   updateInventoryActionRecord,
+  type ActionNoteEntry,
 } from '@generated/server/inventory';
 import { Dialog, DialogContent, DialogTitle, DialogClose } from '@components/ui/dialog';
 
@@ -66,21 +71,43 @@ export default function InventoryActions({
   const [sectionTab, setSectionTab] = useState<'todo' | 'history'>('todo');
   const [historyTypeFilter, setHistoryTypeFilter] = useState<'all' | 'À récupérer' | 'Avenant'>('all');
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
+  const [notesByItemId, setNotesByItemId] = useState<Record<string, ActionNoteEntry[]>>({});
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [modalNoteDraft, setModalNoteDraft] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+  const [expandedHistoryNotesIds, setExpandedHistoryNotesIds] = useState<Set<string>>(new Set());
 
   // Modale d'édition simple (historique ou correction directe)
   const [editingRow, setEditingRow] = useState<ActionRow | null>(null);
   const [editDone, setEditDone] = useState<boolean>(true);
   const [editAvenantDemande, setEditAvenantDemande] = useState<boolean>(false);
   const [editQuantities, setEditQuantities] = useState<Record<string, string>>({});
+  const [editNoteDraft, setEditNoteDraft] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
   const isAvenantDemande = (r: ActionRow) =>
     demandeOverrides[r.id] !== undefined ? demandeOverrides[r.id] : Boolean(r.avenantDemande);
 
+  const getNotesForRow = (r: ActionRow): ActionNoteEntry[] => {
+    const all = notesByItemId[r.itemId] || [];
+    return all.filter((n) => n.actionType === r.type || n.actionType === 'Général');
+  };
+
+  const appendNoteLocally = (entry: ActionNoteEntry) => {
+    setNotesByItemId((prev) => {
+      const existing = prev[entry.itemId] || [];
+      return {
+        ...prev,
+        [entry.itemId]: [entry, ...existing.filter((n) => n.id !== entry.id)],
+      };
+    });
+  };
+
   const openEditModal = (r: ActionRow) => {
     setEditingRow(r);
     setEditDone(Boolean(r.done));
     setEditAvenantDemande(isAvenantDemande(r));
+    setEditNoteDraft('');
     const initQty: Record<string, string> = {};
     for (const v of r.values) {
       if (v.invKey) {
@@ -88,6 +115,25 @@ export default function InventoryActions({
       }
     }
     setEditQuantities(initQty);
+  };
+
+  const handleAddNoteForSelected = async (r: ActionRow) => {
+    const clean = modalNoteDraft.trim();
+    if (!clean || savingNote) return;
+    setSavingNote(true);
+    try {
+      const created = await addInventoryActionNote({
+        data: { itemId: r.itemId, type: r.type, text: clean },
+      });
+      if (created) appendNoteLocally(created);
+      setModalNoteDraft('');
+      toast.success(`Action entreprise enregistrée pour ${r.chantier}`);
+    } catch (e: any) {
+      console.error(e);
+      toast.error(e?.message || "Impossible d'enregistrer l'action entreprise.");
+    } finally {
+      setSavingNote(false);
+    }
   };
 
   const refreshFromServer = async () => {
@@ -119,7 +165,7 @@ export default function InventoryActions({
         }
       }
 
-      await updateInventoryActionRecord({
+      const res = await updateInventoryActionRecord({
         data: {
           itemId: editingRow.itemId,
           itemIds: editingRow.itemIds,
@@ -127,14 +173,19 @@ export default function InventoryActions({
           done: editDone,
           avenantDemande: editingRow.type === 'Avenant' ? editAvenantDemande : undefined,
           quantities: Object.keys(quantities).length > 0 ? quantities : undefined,
+          actionNote: editNoteDraft.trim() || undefined,
         },
       });
+      if (res?.createdNote) {
+        appendNoteLocally(res.createdNote);
+      }
 
       toast.success(
         editDone
           ? `Modifications enregistrées pour ${editingRow.chantier}`
           : `${editingRow.chantier} remis dans « À traiter »`
       );
+      setEditNoteDraft('');
       setEditingRow(null);
       await refreshFromServer();
     } catch (e) {
@@ -199,7 +250,7 @@ export default function InventoryActions({
     }
   };
 
-  const markDone = async (r: ActionRow): Promise<boolean> => {
+  const markDone = async (r: ActionRow, actionNote?: string): Promise<boolean> => {
     if (busyIds.has(r.id)) return false;
     const prev = data;
     setBusyIds((s) => new Set(s).add(r.id));
@@ -226,7 +277,18 @@ export default function InventoryActions({
     }, 150);
 
     try {
-      await markActionDone({ data: { itemId: r.itemId, itemIds: r.itemIds, type: r.type, done: true } });
+      const res = await markActionDone({
+        data: {
+          itemId: r.itemId,
+          itemIds: r.itemIds,
+          type: r.type,
+          done: true,
+          actionNote: actionNote?.trim() || undefined,
+        },
+      });
+      if (res?.createdNote) {
+        appendNoteLocally(res.createdNote);
+      }
       onChanged?.(r.id);
       toast.success(`Action « ${r.type} » enregistrée pour ${r.chantier}`);
       return true;
@@ -292,6 +354,39 @@ export default function InventoryActions({
     };
   }, [firstName, preloaded]);
 
+  // Chargement léger de l'historique des « Actions entreprises » (Monday Updates) pour toutes les fiches visibles
+  const allActionItemIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    for (const r of data?.rows || []) ids.add(r.itemId);
+    for (const r of data?.historyRows || []) ids.add(r.itemId);
+    return Array.from(ids).sort().join(',');
+  }, [data?.rows, data?.historyRows]);
+
+  useEffect(() => {
+    if (!allActionItemIdsKey) return;
+    let active = true;
+    setNotesLoading(true);
+    getInventoryActionNotes({ data: { itemIds: allActionItemIdsKey.split(',') } })
+      .then((map) => {
+        if (active && map) {
+          setNotesByItemId((prev) => ({ ...prev, ...map }));
+        }
+      })
+      .catch((err) => {
+        console.warn('Impossible de charger les actions entreprises:', err);
+      })
+      .finally(() => {
+        if (active) setNotesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [allActionItemIdsKey]);
+
+  useEffect(() => {
+    setModalNoteDraft('');
+  }, [selectedActionId]);
+
   const filteredRows = useMemo(() => {
     return (data?.rows || [])
       .filter((r) => !completedIds.has(r.id))
@@ -310,8 +405,12 @@ export default function InventoryActions({
   const historyAvenantCount = (data?.historyRows || []).filter((r) => r.type === 'Avenant').length;
 
   const selectedAction = useMemo(() => {
-    return filteredRows.find((r) => r.id === selectedActionId) ?? null;
-  }, [filteredRows, selectedActionId]);
+    return (
+      filteredRows.find((r) => r.id === selectedActionId) ??
+      (data?.historyRows || []).find((r) => r.id === selectedActionId) ??
+      null
+    );
+  }, [filteredRows, data?.historyRows, selectedActionId]);
 
   if (error) return <p className="text-sm text-destructive">{error}</p>;
   if (loading) {
@@ -558,6 +657,44 @@ export default function InventoryActions({
                           ))}
                         </div>
 
+                        {/* Zone Action entreprise (aperçu concret + accès rapide) */}
+                        {(() => {
+                          const rowNotes = getNotesForRow(r);
+                          const latestNote = rowNotes[0];
+                          return latestNote ? (
+                            <div className="rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-xs space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 font-extrabold text-[11px] text-primary">
+                                  <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
+                                  <span>Action entreprise</span>
+                                </span>
+                                <span className="text-[10.5px] font-semibold text-muted-foreground shrink-0">
+                                  {latestNote.dateFormatted}
+                                  {rowNotes.length > 1 ? ` · ${rowNotes.length} notes` : ''}
+                                </span>
+                              </div>
+                              <p className="text-foreground/90 leading-snug line-clamp-2 break-words whitespace-pre-line">
+                                {latestNote.text}
+                              </p>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedActionId(r.id);
+                              }}
+                              className="w-full flex items-center justify-between gap-2 rounded-xl border border-dashed border-border hover:border-primary/50 bg-muted/20 hover:bg-primary/5 px-3 py-2 text-[11.5px] font-semibold text-muted-foreground hover:text-primary transition cursor-pointer text-left"
+                            >
+                              <span className="inline-flex items-center gap-1.5">
+                                <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
+                                <span>Noter une action entreprise…</span>
+                              </span>
+                              <span className="text-[10.5px] font-bold opacity-80">+ Ajouter</span>
+                            </button>
+                          );
+                        })()}
+
                         <div className="flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-border/60 text-xs">
                           <button
                             type="button"
@@ -642,6 +779,7 @@ export default function InventoryActions({
                         <th className="px-3 py-2 font-semibold">Réalisé (Réf.)</th>
                         <th className="px-3 py-2 font-semibold text-left">Site (Cliquer = Fiche)</th>
                         <th className="px-3 py-2 font-semibold">Type</th>
+                        <th className="px-3 py-2 font-semibold text-left">Action entreprise</th>
                         {data.columns.map((c) => (
                           <th key={c} className="px-3 py-2 font-semibold">
                             {c}
@@ -713,6 +851,36 @@ export default function InventoryActions({
                                 </label>
                               )}
                             </div>
+                          </td>
+                          <td className="px-3 py-2.5 text-left max-w-[230px]">
+                            {(() => {
+                              const rowNotes = getNotesForRow(r);
+                              const latest = rowNotes[0];
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedActionId(r.id)}
+                                  className="text-left w-full group cursor-pointer"
+                                  title={latest ? latest.text : 'Renseigner une action entreprise'}
+                                >
+                                  {latest ? (
+                                    <div className="text-xs text-foreground line-clamp-2 break-words group-hover:text-primary transition-colors">
+                                      <span className="font-semibold">{latest.text}</span>
+                                      {rowNotes.length > 1 && (
+                                        <span className="ml-1.5 inline-block rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-bold text-primary">
+                                          +{rowNotes.length - 1}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-muted-foreground group-hover:text-primary">
+                                      <MessageSquarePlus className="h-3 w-3" />
+                                      <span>Noter…</span>
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })()}
                           </td>
                           {data.columns.map((c) => (
                             <td key={c} className="px-3 py-2.5 tabular-nums">
@@ -822,6 +990,71 @@ export default function InventoryActions({
                       ))}
                     </div>
 
+                    {/* Historique concret des actions entreprises */}
+                    {(() => {
+                      const rowNotes = getNotesForRow(r);
+                      const isExpanded = expandedHistoryNotesIds.has(r.id);
+                      const visibleNotes = isExpanded ? rowNotes : rowNotes.slice(0, 1);
+
+                      return (
+                        <div className="rounded-xl border border-border/80 bg-muted/20 p-3 space-y-2 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-extrabold text-[11px] text-foreground">
+                              <MessageSquarePlus className="h-3.5 w-3.5 text-primary" />
+                              <span>
+                                Action entreprise{rowNotes.length > 0 ? ` (${rowNotes.length})` : ''}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedActionId(r.id)}
+                              className="text-[11px] font-bold text-primary hover:underline cursor-pointer"
+                            >
+                              {rowNotes.length > 0 ? '+ Compléter' : '+ Renseigner'}
+                            </button>
+                          </div>
+
+                          {rowNotes.length === 0 ? (
+                            <p className="text-[11px] text-muted-foreground italic">
+                              {notesLoading ? 'Chargement de l’historique…' : 'Aucune action concrète renseignée pour le moment.'}
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {visibleNotes.map((n) => (
+                                <div key={n.id} className="rounded-lg bg-card border border-border/70 px-2.5 py-2 space-y-0.5">
+                                  <div className="flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground font-semibold">
+                                    <span className="truncate">{n.authorName}</span>
+                                    <span className="shrink-0">{n.dateFormatted}</span>
+                                  </div>
+                                  <p className="text-xs text-foreground leading-relaxed whitespace-pre-wrap break-words">
+                                    {n.text}
+                                  </p>
+                                </div>
+                              ))}
+                              {rowNotes.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedHistoryNotesIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(r.id)) next.delete(r.id);
+                                      else next.add(r.id);
+                                      return next;
+                                    })
+                                  }
+                                  className="text-[11px] font-bold text-primary hover:underline cursor-pointer"
+                                >
+                                  {isExpanded
+                                    ? 'Masquer les notes précédentes'
+                                    : `Voir tout l’historique (${rowNotes.length} entrées)`}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {/* Actions simples de correction */}
                     <div className="flex items-center justify-between gap-2 flex-wrap pt-2.5 border-t border-border/60">
                       <button
@@ -891,7 +1124,7 @@ export default function InventoryActions({
                     </span>
                   </span>
                   <span className="text-[11px] text-muted-foreground font-semibold">
-                    • {selectedAction?.values.length} référence(s) à traiter
+                    • {selectedAction?.values.length} référence(s) {selectedAction?.done ? 'validée(s)' : 'à traiter'}
                   </span>
                 </div>
               </div>
@@ -962,6 +1195,75 @@ export default function InventoryActions({
                   ))}
                 </div>
               </div>
+
+              {/* Zone dédiée : Action entreprise & Historique concret */}
+              <div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-foreground">
+                    <MessageSquarePlus className="h-4 w-4 text-primary" />
+                    <span>Action entreprise (historique concret)</span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-muted-foreground">
+                    {getNotesForRow(selectedAction).length} entrée{getNotesForRow(selectedAction).length > 1 ? 's' : ''}
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  <textarea
+                    rows={3}
+                    value={modalNoteDraft}
+                    onChange={(e) => setModalNoteDraft(e.target.value)}
+                    placeholder={
+                      selectedAction.type === 'À récupérer'
+                        ? 'Décrivez concrètement ce qui a été fait (ex : 4 cartons PH 300M récupérés sur site et ramenés au dépôt, relance agent, stock transféré sur le chantier X…)'
+                        : 'Décrivez concrètement ce qui a été fait (ex : demande d’avenant envoyée à Samira, appel client effectué, avenant signé avec effet au 01/01…)'
+                    }
+                    className="w-full rounded-xl border border-input bg-card px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 resize-y"
+                  />
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] text-muted-foreground">
+                      {!selectedAction.done
+                        ? 'Astuce : enregistré automatiquement aussi si vous cliquez directement sur « Valider cette action ».'
+                        : 'Enregistré directement dans l’historique Monday de cet inventaire.'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={savingNote || !modalNoteDraft.trim()}
+                      onClick={() => void handleAddNoteForSelected(selectedAction)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground px-3.5 py-2 text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50"
+                    >
+                      {savingNote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                      <span>Enregistrer la note</span>
+                    </button>
+                  </div>
+                </div>
+
+                {(() => {
+                  const rowNotes = getNotesForRow(selectedAction);
+                  if (rowNotes.length === 0) {
+                    return (
+                      <div className="rounded-lg border border-dashed border-border bg-card/60 px-3 py-2.5 text-[11px] text-muted-foreground text-center">
+                        {notesLoading ? 'Chargement de l’historique…' : 'Aucune action entreprise encore enregistrée pour ce chantier.'}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="space-y-2 max-h-52 overflow-y-auto pr-0.5">
+                      {rowNotes.map((n) => (
+                        <div key={n.id} className="rounded-xl border border-border bg-card p-2.5 space-y-1 shadow-2xs">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground font-semibold">
+                            <span className="font-bold text-foreground truncate">{n.authorName}</span>
+                            <span className="shrink-0">{n.dateFormatted}</span>
+                          </div>
+                          <p className="text-xs text-foreground leading-relaxed whitespace-pre-wrap break-words">
+                            {n.text}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
           )}
 
@@ -977,57 +1279,63 @@ export default function InventoryActions({
                 </button>
               </DialogClose>
 
-              <div className="flex items-center gap-2 flex-wrap">
-                {selectedAction.type === 'Avenant' && (
-                  <label
-                    className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-bold transition cursor-pointer select-none ${
-                      isAvenantDemande(selectedAction)
-                        ? 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-900/40 dark:border-amber-600 dark:text-amber-200'
-                        : 'bg-muted/50 hover:bg-muted border-border text-foreground'
+              {!selectedAction.done && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  {selectedAction.type === 'Avenant' && (
+                    <label
+                      className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-bold transition cursor-pointer select-none ${
+                        isAvenantDemande(selectedAction)
+                          ? 'bg-amber-100 border-amber-400 text-amber-900 dark:bg-amber-900/40 dark:border-amber-600 dark:text-amber-200'
+                          : 'bg-muted/50 hover:bg-muted border-border text-foreground'
+                      }`}
+                    >
+                      {busyDemandeIds.has(selectedAction.id) ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
+                      ) : (
+                        <input
+                          type="checkbox"
+                          checked={isAvenantDemande(selectedAction)}
+                          disabled={busyDemandeIds.has(selectedAction.id)}
+                          onChange={() => void toggleAvenantDemande(selectedAction)}
+                          className="h-4 w-4 rounded accent-amber-600 cursor-pointer"
+                        />
+                      )}
+                      <span>Avenant demandé (en cours)</span>
+                    </label>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={busyIds.has(selectedAction.id)}
+                    onClick={async () => {
+                      const action = selectedAction;
+                      const pendingNote = modalNoteDraft.trim();
+                      const ok = await markDone(action, pendingNote || undefined);
+                      if (ok) {
+                        setModalNoteDraft('');
+                        setSelectedActionId(null);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer disabled:opacity-60 ${
+                      selectedAction.type === 'À récupérer'
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-500/20'
+                        : 'bg-primary hover:bg-primary/95 text-primary-foreground'
                     }`}
                   >
-                    {busyDemandeIds.has(selectedAction.id) ? (
-                      <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
+                    {busyIds.has(selectedAction.id) ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Enregistrement...</span>
+                      </>
                     ) : (
-                      <input
-                        type="checkbox"
-                        checked={isAvenantDemande(selectedAction)}
-                        disabled={busyDemandeIds.has(selectedAction.id)}
-                        onChange={() => void toggleAvenantDemande(selectedAction)}
-                        className="h-4 w-4 rounded accent-amber-600 cursor-pointer"
-                      />
+                      <>
+                        <Check className="h-4 w-4 stroke-[3]" />
+                        <span>Valider cette action</span>
+                      </>
                     )}
-                    <span>Avenant demandé (en cours)</span>
-                  </label>
-                )}
-
-                <button
-                  type="button"
-                  disabled={busyIds.has(selectedAction.id)}
-                  onClick={async () => {
-                    const action = selectedAction;
-                    const ok = await markDone(action);
-                    if (ok) setSelectedActionId(null);
-                  }}
-                  className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer disabled:opacity-60 ${
-                    selectedAction.type === 'À récupérer'
-                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-500/20'
-                      : 'bg-primary hover:bg-primary/95 text-primary-foreground'
-                  }`}
-                >
-                  {busyIds.has(selectedAction.id) ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>Enregistrement...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Check className="h-4 w-4 stroke-[3]" />
-                      <span>Valider cette action</span>
-                    </>
-                  )}
-                </button>
-              </div>
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </DialogContent>
@@ -1094,6 +1402,37 @@ export default function InventoryActions({
                     />
                   </label>
                 )}
+              </div>
+
+              {/* Bloc 1 bis : Action entreprise concrète */}
+              <div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-primary">
+                    <MessageSquarePlus className="h-3.5 w-3.5" />
+                    <span>Action entreprise (ajout à l&apos;historique)</span>
+                  </div>
+                  {getNotesForRow(editingRow).length > 0 && (
+                    <span className="text-[10.5px] font-semibold text-muted-foreground">
+                      {getNotesForRow(editingRow).length} déjà notée(s)
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  rows={3}
+                  value={editNoteDraft}
+                  onChange={(e) => setEditNoteDraft(e.target.value)}
+                  placeholder="Notez concrètement ce qui a été réalisé ou décidé pour ce site…"
+                  className="w-full rounded-lg border border-input bg-card px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 resize-y"
+                />
+                {getNotesForRow(editingRow).slice(0, 2).map((n) => (
+                  <div key={n.id} className="rounded-lg bg-card/80 border border-border/70 px-2.5 py-1.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground font-semibold">
+                      <span>{n.authorName}</span>
+                      <span>{n.dateFormatted}</span>
+                    </div>
+                    <p className="text-foreground whitespace-pre-wrap break-words mt-0.5">{n.text}</p>
+                  </div>
+                ))}
               </div>
 
               {/* Bloc 2 : Corriger les quantités inventoriées si erreur de saisie */}
