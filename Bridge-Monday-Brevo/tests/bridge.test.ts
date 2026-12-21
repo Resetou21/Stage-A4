@@ -6,6 +6,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { createApp } from '../src/index';
 import { buildPlanActionRecapHtml } from '../src/routes/planActionRecap';
+import { isNonTranslatableSegment, translateBatchTexts } from '../src/routes/baseDocNotify';
 import { isAllowedFacilityOrigin, createRateLimiter } from '../src/middleware/security';
 import { analyzeEmailTags } from '../src/routes/chantiersEmailSanitizer';
 import {
@@ -565,4 +566,43 @@ test('buildPlanActionRecapHtml renders Group/1-to-1 recap cleanly, Outlook-safe 
   assert.ok(html.includes('28/12/2026'));
   assert.ok(html.includes('&lt;urgent&gt;'));
   assert.ok(!html.includes('<urgent>'));
+});
+
+test('translateBatchTexts preserves refs/brands, deduplicates blocks, and falls back 1-by-1 if separator is altered', async () => {
+  assert.equal(isNonTranslatableSegment('PR-QUA0001'), true);
+  assert.equal(isNonTranslatableSegment('21/12/2026'), true);
+  assert.equal(isNonTranslatableSegment('GROUPE FACILITY'), true);
+  assert.equal(isNonTranslatableSegment('Porter des gants de protection'), false);
+
+  let calls = 0;
+  // Cas 1 : batch §§§ propre avec dédoublonnage
+  const out1 = await translateBatchTexts(
+    ['PR-QUA0001', 'Porter des gants', 'Porter des gants', 'Rincer immédiatement', '21/12/2026'],
+    'en',
+    async (chunk) => {
+      calls++;
+      return chunk
+        .split('\n§§§\n')
+        .map((s) => `[EN] ${s}`)
+        .join('\n§§§\n');
+    }
+  );
+  assert.equal(calls, 1);
+  assert.deepEqual(out1, [
+    'PR-QUA0001',
+    '[EN] Porter des gants',
+    '[EN] Porter des gants',
+    '[EN] Rincer immédiatement',
+    '21/12/2026',
+  ]);
+
+  // Cas 2 : séparateur altéré -> repli automatique 1-par-1 sans jamais décaler les blocs
+  let fallbackCalls = 0;
+  const out2 = await translateBatchTexts(['Ligne A', 'Ligne B', 'Ligne C'], 'ar', async (chunk) => {
+    fallbackCalls++;
+    if (chunk.includes('§§§')) return 'CORRUPTED_NO_SEPARATOR';
+    return `[AR] ${chunk}`;
+  });
+  assert.equal(fallbackCalls, 4); // 1 batch échoué + 3 replis individuels
+  assert.deepEqual(out2, ['[AR] Ligne A', '[AR] Ligne B', '[AR] Ligne C']);
 });

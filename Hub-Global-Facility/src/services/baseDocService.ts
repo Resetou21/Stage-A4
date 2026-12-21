@@ -173,7 +173,7 @@ export const DIFFUSION_SERVICES: DiffusionServiceName[] = [
 ];
 
 export interface TranslationLangOption {
-  code: 'en' | 'es' | 'pt' | 'ar' | 'ro' | 'de' | 'it';
+  code: 'en' | 'es' | 'pt' | 'ar' | 'ro' | 'pl' | 'uk' | 'tr' | 'de' | 'it';
   label: string;
   shortTag: string;
   flag: string;
@@ -185,6 +185,9 @@ export const TRANSLATION_LANGS: TranslationLangOption[] = [
   { code: 'pt', label: 'Portugais', shortTag: 'PT', flag: '🇵🇹' },
   { code: 'ar', label: 'Arabe', shortTag: 'AR', flag: '🇲🇦' },
   { code: 'ro', label: 'Roumain', shortTag: 'RO', flag: '🇷🇴' },
+  { code: 'pl', label: 'Polonais', shortTag: 'PL', flag: '🇵🇱' },
+  { code: 'uk', label: 'Ukrainien', shortTag: 'UK', flag: '🇺🇦' },
+  { code: 'tr', label: 'Turc', shortTag: 'TR', flag: '🇹🇷' },
   { code: 'de', label: 'Allemand', shortTag: 'DE', flag: '🇩🇪' },
   { code: 'it', label: 'Italien', shortTag: 'IT', flag: '🇮🇹' },
 ];
@@ -374,7 +377,7 @@ export function parseEmailsList(raw: string): string[] {
 }
 
 function detectLangTagFromName(name: string): string | undefined {
-  const m = String(name || '').match(/\[(EN|ES|PT|AR|RO|DE|IT|PL|RU)\]/i);
+  const m = String(name || '').match(/\[(EN|ES|PT|AR|RO|DE|IT|PL|RU|UK|TR)\]/i);
   return m ? m[1].toUpperCase() : undefined;
 }
 

@@ -240,7 +240,114 @@ baseDocNotifyRouter.post('/api/docs/notify', async (req: Request, res: Response)
   });
 });
 
-const SUPPORTED_TRANSLATION_LANGS = new Set(['en', 'es', 'pt', 'ar', 'ro', 'de', 'it', 'pl', 'ru']);
+const SUPPORTED_TRANSLATION_LANGS = new Set(['en', 'es', 'pt', 'ar', 'ro', 'de', 'it', 'pl', 'ru', 'uk', 'tr']);
+
+const NON_TRANSLATABLE_RE =
+  /^(?:[\d\s.,:/\-+%€$£()•·–—°#*]+|(?:PR|FI|FO|CO|FR|QU|CAU)-[A-Z]{2,6}\d{2,6}|[^\s@]+@[^\s@]+\.[^\s@]+|https?:\/\/\S+|www\.\S+|groupe\s+facility|facility|[A-Za-z])$/i;
+
+export function isNonTranslatableSegment(raw: string): boolean {
+  const s = String(raw || '').trim();
+  if (!s) return true;
+  if (NON_TRANSLATABLE_RE.test(s)) return true;
+  return false;
+}
+
+/**
+ * Traduit une liste ordonnée de blocs texte en préservant STRICTEMENT l'alignement 1-à-1 :
+ * - Dédoublonne les blocs identiques
+ * - Ne touche jamais aux références documentaires, nombres purs, dates, mails ou "GROUPE FACILITY"
+ * - Empaquette par lots séparés par §§§, avec repli automatique bloc par bloc si le moteur altère un séparateur.
+ */
+export async function translateBatchTexts(
+  texts: string[],
+  targetLang: string,
+  translateFn: (chunk: string, lang: string) => Promise<string> = translateChunkReliable
+): Promise<string[]> {
+  const results = new Array<string>(texts.length);
+  const uniqueMap = new Map<string, number[]>();
+
+  texts.forEach((raw, idx) => {
+    const clean = String(raw || '').trim();
+    if (isNonTranslatableSegment(clean)) {
+      results[idx] = raw;
+      return;
+    }
+    const list = uniqueMap.get(clean) || [];
+    list.push(idx);
+    uniqueMap.set(clean, list);
+  });
+
+  const uniqueKeys = Array.from(uniqueMap.keys());
+  if (uniqueKeys.length === 0) return results;
+
+  // Regroupe en paquets <= 1350 car. et max 16 blocs pour des réponses rapides et fiables
+  const SEP = '\n§§§\n';
+  const SPLIT_RE = /\r?\n?\s*§§§\s*\r?\n?/;
+  const chunks: string[][] = [];
+  let cur: string[] = [];
+  let curLen = 0;
+
+  for (const key of uniqueKeys) {
+    const projected = curLen + key.length + (cur.length > 0 ? SEP.length : 0);
+    if (cur.length > 0 && (projected > 1350 || cur.length >= 16)) {
+      chunks.push(cur);
+      cur = [key];
+      curLen = key.length;
+    } else {
+      cur.push(key);
+      curLen = projected;
+    }
+  }
+  if (cur.length > 0) chunks.push(cur);
+
+  const translatedByKey = new Map<string, string>();
+
+  const translateSingleSafe = async (key: string): Promise<string> => {
+    try {
+      return await translateFn(key, targetLang);
+    } catch {
+      return key;
+    }
+  };
+
+  for (const chunk of chunks) {
+    if (chunk.length === 1) {
+      translatedByKey.set(chunk[0], await translateSingleSafe(chunk[0]));
+      continue;
+    }
+    let batchMatched = false;
+    try {
+      const joined = chunk.join(SEP);
+      const out = await translateFn(joined, targetLang);
+      const parts = out.split(SPLIT_RE).map((p) => p.trim());
+      if (parts.length === chunk.length && parts.every((p) => p.length > 0)) {
+        chunk.forEach((k, i) => translatedByKey.set(k, parts[i]));
+        batchMatched = true;
+      }
+    } catch {
+      batchMatched = false;
+    }
+
+    if (!batchMatched) {
+      // Repli 1-par-1 (concurrence 4) pour garantir un alignement 100 % exact sans aucun décalage
+      const CONCURRENCY = 4;
+      for (let i = 0; i < chunk.length; i += CONCURRENCY) {
+        const slice = chunk.slice(i, i + CONCURRENCY);
+        const outSlice = await Promise.all(slice.map((k) => translateSingleSafe(k)));
+        slice.forEach((k, j) => translatedByKey.set(k, outSlice[j]));
+      }
+    }
+  }
+
+  for (const [key, indices] of uniqueMap.entries()) {
+    const tr = translatedByKey.get(key) || key;
+    for (const idx of indices) {
+      results[idx] = tr;
+    }
+  }
+
+  return results;
+}
 
 function isAllowedMondayAssetUrl(rawUrl: string): boolean {
   try {
@@ -433,6 +540,98 @@ baseDocNotifyRouter.post('/api/docs/translate', async (req: Request, res: Respon
     return res.status(502).json({
       ok: false,
       error: err instanceof Error ? err.message : 'Impossible de traduire le texte pour le moment.',
+    });
+  }
+});
+
+/**
+ * POST /api/docs/fetch-pdf
+ * Télécharge un PDF hébergé sur Monday (liste blanche SSRF stricte) et le renvoie en binaire
+ * pour permettre au moteur visuel navigateur de traduire directement sur le PDF d'origine (0 €).
+ */
+baseDocNotifyRouter.post('/api/docs/fetch-pdf', async (req: Request, res: Response) => {
+  const pdfUrl = String(req.body?.pdfUrl || '').trim();
+  if (!pdfUrl || !isAllowedMondayAssetUrl(pdfUrl)) {
+    return res.status(400).json({ ok: false, error: 'URL PDF Monday invalide ou non autorisée.' });
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 18_000);
+    const resp = await fetch(pdfUrl, { signal: controller.signal });
+    clearTimeout(timer);
+
+    if (!resp.ok) {
+      return res.status(502).json({ ok: false, error: `Impossible de télécharger le PDF (HTTP ${resp.status}).` });
+    }
+    const arrayBuf = await resp.arrayBuffer();
+    if (arrayBuf.byteLength === 0) {
+      return res.status(502).json({ ok: false, error: 'Fichier PDF vide.' });
+    }
+    if (arrayBuf.byteLength > 15 * 1024 * 1024) {
+      return res.status(413).json({ ok: false, error: 'PDF trop volumineux (> 15 Mo) pour la traduction visuelle.' });
+    }
+
+    const buf = Buffer.from(arrayBuf);
+    const header = buf.subarray(0, 5).toString('ascii');
+    if (!header.startsWith('%PDF')) {
+      return res.status(415).json({ ok: false, error: 'Le fichier récupéré n’est pas un document PDF valide.' });
+    }
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Cache-Control', 'private, max-age=120');
+    return res.status(200).send(buf);
+  } catch (err) {
+    logger.warn('Échec récupération binaire PDF Base Documentaire', {
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Impossible de récupérer le PDF depuis Monday.',
+    });
+  }
+});
+
+/**
+ * POST /api/docs/translate-batch
+ * Traduit un tableau ordonné de blocs texte (moteur visuel PDF) en garantissant l'alignement 1-à-1.
+ */
+baseDocNotifyRouter.post('/api/docs/translate-batch', async (req: Request, res: Response) => {
+  const targetLang = String(req.body?.targetLang || '').trim().toLowerCase();
+  const rawTexts = req.body?.texts;
+
+  if (!SUPPORTED_TRANSLATION_LANGS.has(targetLang)) {
+    return res.status(400).json({ ok: false, error: 'Langue cible non prise en charge.' });
+  }
+  if (!Array.isArray(rawTexts) || rawTexts.length === 0) {
+    return res.status(400).json({ ok: false, error: 'Liste de blocs texte requise.' });
+  }
+  if (rawTexts.length > 350) {
+    return res.status(400).json({ ok: false, error: 'Trop de blocs texte (> 350) dans un seul PDF.' });
+  }
+
+  const texts = rawTexts.map((t: unknown) => String(t ?? '').slice(0, 2000));
+  const totalChars = texts.reduce((acc, s) => acc + s.length, 0);
+  if (totalChars > 45_000) {
+    return res.status(400).json({ ok: false, error: 'Document trop volumineux (> 45 000 caractères).' });
+  }
+
+  try {
+    const translations = await translateBatchTexts(texts, targetLang);
+    return res.status(200).json({
+      ok: true,
+      targetLang,
+      translations,
+    });
+  } catch (err) {
+    logger.warn('Échec traduction batch PDF', {
+      targetLang,
+      blocks: texts.length,
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+    return res.status(502).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Traduction temporairement indisponible.',
     });
   }
 });

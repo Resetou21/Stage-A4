@@ -63,6 +63,10 @@ import {
 } from '../services/baseDocService';
 import { fetchMondayUsers } from '../services/inboxService';
 import { prettifyMondayUserName } from '../services/planActionService';
+import {
+  VisualPdfTranslateResult,
+  translatePdfVisuallyInPlace,
+} from '../services/pdfVisualTranslator';
 
 interface MondayEmailContact {
   id: string;
@@ -426,10 +430,14 @@ export default function BaseDocHubView({
   // Modal Détail / Historique / Traductions (Section 10)
   const [detailDocId, setDetailDocId] = useState<string | null>(null);
   const [detailSubTab, setDetailSubTab] = useState<'history' | 'translations'>('history');
-  const [transMode, setTransMode] = useState<'auto' | 'upload'>('auto');
+  const [transMode, setTransMode] = useState<'visual' | 'text' | 'upload'>('visual');
   const [transLang, setTransLang] = useState<TranslationLangOption['code']>('en');
   const [transUploadFile, setTransUploadFile] = useState<File | null>(null);
   const [uploadingTrans, setUploadingTrans] = useState(false);
+  const [visualTranslating, setVisualTranslating] = useState(false);
+  const [visualProgress, setVisualProgress] = useState<{ label: string; pct: number } | null>(null);
+  const [visualResult, setVisualResult] = useState<VisualPdfTranslateResult | null>(null);
+  const [savingVisualPdf, setSavingVisualPdf] = useState(false);
   const [extractingPdf, setExtractingPdf] = useState(false);
   const [extractPdfInfo, setExtractPdfInfo] = useState<string>('');
   const [transSourceText, setTransSourceText] = useState('');
@@ -450,6 +458,33 @@ export default function BaseDocHubView({
   const editFileInputRef = useRef<HTMLInputElement | null>(null);
   const transFileInputRef = useRef<HTMLInputElement | null>(null);
   const transLocalPdfExtractRef = useRef<HTMLInputElement | null>(null);
+  const transLocalVisualPdfRef = useRef<HTMLInputElement | null>(null);
+
+  const clearVisualPreview = useCallback(() => {
+    setVisualResult((prev) => {
+      if (prev?.previewUrl) {
+        try {
+          URL.revokeObjectURL(prev.previewUrl);
+        } catch {
+          // ignore
+        }
+      }
+      return null;
+    });
+    setVisualProgress(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (visualResult?.previewUrl) {
+        try {
+          URL.revokeObjectURL(visualResult.previewUrl);
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [visualResult]);
 
   const notify = useCallback((type: 'ok' | 'warn' | 'err', text: string) => {
     setToast({ type, text });
@@ -958,6 +993,63 @@ export default function BaseDocHubView({
     }
   };
 
+  // Traduction visuelle 100 % gratuite directement sur le vrai PDF d'origine (logos, photos, tableaux conservés)
+  const handleRunVisualPdfTranslate = async (localFile?: File) => {
+    if (!detailDoc || visualTranslating) return;
+    if (!localFile && !detailDoc.pdfFiles[0]?.url) {
+      notify('err', 'Aucun fichier PDF attaché à ce document : choisissez un PDF local depuis votre PC.');
+      return;
+    }
+    const langMeta = TRANSLATION_LANGS.find((l) => l.code === transLang) || TRANSLATION_LANGS[0];
+    clearVisualPreview();
+    setVisualTranslating(true);
+    setVisualProgress({ label: '1/4 · Démarrage de la traduction visuelle…', pct: 6 });
+    try {
+      const res = await translatePdfVisuallyInPlace({
+        doc: detailDoc,
+        lang: langMeta,
+        localFile,
+        onProgress: (label, pct) => setVisualProgress({ label, pct }),
+      });
+      setVisualResult(res);
+      if (res.isScannedEmpty || !res.file) {
+        notify('warn', res.warningMessage || 'Ce PDF semble être une image scannée sans texte sélectionnable.');
+      } else {
+        notify(
+          'ok',
+          `PDF traduit en ${langMeta.label} (${res.pageCount} page${res.pageCount > 1 ? 's' : ''}, ${res.blocksTranslated} zones) ! Vérifiez l’aperçu puis enregistrez dans Monday.`
+        );
+      }
+    } catch (err: any) {
+      setVisualProgress(null);
+      notify('err', err?.message || 'Impossible de traduire visuellement ce PDF.');
+    } finally {
+      setVisualTranslating(false);
+    }
+  };
+
+  const handleSaveVisualTranslationToMonday = async () => {
+    if (!detailDoc || !visualResult?.file || savingVisualPdf) return;
+    const langMeta = TRANSLATION_LANGS.find((l) => l.code === transLang) || TRANSLATION_LANGS[0];
+    setSavingVisualPdf(true);
+    try {
+      const uploaded = await uploadDocumentTranslationPdf(
+        monday,
+        detailDoc,
+        langMeta.shortTag,
+        visualResult.file,
+        userName || userEmail || 'Utilisateur'
+      );
+      if (!uploaded) throw new Error('Échec du téléversement du PDF traduit sur Monday.');
+      await loadData();
+      notify('ok', `PDF traduit [${langMeta.shortTag}] enregistré dans Monday pour toute l’entreprise : ${uploaded.name}`);
+    } catch (err: any) {
+      notify('err', err?.message || 'Impossible d’enregistrer ce PDF traduit sur Monday.');
+    } finally {
+      setSavingVisualPdf(false);
+    }
+  };
+
   const handleSaveGeneratedTranslationPdf = async () => {
     if (!detailDoc || savingGeneratedPdf) return;
     const langMeta = TRANSLATION_LANGS.find((l) => l.code === transLang) || TRANSLATION_LANGS[0];
@@ -1042,15 +1134,13 @@ export default function BaseDocHubView({
   const openDetailModal = (doc: BaseDocumentItem, tab: 'history' | 'translations' = 'history') => {
     setDetailDocId(doc.id);
     setDetailSubTab(tab);
-    setTransMode('auto');
+    setTransMode('visual');
     setTransUploadFile(null);
+    clearVisualPreview();
     setTransSourceText('');
     setExtractPdfInfo('');
     setTransResultTitle('');
     setTransResultText('');
-    if (tab === 'translations' && doc.pdfFiles[0]?.url) {
-      void handleExtractPdfText(doc);
-    }
   };
 
   return (
@@ -3141,7 +3231,7 @@ export default function BaseDocHubView({
                 type="button"
                 onClick={() => {
                   setDetailSubTab('translations');
-                  if (!transSourceText.trim() && detailDoc.pdfFiles[0]?.url && !extractingPdf) {
+                  if (transMode === 'text' && !transSourceText.trim() && detailDoc.pdfFiles[0]?.url && !extractingPdf) {
                     void handleExtractPdfText(detailDoc);
                   }
                 }}
@@ -3303,90 +3393,381 @@ export default function BaseDocHubView({
                   </div>
 
                   {/* Choix langue cible + mode clair */}
-                  <div style={{ padding: '15px 16px', borderRadius: '13px', backgroundColor: '#F8FBFE', border: '1.5px solid #DCEBF5', display: 'flex', flexDirection: 'column', gap: '13px' }}>
-                    <div>
-                      <div style={{ fontSize: '12px', fontWeight: 900, color: '#1B4565', marginBottom: '7px' }}>
-                        1. Choisissez la langue cible
-                      </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                        {TRANSLATION_LANGS.map((l) => {
-                          const act = transLang === l.code;
-                          return (
+                  {(() => {
+                    const selectedLangMeta =
+                      TRANSLATION_LANGS.find((l) => l.code === transLang) || TRANSLATION_LANGS[0];
+                    const cachedForLang = detailDoc.translationFiles.find(
+                      (tf) => tf.langTag?.toUpperCase() === selectedLangMeta.shortTag.toUpperCase()
+                    );
+                    return (
+                      <div style={{ padding: '15px 16px', borderRadius: '13px', backgroundColor: '#F8FBFE', border: '1.5px solid #DCEBF5', display: 'flex', flexDirection: 'column', gap: '13px' }}>
+                        <div>
+                          <div style={{ fontSize: '12px', fontWeight: 900, color: '#1B4565', marginBottom: '7px' }}>
+                            1. Choisissez la langue cible
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                            {TRANSLATION_LANGS.map((l) => {
+                              const act = transLang === l.code;
+                              const isCached = detailDoc.translationFiles.some(
+                                (tf) => tf.langTag?.toUpperCase() === l.shortTag.toUpperCase()
+                              );
+                              return (
+                                <button
+                                  key={l.code}
+                                  type="button"
+                                  onClick={() => {
+                                    setTransLang(l.code);
+                                    clearVisualPreview();
+                                    setTransResultTitle('');
+                                    setTransResultText('');
+                                  }}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '6px 11px',
+                                    borderRadius: '9px',
+                                    border: `1.5px solid ${act ? '#047857' : isCached ? '#A7F3D0' : '#DCEBF5'}`,
+                                    backgroundColor: act ? '#ECFDF5' : '#FFFFFF',
+                                    color: act ? '#065F46' : '#1B4565',
+                                    fontSize: '12px',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <span>{l.flag} {l.label}</span>
+                                  {isCached && (
+                                    <span
+                                      title="Déjà enregistré dans Monday"
+                                      style={{ fontSize: '10px', fontWeight: 900, color: '#047857' }}
+                                    >
+                                      ✓
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Switcher propre : Traduction visuelle PDF (défaut) vs Mode texte vs Upload manuel */}
+                        <div style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '4px', padding: '3px', borderRadius: '10px', backgroundColor: '#E2EEF6', width: 'fit-content' }}>
+                          <button
+                            type="button"
+                            onClick={() => setTransMode('visual')}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '6px 12px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              backgroundColor: transMode === 'visual' ? '#FFFFFF' : 'transparent',
+                              color: transMode === 'visual' ? '#1B4565' : '#4E7694',
+                              fontSize: '12px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              boxShadow: transMode === 'visual' ? '0 1px 3px rgba(11,45,72,0.1)' : 'none',
+                            }}
+                          >
+                            <Sparkles size={13} color="#39A9DC" />
+                            Traduire le PDF (mise en page conservée)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTransMode('text');
+                              if (!transSourceText && detailDoc.pdfFiles[0]?.url && !extractingPdf) {
+                                void handleExtractPdfText(detailDoc);
+                              }
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '6px 12px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              backgroundColor: transMode === 'text' ? '#FFFFFF' : 'transparent',
+                              color: transMode === 'text' ? '#1B4565' : '#4E7694',
+                              fontSize: '12px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              boxShadow: transMode === 'text' ? '0 1px 3px rgba(11,45,72,0.1)' : 'none',
+                            }}
+                          >
+                            <FileText size={13} color="#3989B7" />
+                            Mode texte modifiable
+                          </button>
+                          {!isViewerAccount && (
                             <button
-                              key={l.code}
                               type="button"
-                              onClick={() => {
-                                setTransLang(l.code);
-                                setTransResultTitle('');
-                                setTransResultText('');
-                              }}
+                              onClick={() => setTransMode('upload')}
                               style={{
-                                padding: '6px 11px',
-                                borderRadius: '9px',
-                                border: `1.5px solid ${act ? '#047857' : '#DCEBF5'}`,
-                                backgroundColor: act ? '#ECFDF5' : '#FFFFFF',
-                                color: act ? '#065F46' : '#1B4565',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '6px 12px',
+                                borderRadius: '8px',
+                                border: 'none',
+                                backgroundColor: transMode === 'upload' ? '#FFFFFF' : 'transparent',
+                                color: transMode === 'upload' ? '#1B4565' : '#4E7694',
                                 fontSize: '12px',
                                 fontWeight: 800,
                                 cursor: 'pointer',
+                                boxShadow: transMode === 'upload' ? '0 1px 3px rgba(11,45,72,0.1)' : 'none',
                               }}
                             >
-                              {l.flag} {l.label}
+                              <Upload size={13} color="#047857" />
+                              Importer un PDF déjà traduit
                             </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                          )}
+                        </div>
 
-                    {/* Switcher propre : Traduction auto vs Upload PDF déjà prêt */}
-                    <div style={{ display: 'inline-flex', gap: '4px', padding: '3px', borderRadius: '10px', backgroundColor: '#E2EEF6', width: 'fit-content' }}>
-                      <button
-                        type="button"
-                        onClick={() => setTransMode('auto')}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          padding: '6px 12px',
-                          borderRadius: '8px',
-                          border: 'none',
-                          backgroundColor: transMode === 'auto' ? '#FFFFFF' : 'transparent',
-                          color: transMode === 'auto' ? '#1B4565' : '#4E7694',
-                          fontSize: '12px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                          boxShadow: transMode === 'auto' ? '0 1px 3px rgba(11,45,72,0.1)' : 'none',
-                        }}
-                      >
-                        <Sparkles size={13} color="#39A9DC" />
-                        Traduire automatiquement ce PDF
-                      </button>
-                      {!isViewerAccount && (
-                        <button
-                          type="button"
-                          onClick={() => setTransMode('upload')}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            padding: '6px 12px',
-                            borderRadius: '8px',
-                            border: 'none',
-                            backgroundColor: transMode === 'upload' ? '#FFFFFF' : 'transparent',
-                            color: transMode === 'upload' ? '#1B4565' : '#4E7694',
-                            fontSize: '12px',
-                            fontWeight: 800,
-                            cursor: 'pointer',
-                            boxShadow: transMode === 'upload' ? '0 1px 3px rgba(11,45,72,0.1)' : 'none',
-                          }}
-                        >
-                          <Upload size={13} color="#047857" />
-                          Déposer un PDF déjà traduit
-                        </button>
-                      )}
-                    </div>
+                        {transMode === 'visual' ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}>
+                            {/* Cache instantané si la langue existe déjà dans Monday */}
+                            {cachedForLang && cachedForLang.url && (
+                              <div
+                                style={{
+                                  padding: '10px 13px',
+                                  borderRadius: '10px',
+                                  backgroundColor: '#ECFDF5',
+                                  border: '1.5px solid #6EE7B7',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: '10px',
+                                  flexWrap: 'wrap',
+                                }}
+                              >
+                                <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#065F46' }}>
+                                  ✅ Version {selectedLangMeta.flag} {selectedLangMeta.label} [{selectedLangMeta.shortTag}] déjà disponible dans Monday
+                                </div>
+                                <a
+                                  href={cachedForLang.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '6px 12px',
+                                    borderRadius: '8px',
+                                    backgroundColor: '#047857',
+                                    color: '#FFFFFF',
+                                    fontSize: '12px',
+                                    fontWeight: 800,
+                                    textDecoration: 'none',
+                                  }}
+                                >
+                                  Ouvrir le PDF [{selectedLangMeta.shortTag}] <ExternalLink size={12} />
+                                </a>
+                              </div>
+                            )}
 
-                    {transMode === 'upload' && !isViewerAccount ? (
+                            <div style={{ fontSize: '12px', color: '#475569', lineHeight: 1.5 }}>
+                              Traduit directement le <strong>vrai PDF d’origine</strong> en gardant logos, photos, pictogrammes, tableaux et couleurs (<strong>100 % gratuit</strong> — inclut l’arabe, le roumain, le polonais, l’ukrainien…).
+                            </div>
+
+                            <input
+                              ref={transLocalVisualPdfRef}
+                              type="file"
+                              accept="application/pdf,.pdf"
+                              style={{ display: 'none' }}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) void handleRunVisualPdfTranslate(f);
+                                e.target.value = '';
+                              }}
+                            />
+
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                disabled={visualTranslating}
+                                onClick={() => void handleRunVisualPdfTranslate()}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '7px',
+                                  padding: '10px 16px',
+                                  borderRadius: '10px',
+                                  border: 'none',
+                                  backgroundColor: '#39A9DC',
+                                  color: '#FFFFFF',
+                                  fontSize: '13px',
+                                  fontWeight: 800,
+                                  cursor: visualTranslating ? 'wait' : 'pointer',
+                                  boxShadow: '0 2px 8px rgba(57,169,220,0.28)',
+                                }}
+                              >
+                                {visualTranslating ? (
+                                  <Loader2 size={15} className="animate-spin" />
+                                ) : (
+                                  <Languages size={15} />
+                                )}
+                                {visualTranslating
+                                  ? 'Traduction visuelle en cours…'
+                                  : cachedForLang
+                                    ? `↻ Regénérer le PDF en ${selectedLangMeta.label}`
+                                    : `✨ Traduire le PDF en ${selectedLangMeta.label}`}
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={visualTranslating}
+                                onClick={() => transLocalVisualPdfRef.current?.click()}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '9px 12px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #CBD5E1',
+                                  backgroundColor: '#FFFFFF',
+                                  color: '#475569',
+                                  fontSize: '12px',
+                                  fontWeight: 700,
+                                  cursor: visualTranslating ? 'wait' : 'pointer',
+                                }}
+                              >
+                                <Upload size={13} /> Depuis un PDF sur mon PC
+                              </button>
+                            </div>
+
+                            {/* Barre de progression en direct */}
+                            {visualProgress && (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', padding: '9px 12px', borderRadius: '9px', backgroundColor: '#FFFFFF', border: '1px solid #CFE3F0' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', fontWeight: 700, color: '#1B4565' }}>
+                                  <span>{visualProgress.label}</span>
+                                  <span>{visualProgress.pct} %</span>
+                                </div>
+                                <div style={{ height: '6px', borderRadius: '999px', backgroundColor: '#E2EEF6', overflow: 'hidden' }}>
+                                  <div
+                                    style={{
+                                      width: `${Math.min(100, Math.max(5, visualProgress.pct))}%`,
+                                      height: '100%',
+                                      backgroundColor: visualProgress.pct >= 100 ? '#047857' : '#39A9DC',
+                                      transition: 'width 0.25s ease',
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Avertissement PDF scanné */}
+                            {visualResult?.isScannedEmpty && (
+                              <div style={{ padding: '10px 12px', borderRadius: '10px', backgroundColor: '#FFFBEB', border: '1px solid #FCD34D', fontSize: '12px', fontWeight: 700, color: '#92400E' }}>
+                                ⚠️ {visualResult.warningMessage}
+                              </div>
+                            )}
+
+                            {/* Aperçu direct du vrai PDF traduit + Enregistrement 1 clic Monday */}
+                            {visualResult?.file && visualResult.previewUrl && (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '12px', borderRadius: '12px', backgroundColor: '#FFFFFF', border: '1.5px solid #6EE7B7' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                                  <div>
+                                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#065F46' }}>
+                                      📄 Aperçu du PDF traduit ({selectedLangMeta.flag} {selectedLangMeta.label})
+                                    </div>
+                                    <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 600 }}>
+                                      {visualResult.pageCount} page{visualResult.pageCount > 1 ? 's' : ''} · {visualResult.blocksTranslated} zones traduites · {visualResult.file.name}
+                                    </div>
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                                    {!isViewerAccount && (
+                                      <button
+                                        type="button"
+                                        disabled={savingVisualPdf}
+                                        onClick={() => void handleSaveVisualTranslationToMonday()}
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: '6px',
+                                          padding: '8px 14px',
+                                          borderRadius: '9px',
+                                          border: 'none',
+                                          backgroundColor: '#047857',
+                                          color: '#FFFFFF',
+                                          fontSize: '12px',
+                                          fontWeight: 800,
+                                          cursor: savingVisualPdf ? 'wait' : 'pointer',
+                                        }}
+                                      >
+                                        {savingVisualPdf ? (
+                                          <Loader2 size={13} className="animate-spin" />
+                                        ) : (
+                                          <CheckCircle2 size={13} />
+                                        )}
+                                        {savingVisualPdf
+                                          ? 'Enregistrement…'
+                                          : `Enregistrer dans Monday [${selectedLangMeta.shortTag}]`}
+                                      </button>
+                                    )}
+                                    <a
+                                      href={visualResult.previewUrl}
+                                      download={visualResult.file.name}
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '5px',
+                                        padding: '7px 11px',
+                                        borderRadius: '9px',
+                                        border: '1px solid #CBD5E1',
+                                        backgroundColor: '#FFFFFF',
+                                        color: '#1B4565',
+                                        fontSize: '12px',
+                                        fontWeight: 700,
+                                        textDecoration: 'none',
+                                      }}
+                                    >
+                                      <Download size={13} /> Télécharger
+                                    </a>
+                                    <a
+                                      href={visualResult.previewUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '5px',
+                                        padding: '7px 11px',
+                                        borderRadius: '9px',
+                                        border: '1px solid #CBD5E1',
+                                        backgroundColor: '#FFFFFF',
+                                        color: '#1B4565',
+                                        fontSize: '12px',
+                                        fontWeight: 700,
+                                        textDecoration: 'none',
+                                      }}
+                                    >
+                                      <ExternalLink size={13} /> Plein écran
+                                    </a>
+                                  </div>
+                                </div>
+
+                                {visualResult.warningMessage && (
+                                  <div style={{ fontSize: '11.5px', color: '#B45309', fontWeight: 600 }}>
+                                    ℹ️ {visualResult.warningMessage}
+                                  </div>
+                                )}
+
+                                <iframe
+                                  src={visualResult.previewUrl}
+                                  title={`Aperçu PDF traduit ${selectedLangMeta.shortTag}`}
+                                  style={{
+                                    width: '100%',
+                                    height: '460px',
+                                    borderRadius: '9px',
+                                    border: '1px solid #DCEBF5',
+                                    backgroundColor: '#F1F5F9',
+                                  }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ) : transMode === 'upload' && !isViewerAccount ? (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '9px' }}>
                         <div style={{ fontSize: '12px', color: '#475569' }}>
                           Importez un PDF déjà traduit (ex. depuis Canva ou Word) — il sera automatiquement renommé avec la mention{' '}
@@ -3648,7 +4029,9 @@ export default function BaseDocHubView({
                         )}
                       </div>
                     )}
-                  </div>
+                      </div>
+                    );
+                  })()}
                 </>
               )}
             </div>
