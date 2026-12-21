@@ -249,6 +249,16 @@ export default function PlanActionHubView({
   const [recapSendEmail, setRecapSendEmail] = useState(true);
   const [recapAlsoHubBell, setRecapAlsoHubBell] = useState(true);
   const [sendingRecap, setSendingRecap] = useState(false);
+  const [lastClosedRecap, setLastClosedRecap] = useState<{
+    personId: string;
+    dateFr: string;
+    nextDateFr: string;
+    donePeriodCount: number;
+    doneTotalCount: number;
+    doneTitles: string[];
+    openCount: number;
+    overdueCount: number;
+  } | null>(null);
 
   // États optimistes & archivage rapide sur les cartes
   const [savingItemId, setSavingItemId] = useState<string | null>(null);
@@ -1431,6 +1441,16 @@ export default function PlanActionHubView({
 
       lastSavedNotesRef.current = memoClean;
       setNotesSaveStatus('saved');
+      setLastClosedRecap({
+        personId: person.id,
+        dateFr: formatShortFrDate(todayIso),
+        nextDateFr: suggestedNext ? formatShortFrDate(suggestedNext) : '',
+        donePeriodCount: doneSinceLast.length,
+        doneTotalCount: personDoneActions.length,
+        doneTitles: doneSinceLast.slice(0, 6).map((a) => a.name),
+        openCount: personOpenActions.length,
+        overdueCount,
+      });
       toast.success(
         `Point clôturé : ${doneSinceLast.length} terminée(s), ${personOpenActions.length} en cours${
           suggestedNext ? ` · Prochain point le ${formatShortFrDate(suggestedNext)}` : ''
@@ -2947,6 +2967,98 @@ export default function PlanActionHubView({
                       </div>
                     )}
                   </div>
+
+                  {/* Bandeau bilan immédiat après clôture + bouton 1 clic Envoyer récap */}
+                  {lastClosedRecap && lastClosedRecap.personId === selectedPerson.id && (
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: '12px',
+                        backgroundColor: '#ECFDF5',
+                        border: '1.5px solid #6EE7B7',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '8px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                        <div>
+                          <div style={{ fontSize: '13px', fontWeight: 900, color: '#065F46' }}>
+                            ✅ Point du {lastClosedRecap.dateFr} clôturé et archivé dans « Anciens points »
+                            {lastClosedRecap.nextDateFr ? ` · Prochain point le ${lastClosedRecap.nextDateFr}` : ''}
+                          </div>
+                          <div style={{ fontSize: '12px', fontWeight: 700, color: '#047857', marginTop: '3px' }}>
+                            📊 Bilan : <strong>{lastClosedRecap.donePeriodCount} action(s) terminée(s)</strong> sur cette période ({lastClosedRecap.doneTotalCount} au total) ·{' '}
+                            <strong>{lastClosedRecap.openCount} encore en cours</strong>
+                            {lastClosedRecap.overdueCount > 0 ? ` (dont ${lastClosedRecap.overdueCount} en retard)` : ''}
+                          </div>
+                        </div>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              openRecapModal(selectedPerson);
+                              if (lastClosedRecap.donePeriodCount > 0) setRecapIncludeDone(true);
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              padding: '7px 12px',
+                              borderRadius: '9px',
+                              border: 'none',
+                              backgroundColor: '#0097D7',
+                              color: '#FFFFFF',
+                              fontSize: '12px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Mail size={13} /> Envoyer le récap par mail
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLastClosedRecap(null)}
+                            title="Fermer ce bilan"
+                            style={{
+                              width: '26px',
+                              height: '26px',
+                              borderRadius: '7px',
+                              border: '1px solid #A7F3D0',
+                              backgroundColor: '#FFFFFF',
+                              color: '#047857',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      </div>
+                      {lastClosedRecap.doneTitles.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                          {lastClosedRecap.doneTitles.map((t, idx) => (
+                            <span
+                              key={`${t}-${idx}`}
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                backgroundColor: '#FFFFFF',
+                                border: '1px solid #A7F3D0',
+                                color: '#065F46',
+                              }}
+                            >
+                              ✔ {t.length > 60 ? `${t.slice(0, 60)}…` : t}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Bandeau date + rythme + PDF sobre */}
                   <div
