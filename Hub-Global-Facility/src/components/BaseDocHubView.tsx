@@ -415,8 +415,9 @@ export default function BaseDocHubView({
   const [createSubmitStatus, setCreateSubmitStatus] = useState<string>('');
   const [submittingCreate, setSubmittingCreate] = useState(false);
 
-  // Modal Modification (5 étapes)
+  // Modal Modification (révision)
   const [showEditModal, setShowEditModal] = useState(false);
+  const [editChoosingDoc, setEditChoosingDoc] = useState(false);
   const [editDocSearch, setEditDocSearch] = useState('');
   const [selectedEditDocId, setSelectedEditDocId] = useState<string>('');
   const [editDate, setEditDate] = useState(getTodayIso());
@@ -777,6 +778,36 @@ export default function BaseDocHubView({
     }
   };
 
+  const handleRemoveEmailAndSyncServices = (
+    emailToRemove: string,
+    targetServices: string[],
+    setTargetServices: React.Dispatch<React.SetStateAction<string[]>>,
+    setSelectedEmails: React.Dispatch<React.SetStateAction<string[]>>,
+    currentExcluded: string[],
+    setExcludedEmails: React.Dispatch<React.SetStateAction<string[]>>
+  ) => {
+    const low = emailToRemove.toLowerCase();
+    setSelectedEmails((prev) => prev.filter((x) => x !== low));
+    const nextExcluded = currentExcluded.includes(low) ? currentExcluded : [...currentExcluded, low];
+    setExcludedEmails(nextExcluded);
+
+    // Si tous les membres d'un service coché viennent d'être retirés manuellement,
+    // on décoche automatiquement ce service pour ne pas l'enregistrer par erreur sur Monday.
+    const excludedSet = new Set(nextExcluded.map((e) => e.toLowerCase()));
+    const servicesToDrop: string[] = [];
+    for (const sv of targetServices) {
+      const row = directory.find((r) => r.serviceName.toLowerCase() === sv.toLowerCase());
+      if (row && row.emails.length > 0) {
+        const anyLeft = row.emails.some((e) => !excludedSet.has(e.trim().toLowerCase()));
+        if (!anyLeft) servicesToDrop.push(sv);
+      }
+    }
+    if (servicesToDrop.length > 0) {
+      const dropSet = new Set(servicesToDrop.map((s) => s.toLowerCase()));
+      setTargetServices((prev) => prev.filter((s) => !dropSet.has(s.toLowerCase())));
+    }
+  };
+
   // Ouvrir Modification (éventuellement pré-remplie sur un document)
   const openEditModal = (preselected?: BaseDocumentItem) => {
     setEditDocSearch('');
@@ -790,14 +821,12 @@ export default function BaseDocHubView({
     setEditSubmitStatus('');
     if (preselected) {
       setSelectedEditDocId(preselected.id);
+      setEditChoosingDoc(false);
       setEditIndice(computeNextIndice(preselected.indice));
-      setEditTargetServices(
-        preselected.servicesDestinataires.length > 0
-          ? preselected.servicesDestinataires
-          : getDocServiceMeta(preselected.serviceCode).defaultDiffusion
-      );
+      setEditTargetServices([...preselected.servicesDestinataires]);
     } else {
       setSelectedEditDocId('');
+      setEditChoosingDoc(true);
       setEditIndice('B');
       setEditTargetServices([]);
     }
@@ -806,12 +835,9 @@ export default function BaseDocHubView({
 
   const handleSelectDocForEdit = (doc: BaseDocumentItem) => {
     setSelectedEditDocId(doc.id);
+    setEditChoosingDoc(false);
     setEditIndice(computeNextIndice(doc.indice));
-    setEditTargetServices(
-      doc.servicesDestinataires.length > 0
-        ? doc.servicesDestinataires
-        : getDocServiceMeta(doc.serviceCode).defaultDiffusion
-    );
+    setEditTargetServices([...doc.servicesDestinataires]);
   };
 
   // Soumission Création (Étape 1 -> 8)
@@ -2855,11 +2881,16 @@ export default function BaseDocHubView({
                         setCreateExcludedEmails((prev) => prev.filter((x) => x !== low));
                         setCreateSelectedMondayEmails((prev) => (prev.includes(low) ? prev : [...prev, low]));
                       }}
-                      onRemoveEmail={(em) => {
-                        const low = em.toLowerCase();
-                        setCreateSelectedMondayEmails((prev) => prev.filter((x) => x !== low));
-                        setCreateExcludedEmails((prev) => (prev.includes(low) ? prev : [...prev, low]));
-                      }}
+                      onRemoveEmail={(em) =>
+                        handleRemoveEmailAndSyncServices(
+                          em,
+                          createTargetServices,
+                          setCreateTargetServices,
+                          setCreateSelectedMondayEmails,
+                          createExcludedEmails,
+                          setCreateExcludedEmails
+                        )
+                      }
                     />
                   ) : (
                     <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', fontSize: '12px', fontWeight: 600, color: '#64748B' }}>
@@ -2979,91 +3010,153 @@ export default function BaseDocHubView({
               </button>
             </div>
 
-            <div style={{ padding: '18px 22px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              {/* Étape 2 : Choisir le document avec recherche */}
-              <section>
-                <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '6px' }}>
-                  Étape 2 · Choisir le document à modifier *
-                </div>
-                <div style={{ position: 'relative', marginBottom: '8px' }}>
-                  <Search size={14} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
-                  <input
-                    type="text"
-                    value={editDocSearch}
-                    onChange={(e) => setEditDocSearch(e.target.value)}
-                    placeholder="Rechercher par référence (ex: FR-SEC0001) ou titre..."
-                    style={{
-                      width: '100%',
-                      boxSizing: 'border-box',
-                      padding: '8px 12px 8px 32px',
-                      borderRadius: '9px',
-                      border: '1.5px solid #CFE3F0',
-                      fontSize: '13px',
-                      color: '#1B4565',
-                    }}
-                  />
-                </div>
+            <div style={{ padding: '18px 22px 34px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {/* Bandeau du document sélectionné (ou sélecteur si aucun doc pré-choisi / "Changer") */}
+              {selectedEditDoc && !editChoosingDoc ? (
                 <div
                   style={{
-                    maxHeight: '165px',
-                    overflowY: 'auto',
-                    border: '1px solid #DCEBF5',
-                    borderRadius: '10px',
-                    backgroundColor: '#FAFDFF',
+                    padding: '12px 14px',
+                    borderRadius: '12px',
+                    backgroundColor: '#FFF7ED',
+                    border: '1.5px solid #FED7AA',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '10px',
+                    flexWrap: 'wrap',
                   }}
                 >
-                  {filteredEditCandidates.map((d) => {
-                    const selected = d.id === selectedEditDocId;
-                    return (
-                      <div
-                        key={d.id}
-                        onClick={() => handleSelectDocForEdit(d)}
-                        style={{
-                          padding: '9px 12px',
-                          cursor: 'pointer',
-                          borderBottom: '1px solid #EEF5FA',
-                          backgroundColor: selected ? '#FFF4EB' : 'transparent',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '10px',
-                        }}
-                      >
-                        <div>
-                          <span style={{ fontFamily: "'Ruda', sans-serif", fontWeight: 900, color: '#1B4565', marginRight: '8px' }}>
-                            {d.reference}
-                          </span>
-                          <span style={{ fontWeight: 700, color: '#1B4565', fontSize: '12.5px' }}>{d.titre}</span>
-                        </div>
-                        <span
-                          style={{
-                            fontSize: '11px',
-                            fontWeight: 800,
-                            padding: '2px 8px',
-                            borderRadius: '999px',
-                            backgroundColor: selected ? '#D66927' : '#EBF6FC',
-                            color: selected ? '#FFFFFF' : '#1B4565',
-                          }}
-                        >
-                          Ind. {d.indice}
-                        </span>
-                      </div>
-                    );
-                  })}
-                  {filteredEditCandidates.length === 0 && (
-                    <div style={{ padding: '14px', textAlign: 'center', fontSize: '12px', color: '#64748B' }}>
-                      Aucun document trouvé.
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '11px', fontWeight: 800, color: '#C2410C', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      Document sélectionné
                     </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '3px' }}>
+                      <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                        {selectedEditDoc.reference}
+                      </span>
+                      <span style={{ fontSize: '13.5px', fontWeight: 700, color: '#1B4565' }}>
+                        {selectedEditDoc.titre}
+                      </span>
+                      <span style={{ fontSize: '11px', fontWeight: 900, padding: '2px 8px', borderRadius: '999px', backgroundColor: '#D66927', color: '#FFFFFF' }}>
+                        Ind. {selectedEditDoc.indice} → {editIndice}
+                      </span>
+                    </div>
+                  </div>
+                  {documents.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setEditChoosingDoc(true)}
+                      style={{
+                        padding: '6px 11px',
+                        borderRadius: '8px',
+                        border: '1px solid #FDBA74',
+                        backgroundColor: '#FFFFFF',
+                        color: '#C2410C',
+                        fontSize: '11.5px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Changer de document
+                    </button>
                   )}
                 </div>
-              </section>
+              ) : (
+                <section>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                    <span style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565' }}>
+                      Choisir le document à modifier *
+                    </span>
+                    {selectedEditDoc && (
+                      <button
+                        type="button"
+                        onClick={() => setEditChoosingDoc(false)}
+                        style={{ border: 'none', background: 'transparent', color: '#D66927', fontSize: '11.5px', fontWeight: 800, cursor: 'pointer' }}
+                      >
+                        Annuler
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ position: 'relative', marginBottom: '8px' }}>
+                    <Search size={14} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                    <input
+                      type="text"
+                      value={editDocSearch}
+                      onChange={(e) => setEditDocSearch(e.target.value)}
+                      placeholder="Rechercher par référence (ex: FR-SEC0001) ou titre..."
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        padding: '8px 12px 8px 32px',
+                        borderRadius: '9px',
+                        border: '1.5px solid #CFE3F0',
+                        fontSize: '13px',
+                        color: '#1B4565',
+                      }}
+                    />
+                  </div>
+                  <div
+                    style={{
+                      maxHeight: '165px',
+                      overflowY: 'auto',
+                      border: '1px solid #DCEBF5',
+                      borderRadius: '10px',
+                      backgroundColor: '#FAFDFF',
+                    }}
+                  >
+                    {filteredEditCandidates.map((d) => {
+                      const selected = d.id === selectedEditDocId;
+                      return (
+                        <div
+                          key={d.id}
+                          onClick={() => handleSelectDocForEdit(d)}
+                          style={{
+                            padding: '9px 12px',
+                            cursor: 'pointer',
+                            borderBottom: '1px solid #EEF5FA',
+                            backgroundColor: selected ? '#FFF4EB' : 'transparent',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                          }}
+                        >
+                          <div>
+                            <span style={{ fontFamily: "'Ruda', sans-serif", fontWeight: 900, color: '#1B4565', marginRight: '8px' }}>
+                              {d.reference}
+                            </span>
+                            <span style={{ fontWeight: 700, color: '#1B4565', fontSize: '12.5px' }}>{d.titre}</span>
+                          </div>
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              padding: '2px 8px',
+                              borderRadius: '999px',
+                              backgroundColor: selected ? '#D66927' : '#EBF6FC',
+                              color: selected ? '#FFFFFF' : '#1B4565',
+                            }}
+                          >
+                            Ind. {d.indice}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {filteredEditCandidates.length === 0 && (
+                      <div style={{ padding: '14px', textAlign: 'center', fontSize: '12px', color: '#64748B' }}>
+                        Aucun document trouvé.
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
 
               {selectedEditDoc && (
                 <>
-                  {/* Étape 3 : Date, Nouvel indice, Modification apportée */}
+                  {/* 1. Détails de la révision */}
                   <section>
                     <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '8px' }}>
-                      Étape 3 · Renseigner la modification
+                      1 · Détails de la révision
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '10px' }}>
                       <label style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
@@ -3136,11 +3229,11 @@ export default function BaseDocHubView({
                     </label>
                   </section>
 
-                  {/* Étape 4 : Nouveau fichier PDF */}
+                  {/* 2. Nouveau fichier PDF */}
                   <section>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', marginBottom: '6px' }}>
                       <span style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565' }}>
-                        Étape 4 · Nouveau fichier PDF *
+                        2 · Nouveau fichier PDF *
                       </span>
                       {selectedEditDoc.pdfFiles[0]?.url && (
                         <a
@@ -3251,14 +3344,15 @@ export default function BaseDocHubView({
                     )}
                   </section>
 
-                  {/* Étape 5 : Alerte destinataires */}
+                  {/* 3. Diffusion & alerte mail */}
                   <section>
-                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '6px' }}>
-                      Étape 5 · Services alertés par mail
+                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '7px' }}>
+                      3 · Services destinataires (alerte mail de mise à jour)
                     </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px' }}>
                       {DIFFUSION_SERVICES.map((sv) => {
                         const checked = editTargetServices.includes(sv);
+                        const dirRow = directory.find((r) => r.serviceName.toLowerCase() === sv.toLowerCase());
                         return (
                           <button
                             key={sv}
@@ -3275,8 +3369,8 @@ export default function BaseDocHubView({
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: '6px',
-                              padding: '6px 10px',
-                              borderRadius: '8px',
+                              padding: '7px 11px',
+                              borderRadius: '9px',
                               border: `1.5px solid ${checked ? '#D66927' : '#DCEBF5'}`,
                               backgroundColor: checked ? '#FFF4EB' : '#FFFFFF',
                               color: '#1B4565',
@@ -3285,17 +3379,35 @@ export default function BaseDocHubView({
                               cursor: 'pointer',
                             }}
                           >
-                            {checked && <Check size={12} color="#D66927" strokeWidth={3} />}
-                            {sv}
+                            <span
+                              style={{
+                                width: '15px',
+                                height: '15px',
+                                borderRadius: '4px',
+                                backgroundColor: checked ? '#D66927' : '#FFFFFF',
+                                border: `1.5px solid ${checked ? '#D66927' : '#94A3B8'}`,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              {checked && <Check size={11} color="#FFFFFF" strokeWidth={3} />}
+                            </span>
+                            <span>{sv}</span>
+                            {dirRow && (
+                              <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 600 }}>
+                                ({dirRow.emails.length})
+                              </span>
+                            )}
                           </button>
                         );
                       })}
                     </div>
-                    <div style={{ marginTop: '10px' }}>
+                    <div style={{ marginTop: '11px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
                         <span style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                           <Mail size={13} color="#D66927" />
-                          <span>Destinataires alertés ({editRecipientEmails.length})</span>
+                          <span>Destinataires alertés par mail ({editRecipientEmails.length})</span>
                         </span>
                         <div style={{ display: 'inline-flex', gap: '3px', padding: '2px', borderRadius: '8px', backgroundColor: '#F1F5F9' }}>
                           {(
@@ -3340,11 +3452,16 @@ export default function BaseDocHubView({
                             setEditExcludedEmails((prev) => prev.filter((x) => x !== low));
                             setEditSelectedMondayEmails((prev) => (prev.includes(low) ? prev : [...prev, low]));
                           }}
-                          onRemoveEmail={(em) => {
-                            const low = em.toLowerCase();
-                            setEditSelectedMondayEmails((prev) => prev.filter((x) => x !== low));
-                            setEditExcludedEmails((prev) => (prev.includes(low) ? prev : [...prev, low]));
-                          }}
+                          onRemoveEmail={(em) =>
+                            handleRemoveEmailAndSyncServices(
+                              em,
+                              editTargetServices,
+                              setEditTargetServices,
+                              setEditSelectedMondayEmails,
+                              editExcludedEmails,
+                              setEditExcludedEmails
+                            )
+                          }
                         />
                       ) : (
                         <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', fontSize: '12px', fontWeight: 600, color: '#64748B' }}>
