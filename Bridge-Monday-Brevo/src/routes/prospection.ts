@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import {
   BrevoCampaignTagEventsResult,
   BrevoInsightsResult,
-  fetchBrevoBlacklistedEmails,
+  fetchBrevoBlockedEntries,
   fetchBrevoCampaignEventsByTag,
   fetchBrevoInsights,
   invalidateCampaignEventsCache,
@@ -26,10 +26,12 @@ import {
   ContactGroup,
   ContactStepState,
   DYNAMIC_CLIENTS_GROUP_ID,
+  DistributedLockLease,
   GroupContactEntry,
   ParcoursStep,
   ProspectionCampaign,
   ProspectionParcours,
+  acquireDistributedLock,
   clearUnsubscribedEmail,
   computeCampaignStats,
   dedupeGroupMembers,
@@ -42,6 +44,7 @@ import {
   loadUnsubscribedMap,
   normalizeEmailKey,
   recordUnsubscribedEmail,
+  releaseDistributedLock,
   saveCampaignRecipients,
   saveCampaignsList,
   saveContactsMap,
@@ -61,22 +64,30 @@ const CLIENTS_BOARD_CACHE_TTL_MS = 5 * 60_000;
 const activeLaunchLocks = new Set<string>();
 
 /**
- * Fusionne le registre interne des désabonnés avec la blacklist Brevo (`emailBlacklisted: true`)
- * afin qu'un client déjà désinscrit sur une ancienne campagne Brevo ne soit JAMAIS relancé.
+ * Fusionne le registre interne des désabonnés avec la blacklist Brevo (`/v3/contacts` + `/v3/smtp/blockedContacts`)
+ * afin qu'un client déjà désinscrit ou en hard bounce ne soit JAMAIS relancé, tout en conservant la distinction
+ * exacte `unsubscribed` vs `hard_bounce` pour ne jamais fausser les statistiques.
  */
-async function loadMergedUnsubscribedMap(forceRefresh = false): Promise<Record<string, any>> {
-  const [localMap, brevoBlacklisted] = await Promise.all([
-    loadUnsubscribedMap(forceRefresh),
-    fetchBrevoBlacklistedEmails(forceRefresh).catch(() => new Set<string>()),
+async function loadMergedUnsubscribedMap(
+  options: boolean | { refreshStore?: boolean; refreshBrevoBlacklist?: boolean } = false
+): Promise<Record<string, any>> {
+  const refreshStore = typeof options === 'boolean' ? options : Boolean(options.refreshStore);
+  const refreshBrevoBlacklist =
+    typeof options === 'boolean' ? options : Boolean(options.refreshBrevoBlacklist);
+  const [localMap, brevoBlocked] = await Promise.all([
+    loadUnsubscribedMap(refreshStore),
+    fetchBrevoBlockedEntries(refreshBrevoBlacklist).catch(() => new Map()),
   ]);
   const merged: Record<string, any> = { ...localMap };
-  for (const email of brevoBlacklisted) {
-    const key = normalizeEmailKey(email);
-    if (key && !merged[key]) {
+  for (const [rawEmail, entry] of brevoBlocked.entries()) {
+    const key = normalizeEmailKey(rawEmail);
+    if (!key) continue;
+    const prev = merged[key];
+    if (!prev || (prev.reason !== 'unsubscribed' && entry.reason === 'unsubscribed')) {
       merged[key] = {
         email: key,
-        reason: 'unsubscribed',
-        at: 'brevo-blacklist',
+        reason: entry.reason,
+        at: entry.at || 'brevo-blacklist',
       };
     }
   }
@@ -467,11 +478,18 @@ export async function runDueProspectionSteps(): Promise<{
     return { checked: 0, sent: 0, skipped: 0, errors: [] };
   }
   autoDueRunning = true;
+  let distLease: DistributedLockLease | null = null;
   try {
-    const [contacts, parcoursList, campaigns] = await Promise.all([
-      loadContactsMap(),
-      loadParcoursList(),
-      loadCampaignsList(),
+    distLease = await acquireDistributedLock('autodue_global', 180_000);
+    if (!distLease) {
+      return { checked: 0, sent: 0, skipped: 0, errors: [] };
+    }
+
+    const [contacts, parcoursList, campaigns, unsubMap] = await Promise.all([
+      loadContactsMap(true),
+      loadParcoursList(true),
+      loadCampaignsList(true),
+      loadMergedUnsubscribedMap({ refreshStore: true, refreshBrevoBlacklist: false }),
     ]);
 
     const nowMs = Date.now();
@@ -483,6 +501,12 @@ export async function runDueProspectionSteps(): Promise<{
     for (const contact of Object.values(contacts)) {
       if (!contact.goActive) continue;
       checked++;
+
+      const contactEmailKey = normalizeEmailKey(contact.email);
+      if (contactEmailKey && unsubMap[contactEmailKey]) {
+        await upsertContactMeta(contact.itemId, { goActive: false });
+        continue;
+      }
 
       const campaign = campaigns.find((c) => c.id === contact.campaignId);
       const parcoursId = contact.parcoursId || campaign?.parcoursId;
@@ -540,25 +564,34 @@ export async function runDueProspectionSteps(): Promise<{
     }
 
     // Avancement automatique des étapes suivantes (J+7, J+14...) sur les campagnes Brevo-like en cours
-    const unsubMap = await loadMergedUnsubscribedMap(false);
+    const emptyTagEvents: BrevoCampaignTagEventsResult = {
+      byMessageId: {},
+      byEmail: {},
+      sentEmails: new Set<string>(),
+      sentByStep: {},
+    };
     for (const camp of campaigns) {
       if (camp.status !== 'running') continue;
       const parcours = parcoursList.find((p) => p.id === camp.parcoursId && p.active);
       if (!parcours) continue;
-      const recips = await loadCampaignRecipients(camp.id, false);
+      const recips = await loadCampaignRecipients(camp.id, true);
+      const campUpdates: Record<string, CampaignRecipientState> = {};
       let campDirty = false;
+      let campSentNow = 0;
       let anyRemaining = false;
+      let brevoTagEventsCache: BrevoCampaignTagEventsResult | null = null;
 
       for (const rec of Object.values(recips)) {
-        if (!rec.goActive || rec.unsubscribed || rec.bounced || unsubMap[normalizeEmailKey(rec.email)]) continue;
+        const ek = normalizeEmailKey(rec.email);
+        if (!ek || !rec.goActive || rec.unsubscribed || rec.bounced || unsubMap[ek]) continue;
         const syntheticContact: ContactCampaignMeta = {
-          itemId: rec.sourceItemId || rec.email,
+          itemId: rec.sourceItemId || ek,
           boardId: rec.sourceBoardId || 'campaign',
           campaignId: camp.id,
           parcoursId: parcours.id,
           company: rec.company,
           contactName: rec.name,
-          email: rec.email,
+          email: ek,
           phone: rec.phone,
           goActive: rec.goActive,
           goStartedAt: rec.startedAt,
@@ -567,6 +600,7 @@ export async function runDueProspectionSteps(): Promise<{
           updatedAt: rec.updatedAt || new Date().toISOString(),
         };
         const plan = findNextEligibleStep(syntheticContact, parcours, nowMs);
+        let recModified = false;
         for (const skipId of plan.skippedStepIds) {
           const s = parcours.steps.find((x) => x.id === skipId);
           rec.stepStates[skipId] = {
@@ -577,58 +611,91 @@ export async function runDueProspectionSteps(): Promise<{
             clickCount: 0,
           };
           skipped++;
-          campDirty = true;
+          recModified = true;
         }
         if (plan.action === 'wait') {
           anyRemaining = true;
         } else if (plan.action === 'send' && plan.step && plan.step.templateId) {
           anyRemaining = true;
-          try {
-            const firstWord = (rec.name || '').trim().split(/\s+/)[0] || '';
-            const extraTags = [`step:${plan.step.id}`, `parcours:${parcours.id}`, `camp:${camp.id}`];
-            if (parcours.sectorTag) extraTags.push(parcours.sectorTag);
-            const sendRes = await sendTransactionalTemplateEmail({
-              toEmail: rec.email,
-              toName: rec.name || undefined,
-              templateId: plan.step.templateId,
-              params: {
-                PRENOM: firstWord || rec.name || 'Madame, Monsieur',
-                INTERLOCUTEUR: rec.name || 'Madame, Monsieur',
-                SITE: rec.company || '',
-                ENTREPRISE: rec.company || '',
-              },
-              boardId: '0',
-              itemId: '0',
-              extraTags,
-            });
+
+          // Double filet anti-doublon inter-instances sur les étapes J+7/J+21 :
+          // vérifie en direct côté Brevo que cette étape précise (`step:<id>`) n'a pas déjà été envoyée !
+          if (!brevoTagEventsCache) {
+            brevoTagEventsCache = await fetchBrevoCampaignEventsByTag(camp.id, true).catch(() => emptyTagEvents);
+          }
+          const alreadySentStepOnBrevo = brevoTagEventsCache.sentByStep[plan.step.id.toLowerCase()]?.has(ek);
+          if (alreadySentStepOnBrevo) {
+            const evTrack = brevoTagEventsCache.byEmail[ek];
             rec.stepStates[plan.step.id] = {
               stepId: plan.step.id,
               templateId: plan.step.templateId,
               status: 'sent',
-              sentAt: new Date().toISOString(),
+              sentAt: evTrack?.sentAt || new Date().toISOString(),
               openCount: 0,
               clickCount: 0,
-              messageId: sendRes.messageId || undefined,
+              ...(evTrack?.messageId ? { messageId: evTrack.messageId } : {}),
             };
             rec.updatedAt = new Date().toISOString();
-            sent++;
-            campDirty = true;
-          } catch (err) {
-            errors.push({ itemId: rec.email, error: err instanceof Error ? err.message : 'send_failed' });
+            recModified = true;
+          } else {
+            try {
+              const firstWord = (rec.name || '').trim().split(/\s+/)[0] || '';
+              const extraTags = [`step:${plan.step.id}`, `parcours:${parcours.id}`, `camp:${camp.id}`];
+              if (parcours.sectorTag) extraTags.push(parcours.sectorTag);
+              const sendRes = await sendTransactionalTemplateEmail({
+                toEmail: ek,
+                toName: rec.name || undefined,
+                templateId: plan.step.templateId,
+                params: {
+                  PRENOM: firstWord || rec.name || 'Madame, Monsieur',
+                  INTERLOCUTEUR: rec.name || 'Madame, Monsieur',
+                  SITE: rec.company || '',
+                  ENTREPRISE: rec.company || '',
+                },
+                boardId: '0',
+                itemId: '0',
+                extraTags,
+              });
+              rec.stepStates[plan.step.id] = {
+                stepId: plan.step.id,
+                templateId: plan.step.templateId,
+                status: 'sent',
+                sentAt: new Date().toISOString(),
+                openCount: 0,
+                clickCount: 0,
+                messageId: sendRes.messageId || undefined,
+              };
+              rec.updatedAt = new Date().toISOString();
+              sent++;
+              campSentNow++;
+              recModified = true;
+            } catch (err) {
+              errors.push({ itemId: ek, error: err instanceof Error ? err.message : 'send_failed' });
+            }
           }
         }
+        if (recModified) {
+          campUpdates[ek] = rec;
+          campDirty = true;
+        }
+      }
+
+      if (campSentNow > 0) {
+        invalidateCampaignEventsCache(camp.id);
       }
 
       if (campDirty) {
         await withStoreLock(async () => {
-          await saveCampaignRecipients(camp.id, recips);
-          const allC = await loadCampaignsList(false);
+          const latestRecips = await loadCampaignRecipients(camp.id, true);
+          const mergedFinal = { ...latestRecips, ...campUpdates };
+          await saveCampaignRecipients(camp.id, mergedFinal);
+          const allC = await loadCampaignsList(true);
           const idx = allC.findIndex((c) => c.id === camp.id);
           if (idx >= 0) {
             allC[idx] = {
               ...allC[idx],
-              recipientCount: Object.keys(recips).length,
-              stats: computeCampaignStats(recips, unsubMap),
+              recipientCount: Object.keys(mergedFinal).length,
+              stats: computeCampaignStats(mergedFinal, unsubMap),
               ...(!anyRemaining ? { status: 'completed', completedAt: new Date().toISOString() } : {}),
             };
             await saveCampaignsList(allC);
@@ -639,6 +706,7 @@ export async function runDueProspectionSteps(): Promise<{
 
     return { checked, sent, skipped, errors };
   } finally {
+    await releaseDistributedLock(distLease);
     autoDueRunning = false;
   }
 }
@@ -1162,14 +1230,21 @@ function resolveCampaignParcours(
  */
 async function resolveCampaignAudience(
   campaign: ProspectionCampaign,
-  forceRefresh = false
+  options:
+    | boolean
+    | { refreshStore?: boolean; refreshBrevoBlacklist?: boolean; refreshMondayBoard?: boolean } = false
 ): Promise<{
   audience: Array<GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }>;
   unsubMap: Record<string, any>;
 }> {
+  const refreshStore = typeof options === 'boolean' ? options : Boolean(options.refreshStore);
+  const refreshBrevoBlacklist =
+    typeof options === 'boolean' ? options : Boolean(options.refreshBrevoBlacklist);
+  const refreshMondayBoard = typeof options === 'boolean' ? options : Boolean(options.refreshMondayBoard);
+
   const [groups, unsubMap] = await Promise.all([
-    loadGroupsList(forceRefresh),
-    loadMergedUnsubscribedMap(forceRefresh),
+    loadGroupsList(refreshStore),
+    loadMergedUnsubscribedMap({ refreshStore, refreshBrevoBlacklist }),
   ]);
   const selectedIds = new Set(campaign.groupIds || []);
   const combined: Array<GroupContactEntry & { sourceGroupId?: string; sourceGroupName?: string }> = [];
@@ -1177,7 +1252,7 @@ async function resolveCampaignAudience(
   if (selectedIds.has(DYNAMIC_CLIENTS_GROUP_ID)) {
     const dynGrp = groups.find((g) => g.id === DYNAMIC_CLIENTS_GROUP_ID);
     const dynName = dynGrp?.name || 'Clients actifs (Tableau complet chantier)';
-    const clientsRes = await fetchTableauCompletChantierContacts(forceRefresh);
+    const clientsRes = await fetchTableauCompletChantierContacts(refreshMondayBoard);
     const extraMembers = (dynGrp?.members || []).filter(
       (m) => String(m.sourceBoardId || '') !== BOARD_TABLEAU_COMPLET_CHANTIER
     );
@@ -1234,6 +1309,7 @@ prospectionRouter.get('/api/prospection/campaigns/:campaignId/results', async (r
       byMessageId: {},
       byEmail: {},
       sentEmails: new Set<string>(),
+      sentByStep: {},
     };
 
     // En mode rapide (?fast=1), on lit uniquement le stockage local (0 appel Brevo, 0 appel GraphQL Monday, 0 écriture)
@@ -1606,7 +1682,7 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
       });
     }
 
-    // Verrou anti double-clic / lancement concurrent sur la même campagne
+    // Verrou anti double-clic / lancement concurrent sur la même campagne (local + distribué inter-instances)
     if (activeLaunchLocks.has(campaignId)) {
       return res.status(409).json({
         ok: false,
@@ -1614,17 +1690,31 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
       });
     }
     activeLaunchLocks.add(campaignId);
+    let distLease: DistributedLockLease | null = null;
 
     try {
-      // Mode LANCEMENT RÉEL : lecture fraîche du stockage + croisement direct avec Brevo (`sentEmails`)
-      // pour garantir mathématiquement ZÉRO doublon même en cas de multi-instances Cloud Run !
+      distLease = await acquireDistributedLock(`launch_${campaignId}`, 90_000);
+      if (!distLease) {
+        return res.status(409).json({
+          ok: false,
+          error: 'Un envoi est déjà en cours sur cette campagne. Patientez quelques secondes.',
+        });
+      }
+
+      // Mode LANCEMENT RÉEL : lecture fraîche du stockage (groupes + désabonnés + destinataires)
+      // + croisement direct avec Brevo (`sentEmails`) pour garantir mathématiquement ZÉRO doublon inter-instances !
       const emptyTagEvents: BrevoCampaignTagEventsResult = {
         byMessageId: {},
         byEmail: {},
         sentEmails: new Set<string>(),
+        sentByStep: {},
       };
       const [{ audience, unsubMap }, recipients, brevoTagEvents] = await Promise.all([
-        resolveCampaignAudience(campaign, false),
+        resolveCampaignAudience(campaign, {
+          refreshStore: true,
+          refreshBrevoBlacklist: false,
+          refreshMondayBoard: false,
+        }),
         loadCampaignRecipients(campaignId, true),
         fetchBrevoCampaignEventsByTag(campaignId, true).catch(() => emptyTagEvents),
       ]);
@@ -1856,7 +1946,7 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
         }
       });
 
-      return res.status(200).json({
+      const responsePayload = {
         ok: true,
         campaignId,
         sentCount,
@@ -1865,8 +1955,20 @@ prospectionRouter.post('/api/prospection/campaigns/:campaignId/launch', async (r
         skippedAlreadySent: skippedAlreadySent.length,
         errors,
         stats: finalStats,
-      });
+      };
+
+      // Libère le verrou distribué AVANT d'écrire la réponse HTTP 200 pour que la tranche suivante (CHUNK_SIZE=50)
+      // puisse acquérir le verrou immédiatement sans jamais subir de faux 409 !
+      const leaseToRelease = distLease;
+      distLease = null;
+      await releaseDistributedLock(leaseToRelease);
+      activeLaunchLocks.delete(campaignId);
+
+      return res.status(200).json(responsePayload);
     } finally {
+      if (distLease) {
+        await releaseDistributedLock(distLease);
+      }
       activeLaunchLocks.delete(campaignId);
     }
   } catch (err) {

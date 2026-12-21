@@ -10,6 +10,7 @@ import { chantiersNewBadgeRouter } from './routes/chantiersNewBadge';
 import { chantiersEmailSanitizerRouter } from './routes/chantiersEmailSanitizer';
 import { indicateursClientsRouter, triggerAutoMonthlySnapshotIfNeeded } from './routes/indicateursClients';
 import { whatsappWebhookRouter } from './routes/whatsappWebhook';
+import { baseDocNotifyRouter } from './routes/baseDocNotify';
 import { logger } from './utils/logger';
 import {
   RequestWithRawBody,
@@ -90,6 +91,8 @@ export function createApp() {
   app.use('/api/prospection', requireMondayAppAuth);
   app.use('/api/chantiers', requireMondayAppAuth);
   app.use('/api/indicateurs', requireMondayAppAuth);
+  app.use('/api/docs', requireMondayAppAuth);
+  app.post('/api/docs/notify', messagingSendLimiter);
   app.post('/api/sanitaire/agents', requireMondayAppAuth);
   app.post('/api/sanitaire/config', requireMondayAppAuth);
 
@@ -140,6 +143,9 @@ export function createApp() {
 
   // Intégration Meta WhatsApp Cloud API (v25.0) : Webhook GET/POST + envoi de templates
   app.use(whatsappWebhookRouter);
+
+  // Base Documentaire : alertes mail automatiques + traductions multilingues
+  app.use(baseDocNotifyRouter);
 
   return app;
 }

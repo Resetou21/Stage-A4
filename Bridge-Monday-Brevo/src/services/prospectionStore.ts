@@ -189,6 +189,7 @@ const KEY_CAMP_RECIPS_META_PREFIX = 'prospection_camp_recips_meta_v1_';
 const KEY_CAMP_RECIPS_CHUNK_PREFIX = 'prospection_camp_recips_chunk_v1_';
 const KEY_CONTACTS_META = 'prospection_contacts_meta_v1';
 const KEY_CONTACTS_CHUNK_PREFIX = 'prospection_contacts_chunk_v1_';
+const KEY_DIST_LOCK_PREFIX = 'prospection_dist_lock_v1_';
 const MAX_CHUNK_CHARS = 95_000;
 
 export const DYNAMIC_CLIENTS_GROUP_ID = 'grp_clients_actifs';
@@ -362,6 +363,62 @@ export function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
     () => undefined
   );
   return next;
+}
+
+export interface DistributedLockLease {
+  key: string;
+  token: string;
+  expiresAt: number;
+}
+
+/**
+ * Verrou distribué léger adossé à Monday SecureStorage (bail TTL auto-cicatrisant).
+ * Empêche deux instances Cloud Run parallèles d'exécuter au même instant le même `/launch`
+ * ou la même passe `runDueProspectionSteps()` (garantie anti-doublon inter-instances).
+ */
+export async function acquireDistributedLock(
+  lockName: string,
+  ttlMs: number
+): Promise<DistributedLockLease | null> {
+  const cleanName = String(lockName || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (!cleanName) return null;
+  const key = `${KEY_DIST_LOCK_PREFIX}${cleanName}`;
+  const now = Date.now();
+
+  const existing = await kvGet<{ token?: string; expiresAt?: number }>(key);
+  if (existing && typeof existing.expiresAt === 'number' && existing.expiresAt > now && existing.token) {
+    return null;
+  }
+
+  const token = `${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  const expiresAt = now + Math.max(1_000, ttlMs);
+  await kvSet(key, { token, expiresAt, acquiredAt: new Date(now).toISOString() });
+
+  // Relecture optimiste (CAS) : si une autre instance a écrit au même milliseconde, seule la gagnante continue
+  const verify = await kvGet<{ token?: string; expiresAt?: number }>(key);
+  if (verify && verify.token && verify.token !== token) {
+    return null;
+  }
+
+  return { key, token, expiresAt };
+}
+
+/**
+ * Libère un bail distribué uniquement si nous en sommes encore le propriétaire (évite d'écraser le verrou d'une autre instance).
+ */
+export async function releaseDistributedLock(lease: DistributedLockLease | null): Promise<void> {
+  if (!lease) return;
+  try {
+    const current = await kvGet<{ token?: string; expiresAt?: number }>(lease.key);
+    if (current?.token === lease.token) {
+      await kvSet(lease.key, { token: '', expiresAt: 0, releasedAt: new Date().toISOString() });
+    }
+  } catch (err) {
+    logger.warn('Libération verrou distribué ignorée', {
+      key: lease.key,
+      error: err instanceof Error ? err.message : 'unknown',
+    });
+  }
 }
 
 // Cache mémoire write-through court (30 s) pour éviter de relire SecureStorage à chaque appel
@@ -800,7 +857,7 @@ export async function recordUnsubscribedEmail(
   const email = normalizeEmailKey(rawEmail);
   if (!email || !email.includes('@')) return;
   await withStoreLock(async () => {
-    const map = await loadUnsubscribedMap(false);
+    const map = await loadUnsubscribedMap(true);
     map[email] = {
       email,
       reason,
@@ -815,7 +872,7 @@ export async function recordUnsubscribedEmail(
 export async function clearUnsubscribedEmail(rawEmail: string): Promise<Record<string, UnsubscribedRecord>> {
   const email = normalizeEmailKey(rawEmail);
   return withStoreLock(async () => {
-    const map = await loadUnsubscribedMap(false);
+    const map = await loadUnsubscribedMap(true);
     delete map[email];
     await kvSet(KEY_UNSUBSCRIBED, { map, updatedAt: new Date().toISOString() });
     unsubMemCache = { ts: Date.now(), data: structuredClone(map) };
@@ -1078,7 +1135,7 @@ export async function upsertContactMeta(
   patch: Partial<ContactCampaignMeta> & { boardId?: string }
 ): Promise<ContactCampaignMeta> {
   return withStoreLock(async () => {
-    const map = await loadContactsMap();
+    const map = await loadContactsMap(true);
     const existing = map[itemId];
     const now = new Date().toISOString();
     const next: ContactCampaignMeta = {
@@ -1114,7 +1171,7 @@ export async function upsertManyContactsMeta(
   patches: Array<Partial<ContactCampaignMeta> & { itemId: string; boardId?: string }>
 ): Promise<ContactCampaignMeta[]> {
   return withStoreLock(async () => {
-    const map = await loadContactsMap();
+    const map = await loadContactsMap(true);
     const now = new Date().toISOString();
     const results: ContactCampaignMeta[] = [];
 
@@ -1172,7 +1229,7 @@ export async function recordWebhookStepEvent(input: {
   tsIso: string;
 }): Promise<boolean> {
   return withStoreLock(async () => {
-    const map = await loadContactsMap();
+    const map = await loadContactsMap(true);
     const existing = map[input.itemId];
     if (!existing) return false;
 

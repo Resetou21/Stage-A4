@@ -16,8 +16,18 @@ import {
   loadCampaignsList,
   saveCampaignsList,
   saveGroupsList,
+  acquireDistributedLock,
+  releaseDistributedLock,
   DYNAMIC_CLIENTS_GROUP_ID,
 } from '../src/services/prospectionStore';
+import {
+  fetchBrevoBlockedEntries,
+  fetchBrevoCampaignEventsByTag,
+  invalidateBrevoBlacklistCache,
+  invalidateCampaignEventsCache,
+  isRetryableBrevoStatus,
+  sendTransactionalTemplateEmail,
+} from '../src/services/brevo';
 
 test('CORS whitelist accepts exact Groupe Facility origins and rejects third-party Monday apps', () => {
   assert.equal(isAllowedFacilityOrigin('https://v298446e1525d36d3d322f957b4290909.cdn2.monday.app'), true);
@@ -292,5 +302,232 @@ test('ensureInterlocuteurPresetsSeeded creates shared parcours + 2 separate camp
     } catch {
       // ignore
     }
+  }
+});
+
+test('distributed lease lock prevents concurrent execution, checks owner token, and auto-expires', async () => {
+  const localDbPath = path.resolve(process.cwd(), 'local-secure-storage.db.json');
+  try {
+    if (fs.existsSync(localDbPath)) fs.unlinkSync(localDbPath);
+  } catch {
+    // ignore
+  }
+  try {
+    const lease1 = await acquireDistributedLock('launch_camp_test_lock', 30_000);
+    assert.ok(lease1, 'First caller must acquire distributed lock');
+
+    // Concurrent caller on same key must be rejected
+    const lease2 = await acquireDistributedLock('launch_camp_test_lock', 30_000);
+    assert.equal(lease2, null, 'Second concurrent caller must be blocked while lease is active');
+
+    // Forged owner token must NOT release lease1
+    await releaseDistributedLock({ ...lease1, token: 'wrong_owner_token' });
+    const lease3 = await acquireDistributedLock('launch_camp_test_lock', 30_000);
+    assert.equal(lease3, null, 'Lock must remain held after wrong-token release attempt');
+
+    // Valid release frees lock immediately for next chunk
+    await releaseDistributedLock(lease1);
+    const lease4 = await acquireDistributedLock('launch_camp_test_lock', 1_000);
+    assert.ok(lease4, 'Next sequential chunk must acquire lock immediately after release');
+
+    // Auto-expiry after TTL (crashed instance safety)
+    await new Promise((r) => setTimeout(r, 1_050));
+    const lease5 = await acquireDistributedLock('launch_camp_test_lock', 5_000);
+    assert.ok(lease5, 'Expired lock must self-heal automatically');
+    await releaseDistributedLock(lease5);
+  } finally {
+    try {
+      if (fs.existsSync(localDbPath)) fs.unlinkSync(localDbPath);
+    } catch {
+      // ignore
+    }
+  }
+});
+
+test('fetchBrevoBlockedEntries merges /contacts blacklist and /smtp/blockedContacts preserving reason', async () => {
+  const prevFetch = global.fetch;
+  const prevKey = process.env.BREVO_API_KEY;
+  process.env.BREVO_API_KEY = 'test_brevo_key_mock';
+  invalidateBrevoBlacklistCache();
+
+  const seenUrls: string[] = [];
+  global.fetch = (async (input: any) => {
+    const url = String(input);
+    seenUrls.push(url);
+    if (url.includes('/v3/contacts?')) {
+      return new Response(
+        JSON.stringify({
+          contacts: [
+            { email: 'Unsub@Client.fr', emailBlacklisted: true, modifiedAt: '2026-12-10T10:00:00Z' },
+            { email: 'active@client.fr', emailBlacklisted: false },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (url.includes('/v3/smtp/blockedContacts?')) {
+      assert.ok(url.includes('limit=100'), 'Brevo /smtp/blockedContacts max limit must be <= 100');
+      return new Response(
+        JSON.stringify({
+          contacts: [
+            // Déjà unsubscribed dans /contacts => ne doit JAMAIS être rétrogradé en hard_bounce
+            { email: 'unsub@client.fr', reason: { code: 'hardBounce' }, blockedAt: '2026-12-17T16:00:00Z' },
+            // Hard bounce pur hors base /contacts
+            { email: 'bounce@client.fr', reason: { code: 'hardBounce' }, blockedAt: '2026-12-17T16:12:00Z' },
+            // Désinscription transactionnelle hors base /contacts
+            { email: 'transac-unsub@client.fr', reason: { code: 'unsubscribedViaEmail' }, blockedAt: '2026-12-04T09:00:00Z' },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const map = await fetchBrevoBlockedEntries(true);
+    assert.equal(map.size, 3);
+    assert.equal(map.get('unsub@client.fr')?.reason, 'unsubscribed');
+    assert.equal(map.get('bounce@client.fr')?.reason, 'hard_bounce');
+    assert.equal(map.get('transac-unsub@client.fr')?.reason, 'unsubscribed');
+    assert.equal(map.has('active@client.fr'), false);
+    assert.ok(seenUrls.some((u) => u.includes('/v3/smtp/blockedContacts?limit=100')));
+  } finally {
+    global.fetch = prevFetch;
+    invalidateBrevoBlacklistCache();
+    if (prevKey === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = prevKey;
+  }
+});
+
+test('sendTransactionalTemplateEmail retries once on 429/503 only and never retries 400', async () => {
+  assert.equal(isRetryableBrevoStatus(429), true);
+  assert.equal(isRetryableBrevoStatus(502), true);
+  assert.equal(isRetryableBrevoStatus(503), true);
+  assert.equal(isRetryableBrevoStatus(504), true);
+  assert.equal(isRetryableBrevoStatus(400), false);
+  assert.equal(isRetryableBrevoStatus(401), false);
+  assert.equal(isRetryableBrevoStatus(500), false);
+
+  const prevFetch = global.fetch;
+  const prevKey = process.env.BREVO_API_KEY;
+  process.env.BREVO_API_KEY = 'test_brevo_key_mock';
+
+  let smtpCalls = 0;
+  global.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url.includes('/smtp/templates')) {
+      return new Response(JSON.stringify({ templates: [] }), { status: 200 });
+    }
+    if (url.includes('/smtp/email')) {
+      smtpCalls++;
+      if (smtpCalls === 1) {
+        return new Response(JSON.stringify({ code: 'rate_limit', message: 'Too many requests' }), {
+          status: 429,
+          headers: { 'retry-after': '0' },
+        });
+      }
+      return new Response(JSON.stringify({ messageId: '<msg-ok-retry@brevo>' }), { status: 201 });
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await sendTransactionalTemplateEmail({
+      toEmail: 'client@example.fr',
+      templateId: 12,
+      params: { PRENOM: 'Jean' },
+      boardId: '0',
+      itemId: '0',
+    });
+    assert.equal(res.messageId, '<msg-ok-retry@brevo>');
+    assert.equal(smtpCalls, 2, '429 must trigger exactly 1 retry');
+
+    // Now test 400 => MUST NOT retry
+    smtpCalls = 0;
+    global.fetch = (async (input: any) => {
+      const url = String(input);
+      if (url.includes('/smtp/templates')) {
+        return new Response(JSON.stringify({ templates: [] }), { status: 200 });
+      }
+      if (url.includes('/smtp/email')) {
+        smtpCalls++;
+        return new Response(JSON.stringify({ code: 'invalid_parameter', message: 'Bad email' }), { status: 400 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        sendTransactionalTemplateEmail({
+          toEmail: 'bad',
+          templateId: 12,
+          params: {},
+          boardId: '0',
+          itemId: '0',
+        }),
+      /400/
+    );
+    assert.equal(smtpCalls, 1, 'HTTP 400 must never be retried');
+  } finally {
+    global.fetch = prevFetch;
+    if (prevKey === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = prevKey;
+  }
+});
+
+test('fetchBrevoCampaignEventsByTag tracks sentByStep per step tag and ignores test:true events', async () => {
+  const prevFetch = global.fetch;
+  const prevKey = process.env.BREVO_API_KEY;
+  process.env.BREVO_API_KEY = 'test_brevo_key_mock';
+  invalidateCampaignEventsCache('camp_interloc_test');
+
+  global.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url.includes('/smtp/statistics/events')) {
+      return new Response(
+        JSON.stringify({
+          events: [
+            {
+              email: 'durand@client.fr',
+              event: 'delivered',
+              tag: 'board:0,item:0,camp:camp_interloc_test,step:st_interloc_1',
+              messageId: '<m1>',
+              date: '2026-12-21T08:00:00Z',
+            },
+            {
+              email: 'durand@client.fr',
+              event: 'requests',
+              tag: 'board:0,item:0,camp:camp_interloc_test,step:st_interloc_2',
+              messageId: '<m2>',
+              date: '2026-12-28T08:00:00Z',
+            },
+            {
+              email: 'test@facility.fr',
+              event: 'delivered',
+              tag: 'test:true,camp:camp_interloc_test,step:st_interloc_1',
+              messageId: '<m-test>',
+              date: '2026-12-21T07:50:00Z',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const ev = await fetchBrevoCampaignEventsByTag('camp_interloc_test', true);
+    assert.equal(ev.sentEmails.has('durand@client.fr'), true);
+    assert.equal(ev.sentEmails.has('test@facility.fr'), false);
+    assert.equal(ev.sentByStep['st_interloc_1']?.has('durand@client.fr'), true);
+    assert.equal(ev.sentByStep['st_interloc_2']?.has('durand@client.fr'), true);
+    assert.equal(ev.sentByStep['st_interloc_3'], undefined);
+  } finally {
+    global.fetch = prevFetch;
+    invalidateCampaignEventsCache('camp_interloc_test');
+    if (prevKey === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = prevKey;
   }
 });

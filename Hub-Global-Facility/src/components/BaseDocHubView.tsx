@@ -1,0 +1,2761 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  Clock,
+  Download,
+  Edit3,
+  ExternalLink,
+  FilePlus2,
+  FileText,
+  Globe,
+  History,
+  Info,
+  Languages,
+  Mail,
+  RefreshCw,
+  Search,
+  Send,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  BASE_DOC_BOARD_URL,
+  BASE_DOC_DIRECTORY_BOARD_URL,
+  BaseDocumentItem,
+  DIFFUSION_SERVICES,
+  DOC_SERVICES,
+  DOC_TYPES,
+  DiffusionServiceDirectoryRow,
+  DocServiceCode,
+  DocTypeCode,
+  TRANSLATION_LANGS,
+  TranslationLangOption,
+  computeNextDocNumber,
+  computeNextIndice,
+  createBaseDocument,
+  exportBaseDocCsv,
+  fetchBaseDocumentaireData,
+  formatDocFullName,
+  formatDocReference,
+  formatFrDate,
+  getDocServiceMeta,
+  getDocTypeMeta,
+  getTodayIso,
+  openPrintableTranslatedSheet,
+  parseEmailsList,
+  sanitizeFileName,
+  translateDocumentText,
+  updateDiffusionServiceContacts,
+  updateExistingBaseDocument,
+  uploadDocumentTranslationPdf,
+} from '../services/baseDocService';
+
+interface BaseDocHubViewProps {
+  monday: any;
+  userName?: string;
+  userEmail?: string;
+  isAdmin?: boolean;
+  isViewerAccount?: boolean;
+}
+
+type LibraryTab = 'all' | 'mine' | 'recipient' | 'directory';
+
+export default function BaseDocHubView({
+  monday,
+  userName = '',
+  userEmail = '',
+  isAdmin = false,
+  isViewerAccount = false,
+}: BaseDocHubViewProps) {
+  const [documents, setDocuments] = useState<BaseDocumentItem[]>([]);
+  const [directory, setDirectory] = useState<DiffusionServiceDirectoryRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+
+  // Onglets & filtres bibliothèque
+  const [activeTab, setActiveTab] = useState<LibraryTab>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterType, setFilterType] = useState<string>('ALL');
+  const [filterService, setFilterService] = useState<string>('ALL');
+  const [manualRecipientService, setManualRecipientService] = useState<string>('');
+
+  // Modal Création (8 étapes)
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createDate, setCreateDate] = useState(getTodayIso());
+  const [createIndice, setCreateIndice] = useState('A');
+  const [createType, setCreateType] = useState<DocTypeCode>('PR');
+  const [infoTooltipType, setInfoTooltipType] = useState<DocTypeCode | null>(null);
+  const [createService, setCreateService] = useState<DocServiceCode>('QUA');
+  const [createTitre, setCreateTitre] = useState('');
+  const [createPdfFile, setCreatePdfFile] = useState<File | null>(null);
+  const [createTargetServices, setCreateTargetServices] = useState<string[]>(['QSE']);
+  const [createExtraEmails, setCreateExtraEmails] = useState('');
+  const [submittingCreate, setSubmittingCreate] = useState(false);
+
+  // Modal Modification (5 étapes)
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [editDocSearch, setEditDocSearch] = useState('');
+  const [selectedEditDocId, setSelectedEditDocId] = useState<string>('');
+  const [editDate, setEditDate] = useState(getTodayIso());
+  const [editIndice, setEditIndice] = useState('B');
+  const [editChangeSummary, setEditChangeSummary] = useState('');
+  const [editPdfFile, setEditPdfFile] = useState<File | null>(null);
+  const [editTargetServices, setEditTargetServices] = useState<string[]>([]);
+  const [submittingEdit, setSubmittingEdit] = useState(false);
+
+  // Modal Détail / Historique / Traductions (Section 10)
+  const [detailDocId, setDetailDocId] = useState<string | null>(null);
+  const [detailSubTab, setDetailSubTab] = useState<'history' | 'translations'>('history');
+  const [transLang, setTransLang] = useState<TranslationLangOption['code']>('en');
+  const [transUploadFile, setTransUploadFile] = useState<File | null>(null);
+  const [uploadingTrans, setUploadingTrans] = useState(false);
+  const [transSourceText, setTransSourceText] = useState('');
+  const [transResultTitle, setTransResultTitle] = useState('');
+  const [transResultText, setTransResultText] = useState('');
+  const [translating, setTranslating] = useState(false);
+
+  // Édition Annuaire Services
+  const [editingDirId, setEditingDirId] = useState<string | null>(null);
+  const [dirEmailsDraft, setDirEmailsDraft] = useState('');
+  const [dirContactsDraft, setDirContactsDraft] = useState('');
+  const [savingDir, setSavingDir] = useState(false);
+
+  const createFileInputRef = useRef<HTMLInputElement | null>(null);
+  const editFileInputRef = useRef<HTMLInputElement | null>(null);
+  const transFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const notify = useCallback((type: 'ok' | 'warn' | 'err', text: string) => {
+    setToast({ type, text });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 6500);
+  }, []);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchBaseDocumentaireData(monday);
+      setDocuments(res.documents);
+      setDirectory(res.directory);
+    } catch (err: any) {
+      setError(err?.message || 'Impossible de charger la Base Documentaire.');
+    } finally {
+      setLoading(false);
+    }
+  }, [monday]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  // Services auxquels l'utilisateur connecté appartient (détecté via son e-mail dans l'Annuaire Diffusion)
+  const myDiffusionServices = useMemo(() => {
+    const emailNorm = (userEmail || '').trim().toLowerCase();
+    const nameNorm = (userName || '').trim().toLowerCase();
+    const matched: string[] = [];
+    for (const row of directory) {
+      const hasEmail = emailNorm && row.emails.includes(emailNorm);
+      const hasName = nameNorm.length >= 4 && row.contactsLabel.toLowerCase().includes(nameNorm.split(' ')[0]);
+      if (hasEmail || hasName) {
+        matched.push(row.serviceName);
+      }
+    }
+    return matched;
+  }, [directory, userEmail, userName]);
+
+  const effectiveRecipientServices = useMemo(() => {
+    if (manualRecipientService) return [manualRecipientService];
+    return myDiffusionServices;
+  }, [manualRecipientService, myDiffusionServices]);
+
+  // Compteurs KPI & onglets
+  const myCreatedDocs = useMemo(() => {
+    const emailNorm = (userEmail || '').trim().toLowerCase();
+    const nameNorm = (userName || '').trim().toLowerCase();
+    return documents.filter((d) => {
+      if (emailNorm && d.emailCreateur && d.emailCreateur === emailNorm) return true;
+      if (nameNorm && d.creePar && d.creePar.toLowerCase().includes(nameNorm)) return true;
+      return false;
+    });
+  }, [documents, userEmail, userName]);
+
+  const myRecipientDocs = useMemo(() => {
+    if (effectiveRecipientServices.length === 0) return [];
+    const set = new Set(effectiveRecipientServices.map((s) => s.toLowerCase()));
+    return documents.filter((d) => d.servicesDestinataires.some((s) => set.has(s.toLowerCase())));
+  }, [documents, effectiveRecipientServices]);
+
+  const totalTranslationsCount = useMemo(
+    () => documents.reduce((acc, d) => acc + d.translationFiles.length, 0),
+    [documents]
+  );
+
+  // Documents affichés selon onglet + filtres
+  const displayedDocs = useMemo(() => {
+    const base =
+      activeTab === 'mine'
+        ? myCreatedDocs
+        : activeTab === 'recipient'
+          ? myRecipientDocs
+          : documents;
+
+    const q = searchQuery.trim().toLowerCase();
+    return base.filter((d) => {
+      if (filterType !== 'ALL' && d.typeCode !== filterType) return false;
+      if (filterService !== 'ALL' && d.serviceCode !== filterService) return false;
+      if (q) {
+        const hay = [
+          d.fullName,
+          d.reference,
+          d.titre,
+          d.typeCode,
+          getDocTypeMeta(d.typeCode).label,
+          d.serviceCode,
+          getDocServiceMeta(d.serviceCode).label,
+          d.creePar,
+          d.indice,
+          d.modificationApportee,
+          d.servicesDestinataires.join(' '),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [activeTab, documents, myCreatedDocs, myRecipientDocs, filterType, filterService, searchQuery]);
+
+  // Calcul auto du prochain numéro & aperçu renommage pour la création
+  const nextAutoNumber = useMemo(
+    () => computeNextDocNumber(documents, createType, createService),
+    [documents, createType, createService]
+  );
+  const previewReference = useMemo(
+    () => formatDocReference(createType, createService, nextAutoNumber),
+    [createType, createService, nextAutoNumber]
+  );
+  const previewFullName = useMemo(
+    () => formatDocFullName(createType, createService, nextAutoNumber, createTitre),
+    [createType, createService, nextAutoNumber, createTitre]
+  );
+
+  const resolveRecipientEmailsForServices = useCallback(
+    (selectedServices: string[], extraRaw = ''): string[] => {
+      const set = new Set<string>();
+      const wanted = new Set(selectedServices.map((s) => s.toLowerCase()));
+      for (const row of directory) {
+        if (wanted.has(row.serviceName.toLowerCase())) {
+          row.emails.forEach((e) => set.add(e));
+        }
+      }
+      parseEmailsList(extraRaw).forEach((e) => set.add(e));
+      return Array.from(set);
+    },
+    [directory]
+  );
+
+  const createRecipientEmails = useMemo(
+    () => resolveRecipientEmailsForServices(createTargetServices, createExtraEmails),
+    [resolveRecipientEmailsForServices, createTargetServices, createExtraEmails]
+  );
+
+  const selectedEditDoc = useMemo(
+    () => documents.find((d) => d.id === selectedEditDocId) || null,
+    [documents, selectedEditDocId]
+  );
+
+  const editRecipientEmails = useMemo(
+    () => resolveRecipientEmailsForServices(editTargetServices),
+    [resolveRecipientEmailsForServices, editTargetServices]
+  );
+
+  const detailDoc = useMemo(
+    () => (detailDocId ? documents.find((d) => d.id === detailDocId) || null : null),
+    [documents, detailDocId]
+  );
+
+  // Ouvrir Création réinitialisée
+  const openCreateModal = () => {
+    setCreateDate(getTodayIso());
+    setCreateIndice('A');
+    setCreateType('PR');
+    setInfoTooltipType(null);
+    setCreateService('QUA');
+    setCreateTitre('');
+    setCreatePdfFile(null);
+    setCreateTargetServices(['QSE']);
+    setCreateExtraEmails('');
+    setShowCreateModal(true);
+  };
+
+  const handleSelectCreateService = (code: DocServiceCode) => {
+    setCreateService(code);
+    const meta = getDocServiceMeta(code);
+    if (meta.defaultDiffusion.length > 0) {
+      setCreateTargetServices(meta.defaultDiffusion);
+    }
+  };
+
+  // Ouvrir Modification (éventuellement pré-remplie sur un document)
+  const openEditModal = (preselected?: BaseDocumentItem) => {
+    setEditDocSearch('');
+    setEditDate(getTodayIso());
+    setEditChangeSummary('');
+    setEditPdfFile(null);
+    if (preselected) {
+      setSelectedEditDocId(preselected.id);
+      setEditIndice(computeNextIndice(preselected.indice));
+      setEditTargetServices(
+        preselected.servicesDestinataires.length > 0
+          ? preselected.servicesDestinataires
+          : getDocServiceMeta(preselected.serviceCode).defaultDiffusion
+      );
+    } else {
+      setSelectedEditDocId('');
+      setEditIndice('B');
+      setEditTargetServices([]);
+    }
+    setShowEditModal(true);
+  };
+
+  const handleSelectDocForEdit = (doc: BaseDocumentItem) => {
+    setSelectedEditDocId(doc.id);
+    setEditIndice(computeNextIndice(doc.indice));
+    setEditTargetServices(
+      doc.servicesDestinataires.length > 0
+        ? doc.servicesDestinataires
+        : getDocServiceMeta(doc.serviceCode).defaultDiffusion
+    );
+  };
+
+  // Soumission Création (Étape 1 -> 8)
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!createTitre.trim()) {
+      notify('err', 'Veuillez renseigner le titre du document (Étape 5).');
+      return;
+    }
+    if (!createPdfFile) {
+      notify('err', 'Veuillez joindre le fichier PDF support (Étape 6).');
+      return;
+    }
+    if (createTargetServices.length === 0 && parseEmailsList(createExtraEmails).length === 0) {
+      notify('err', 'Veuillez sélectionner au moins un service destinataire (Étape 8).');
+      return;
+    }
+
+    setSubmittingCreate(true);
+    try {
+      // Recalcule frais juste avant écriture pour sécuriser le numéro unique
+      const freshNum = computeNextDocNumber(documents, createType, createService);
+      const res = await createBaseDocument(monday, {
+        typeCode: createType,
+        serviceCode: createService,
+        numero: freshNum,
+        titre: createTitre.trim(),
+        dateCreation: createDate,
+        indice: createIndice.trim() || 'A',
+        pdfFile: createPdfFile,
+        creePar: userName || userEmail || 'Collaborateur Facility',
+        emailCreateur: userEmail || '',
+        servicesDestinataires: createTargetServices,
+        recipientEmails: createRecipientEmails,
+      });
+
+      setShowCreateModal(false);
+      await loadData();
+      if (res.notify.status === 'sent') {
+        notify('ok', `Document « ${res.fullName} » créé ! ${res.notify.message}`);
+      } else if (res.notify.status === 'bridge_not_deployed') {
+        notify('warn', `Document « ${res.fullName} » créé et renommé sur Monday ! ${res.notify.message}`);
+      } else {
+        notify('ok', `Document « ${res.fullName} » créé sur Monday (${res.notify.message})`);
+      }
+    } catch (err: any) {
+      notify('err', err?.message || 'Erreur lors de la création du document.');
+    } finally {
+      setSubmittingCreate(false);
+    }
+  };
+
+  // Soumission Modification (Étape 1 -> 5)
+  const handleEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedEditDoc) {
+      notify('err', 'Veuillez sélectionner le document à modifier (Étape 2).');
+      return;
+    }
+    if (!editIndice.trim()) {
+      notify('err', 'Veuillez renseigner le nouvel indice (Étape 3).');
+      return;
+    }
+    if (!editChangeSummary.trim()) {
+      notify('err', 'Veuillez décrire la modification apportée (Étape 3).');
+      return;
+    }
+    if (!editPdfFile) {
+      notify('err', 'Veuillez joindre le nouveau fichier PDF (Étape 4).');
+      return;
+    }
+
+    setSubmittingEdit(true);
+    try {
+      const res = await updateExistingBaseDocument(monday, {
+        doc: selectedEditDoc,
+        dateModification: editDate,
+        nouvelIndice: editIndice.trim(),
+        modificationApportee: editChangeSummary.trim(),
+        newPdfFile: editPdfFile,
+        authorName: userName || userEmail || 'Collaborateur Facility',
+        servicesDestinataires: editTargetServices,
+        recipientEmails: editRecipientEmails,
+      });
+
+      setShowEditModal(false);
+      await loadData();
+      if (res.notify.status === 'sent') {
+        notify('ok', `${selectedEditDoc.reference} mis à jour (Indice ${editIndice.trim()}) ! ${res.notify.message}`);
+      } else if (res.notify.status === 'bridge_not_deployed') {
+        notify('warn', `${selectedEditDoc.reference} mis à jour (Indice ${editIndice.trim()}) sur Monday ! ${res.notify.message}`);
+      } else {
+        notify('ok', `${selectedEditDoc.reference} mis à jour (Indice ${editIndice.trim()}).`);
+      }
+    } catch (err: any) {
+      notify('err', err?.message || 'Erreur lors de la mise à jour du document.');
+    } finally {
+      setSubmittingEdit(false);
+    }
+  };
+
+  // Upload PDF traduit (Section 10)
+  const handleUploadTranslation = async () => {
+    if (!detailDoc || !transUploadFile) return;
+    const langMeta = TRANSLATION_LANGS.find((l) => l.code === transLang) || TRANSLATION_LANGS[0];
+    setUploadingTrans(true);
+    try {
+      const uploaded = await uploadDocumentTranslationPdf(
+        monday,
+        detailDoc,
+        langMeta.shortTag,
+        transUploadFile,
+        userName || userEmail || 'Utilisateur'
+      );
+      if (!uploaded) throw new Error('Échec du téléversement du PDF traduit.');
+      setTransUploadFile(null);
+      await loadData();
+      notify('ok', `Traduction [${langMeta.shortTag}] enregistrée : ${uploaded.name}`);
+    } catch (err: any) {
+      notify('err', err?.message || "Impossible d'ajouter cette traduction.");
+    } finally {
+      setUploadingTrans(false);
+    }
+  };
+
+  // Traduction automatique + fiche imprimable PDF (Section 10)
+  const handleRunAutoTranslate = async () => {
+    if (!detailDoc) return;
+    const src = transSourceText.trim();
+    if (!src && !detailDoc.titre) {
+      notify('err', 'Collez le texte du document à traduire.');
+      return;
+    }
+    setTranslating(true);
+    try {
+      const res = await translateDocumentText(detailDoc.titre, src, transLang);
+      setTransResultTitle(res.translatedTitle || detailDoc.titre);
+      setTransResultText(res.translatedContent || '');
+      notify('ok', 'Traduction générée ! Vous pouvez la relire puis exporter la fiche PDF traduite.');
+    } catch (err: any) {
+      notify('err', err?.message || 'Traduction indisponible pour le moment.');
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  // Sauvegarde Contacts Annuaire
+  const handleSaveDirectoryRow = async (row: DiffusionServiceDirectoryRow) => {
+    setSavingDir(true);
+    try {
+      await updateDiffusionServiceContacts(monday, row.itemId, dirEmailsDraft, dirContactsDraft);
+      setEditingDirId(null);
+      await loadData();
+      notify('ok', `Contacts de diffusion mis à jour pour « ${row.serviceName} ».`);
+    } catch (err: any) {
+      notify('err', err?.message || 'Impossible de sauvegarder ce service.');
+    } finally {
+      setSavingDir(false);
+    }
+  };
+
+  const toggleServiceSelection = (list: string[], setList: (v: string[]) => void, name: string) => {
+    if (list.includes(name)) {
+      setList(list.filter((s) => s !== name));
+    } else {
+      setList([...list, name]);
+    }
+  };
+
+  const filteredEditCandidates = useMemo(() => {
+    const q = editDocSearch.trim().toLowerCase();
+    if (!q) return documents;
+    return documents.filter((d) =>
+      `${d.fullName} ${d.reference} ${d.titre} ${d.typeCode} ${d.serviceCode} ${d.indice}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [documents, editDocSearch]);
+
+  const openDetailModal = (doc: BaseDocumentItem, tab: 'history' | 'translations' = 'history') => {
+    setDetailDocId(doc.id);
+    setDetailSubTab(tab);
+    setTransUploadFile(null);
+    setTransSourceText(doc.modificationApportee || '');
+    setTransResultTitle('');
+    setTransResultText('');
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', fontFamily: "'Plus Jakarta Sans', sans-serif", color: '#1B4565' }}>
+      {/* Bannière toast */}
+      {toast && (
+        <div
+          style={{
+            padding: '12px 16px',
+            borderRadius: '12px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+            fontSize: '13px',
+            fontWeight: 700,
+            backgroundColor: toast.type === 'ok' ? '#ECFDF5' : toast.type === 'warn' ? '#FFFBEB' : '#FEF2F2',
+            border: `1.5px solid ${toast.type === 'ok' ? '#6EE7B7' : toast.type === 'warn' ? '#FCD34D' : '#FECACA'}`,
+            color: toast.type === 'ok' ? '#047857' : toast.type === 'warn' ? '#B45309' : '#B91C1C',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {toast.type === 'ok' ? <CheckCircle2 size={17} /> : <AlertCircle size={17} />}
+            <span>{toast.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit' }}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
+      {/* En-tête principal charté Groupe Facility */}
+      <div
+        style={{
+          background: 'linear-gradient(135deg, #1B4565 0%, #3989B7 68%, #39A9DC 100%)',
+          borderRadius: '18px',
+          padding: '22px 24px',
+          color: '#FFFFFF',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '16px',
+          boxShadow: '0 10px 28px rgba(27, 69, 101, 0.14)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: '260px' }}>
+          <div
+            style={{
+              width: '50px',
+              height: '50px',
+              borderRadius: '14px',
+              backgroundColor: 'rgba(255,255,255,0.16)',
+              border: '1px solid rgba(255,255,255,0.28)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <BookOpen size={25} color="#F7AC37" />
+          </div>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <h2 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '21px', fontWeight: 900, color: '#FFFFFF' }}>
+                Base Documentaire
+              </h2>
+              <span
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  padding: '3px 9px',
+                  borderRadius: '999px',
+                  backgroundColor: 'rgba(247, 172, 55, 0.22)',
+                  color: '#FDE68A',
+                  border: '1px solid rgba(247, 172, 55, 0.45)',
+                }}
+              >
+                Référencement auto · PDF · Diffusion
+              </span>
+            </div>
+            <p style={{ margin: '4px 0 0 0', fontSize: '12.5px', color: 'rgba(255,255,255,0.88)' }}>
+              Créez, référencez (TYPE-SERVICE0001), mettez à jour avec suivi d’indices et diffusez automatiquement vos documents par service.
+            </p>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          {!isViewerAccount && (
+            <>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  padding: '10px 16px',
+                  borderRadius: '11px',
+                  border: 'none',
+                  backgroundColor: '#F7AC37',
+                  color: '#1B4565',
+                  fontFamily: "'Ruda', sans-serif",
+                  fontSize: '13.5px',
+                  fontWeight: 900,
+                  cursor: 'pointer',
+                  boxShadow: '0 4px 14px rgba(0,0,0,0.16)',
+                }}
+              >
+                <FilePlus2 size={16} />
+                Créer un nouveau document
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openEditModal()}
+                disabled={documents.length === 0}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  padding: '10px 15px',
+                  borderRadius: '11px',
+                  border: '1.5px solid rgba(255,255,255,0.45)',
+                  backgroundColor: 'rgba(255,255,255,0.14)',
+                  color: '#FFFFFF',
+                  fontSize: '13px',
+                  fontWeight: 800,
+                  cursor: documents.length === 0 ? 'not-allowed' : 'pointer',
+                  opacity: documents.length === 0 ? 0.55 : 1,
+                }}
+              >
+                <Edit3 size={15} />
+                Modifier un document
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => exportBaseDocCsv(displayedDocs)}
+            disabled={displayedDocs.length === 0}
+            title="Exporter le registre documentaire (CSV / Excel)"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '9px 12px',
+              borderRadius: '10px',
+              border: '1px solid rgba(255,255,255,0.32)',
+              backgroundColor: 'rgba(255,255,255,0.1)',
+              color: '#FFFFFF',
+              fontSize: '12px',
+              fontWeight: 700,
+              cursor: displayedDocs.length === 0 ? 'not-allowed' : 'pointer',
+            }}
+          >
+            <Download size={14} />
+            Registre CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            title="Actualiser depuis Monday"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '36px',
+              height: '36px',
+              borderRadius: '10px',
+              border: '1px solid rgba(255,255,255,0.32)',
+              backgroundColor: 'rgba(255,255,255,0.1)',
+              color: '#FFFFFF',
+              cursor: 'pointer',
+            }}
+          >
+            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
+          </button>
+
+          <a
+            href={BASE_DOC_BOARD_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Ouvrir le tableau Monday Base Documentaire"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '9px 11px',
+              borderRadius: '10px',
+              border: '1px solid rgba(255,255,255,0.32)',
+              backgroundColor: 'rgba(255,255,255,0.1)',
+              color: '#FFFFFF',
+              fontSize: '12px',
+              fontWeight: 700,
+              textDecoration: 'none',
+            }}
+          >
+            <ExternalLink size={14} />
+            Monday
+          </a>
+        </div>
+      </div>
+
+      {/* Bandeau KPI rapide */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: '12px' }}>
+        {[
+          {
+            label: 'Documents actifs',
+            value: documents.length,
+            sub: 'Dans la bibliothèque',
+            color: '#1B4565',
+            bg: '#EBF6FC',
+            onClick: () => setActiveTab('all'),
+          },
+          {
+            label: "Ce que j'ai créé",
+            value: myCreatedDocs.length,
+            sub: userName || 'Mon compte',
+            color: '#3989B7',
+            bg: '#F0F9FF',
+            onClick: () => setActiveTab('mine'),
+          },
+          {
+            label: 'Reçus (destinataire)',
+            value: myRecipientDocs.length,
+            sub: myDiffusionServices.length > 0 ? myDiffusionServices.join(', ') : 'Sélectionner mon service',
+            color: '#D66927',
+            bg: '#FFF4EB',
+            onClick: () => setActiveTab('recipient'),
+          },
+          {
+            label: 'Versions traduites',
+            value: totalTranslationsCount,
+            sub: 'EN · ES · PT · …',
+            color: '#047857',
+            bg: '#ECFDF5',
+            onClick: () => setActiveTab('all'),
+          },
+        ].map((k) => (
+          <button
+            key={k.label}
+            type="button"
+            onClick={k.onClick}
+            style={{
+              textAlign: 'left',
+              backgroundColor: '#FFFFFF',
+              border: '1.5px solid #DCEBF5',
+              borderRadius: '14px',
+              padding: '13px 16px',
+              cursor: 'pointer',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '2px',
+            }}
+          >
+            <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#4E7694' }}>{k.label}</span>
+            <span style={{ fontFamily: "'Ruda', sans-serif", fontSize: '24px', fontWeight: 900, color: k.color }}>
+              {k.value}
+            </span>
+            <span style={{ fontSize: '11px', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {k.sub}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {/* Onglets d'accès (Section 7 : Général / Ce que j'ai créé / Destinataire + Annuaire Diffusion) */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '10px',
+          backgroundColor: '#FFFFFF',
+          border: '1.5px solid #DCEBF5',
+          borderRadius: '14px',
+          padding: '8px 12px',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+          {(
+            [
+              { id: 'all', label: 'Général / Tout', count: documents.length, icon: BookOpen },
+              { id: 'mine', label: "Ce que j'ai créé", count: myCreatedDocs.length, icon: FileText },
+              { id: 'recipient', label: 'En tant que destinataire', count: myRecipientDocs.length, icon: Mail },
+              { id: 'directory', label: 'Services & Contacts (Diffusion)', count: directory.length, icon: Users },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  padding: '8px 13px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  backgroundColor: active ? '#1B4565' : 'transparent',
+                  color: active ? '#FFFFFF' : '#3989B7',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                <Icon size={14} />
+                <span>{t.label}</span>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    padding: '1px 7px',
+                    borderRadius: '999px',
+                    backgroundColor: active ? 'rgba(255,255,255,0.2)' : '#EBF6FC',
+                    color: active ? '#FFFFFF' : '#1B4565',
+                    fontWeight: 800,
+                  }}
+                >
+                  {t.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {activeTab !== 'directory' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <div style={{ position: 'relative' }}>
+              <Search size={14} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Rechercher réf, titre, auteur..."
+                style={{
+                  padding: '7px 10px 7px 30px',
+                  borderRadius: '9px',
+                  border: '1px solid #CFE3F0',
+                  fontSize: '12.5px',
+                  width: '210px',
+                  color: '#1B4565',
+                  outline: 'none',
+                }}
+              />
+            </div>
+
+            <select
+              value={filterType}
+              onChange={(e) => setFilterType(e.target.value)}
+              style={{
+                padding: '7px 10px',
+                borderRadius: '9px',
+                border: '1px solid #CFE3F0',
+                fontSize: '12.5px',
+                color: '#1B4565',
+                backgroundColor: '#FFFFFF',
+                fontWeight: 700,
+              }}
+            >
+              <option value="ALL">Tous types (7)</option>
+              {DOC_TYPES.map((dt) => (
+                <option key={dt.code} value={dt.code}>
+                  {dt.code} — {dt.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={filterService}
+              onChange={(e) => setFilterService(e.target.value)}
+              style={{
+                padding: '7px 10px',
+                borderRadius: '9px',
+                border: '1px solid #CFE3F0',
+                fontSize: '12.5px',
+                color: '#1B4565',
+                backgroundColor: '#FFFFFF',
+                fontWeight: 700,
+              }}
+            >
+              <option value="ALL">Tous services (10)</option>
+              {DOC_SERVICES.map((ds) => (
+                <option key={ds.code} value={ds.code}>
+                  {ds.code} — {ds.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+
+      {/* Erreur chargement */}
+      {error && (
+        <div
+          style={{
+            padding: '14px 18px',
+            borderRadius: '12px',
+            backgroundColor: '#FEF2F2',
+            border: '1.5px solid #FECACA',
+            color: '#B91C1C',
+            fontSize: '13px',
+            fontWeight: 700,
+          }}
+        >
+          {error}
+        </div>
+      )}
+
+      {/* Bandeau sélecteur service sur l'onglet "En tant que destinataire" */}
+      {activeTab === 'recipient' && (
+        <div
+          style={{
+            backgroundColor: '#F4F9FC',
+            border: '1px solid #CFE3F0',
+            borderRadius: '12px',
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
+            fontSize: '12.5px',
+          }}
+        >
+          <div>
+            <strong>Vos services détectés :</strong>{' '}
+            {myDiffusionServices.length > 0 ? (
+              myDiffusionServices.join(', ')
+            ) : (
+              <span style={{ color: '#64748B' }}>
+                Aucun service encore rattaché à « {userEmail || userName} » (ajoutez votre e-mail dans l’onglet Services & Contacts ou filtrez ci-contre).
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span style={{ fontSize: '12px', color: '#4E7694', fontWeight: 700 }}>Voir comme :</span>
+            <select
+              value={manualRecipientService}
+              onChange={(e) => setManualRecipientService(e.target.value)}
+              style={{
+                padding: '5px 10px',
+                borderRadius: '8px',
+                border: '1px solid #CFE3F0',
+                fontSize: '12px',
+                fontWeight: 700,
+                color: '#1B4565',
+                backgroundColor: '#FFFFFF',
+              }}
+            >
+              <option value="">Mes services automatiques</option>
+              {DIFFUSION_SERVICES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+
+      {/* ONGLET 4 : ANNUAIRE DES SERVICES DESTINATAIRES */}
+      {activeTab === 'directory' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div
+            style={{
+              backgroundColor: '#EBF6FC',
+              border: '1px solid #B8DCF0',
+              borderRadius: '12px',
+              padding: '12px 16px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '10px',
+              fontSize: '12.5px',
+              color: '#1B4565',
+            }}
+          >
+            <div>
+              <strong>Annuaire de diffusion automatique :</strong> lorsqu’un document est créé ou modifié, chaque adresse e-mail rattachée aux services sélectionnés reçoit automatiquement une alerte mail.
+            </div>
+            <a
+              href={BASE_DOC_DIRECTORY_BOARD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: '#3989B7', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '5px', textDecoration: 'none' }}
+            >
+              Ouvrir sur Monday <ExternalLink size={13} />
+            </a>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: '12px' }}>
+            {directory.map((row) => {
+              const isEditing = editingDirId === row.itemId;
+              return (
+                <div
+                  key={row.itemId}
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    border: '1.5px solid #DCEBF5',
+                    borderRadius: '14px',
+                    padding: '15px 16px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
+                    <div>
+                      <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565' }}>
+                        {row.serviceName}
+                      </div>
+                      {row.description && (
+                        <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>{row.description}</div>
+                      )}
+                    </div>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        padding: '3px 8px',
+                        borderRadius: '999px',
+                        backgroundColor: '#EBF6FC',
+                        color: '#1B4565',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {row.emails.length} e-mail{row.emails.length > 1 ? 's' : ''}
+                    </span>
+                  </div>
+
+                  {isEditing ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#3989B7' }}>
+                        Noms des contacts
+                        <input
+                          type="text"
+                          value={dirContactsDraft}
+                          onChange={(e) => setDirContactsDraft(e.target.value)}
+                          placeholder="Ex : Fiona Lucas, Laurent Guillou"
+                          style={{
+                            width: '100%',
+                            boxSizing: 'border-box',
+                            marginTop: '4px',
+                            padding: '7px 10px',
+                            borderRadius: '8px',
+                            border: '1px solid #B8DCF0',
+                            fontSize: '12.5px',
+                          }}
+                        />
+                      </label>
+                      <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#3989B7' }}>
+                        Adresses e-mail (1 par ligne ou séparées par virgule)
+                        <textarea
+                          rows={3}
+                          value={dirEmailsDraft}
+                          onChange={(e) => setDirEmailsDraft(e.target.value)}
+                          placeholder="prenom.nom@groupefacility.fr"
+                          style={{
+                            width: '100%',
+                            boxSizing: 'border-box',
+                            marginTop: '4px',
+                            padding: '7px 10px',
+                            borderRadius: '8px',
+                            border: '1px solid #B8DCF0',
+                            fontSize: '12.5px',
+                            fontFamily: 'inherit',
+                          }}
+                        />
+                      </label>
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setEditingDirId(null)}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: '8px',
+                            border: '1px solid #CBD5E1',
+                            backgroundColor: '#FFFFFF',
+                            color: '#475569',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Annuler
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingDir}
+                          onClick={() => void handleSaveDirectoryRow(row)}
+                          style={{
+                            padding: '6px 12px',
+                            borderRadius: '8px',
+                            border: 'none',
+                            backgroundColor: '#39A9DC',
+                            color: '#FFFFFF',
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {savingDir ? 'Enregistrement...' : 'Enregistrer'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div style={{ fontSize: '12px', color: '#3989B7', fontWeight: 700 }}>
+                        {row.contactsLabel || 'Aucun nom renseigné'}
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                        {row.emails.length > 0 ? (
+                          row.emails.map((em) => (
+                            <span
+                              key={em}
+                              style={{
+                                fontSize: '11px',
+                                padding: '3px 8px',
+                                borderRadius: '6px',
+                                backgroundColor: '#F8FBFE',
+                                border: '1px solid #DCEBF5',
+                                color: '#1B4565',
+                              }}
+                            >
+                              {em}
+                            </span>
+                          ))
+                        ) : (
+                          <span style={{ fontSize: '11.5px', color: '#94A3B8', fontStyle: 'italic' }}>
+                            Aucun e-mail renseigné
+                          </span>
+                        )}
+                      </div>
+                      {(!isViewerAccount || isAdmin) && (
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'auto', paddingTop: '4px' }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDirId(row.itemId);
+                              setDirEmailsDraft(row.rawEmailsText);
+                              setDirContactsDraft(row.contactsLabel);
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              padding: '5px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid #CFE3F0',
+                              backgroundColor: '#F8FBFE',
+                              color: '#1B4565',
+                              fontSize: '11.5px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Edit3 size={12} /> Modifier les contacts
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        /* BIBLIOTHÈQUE DOCUMENTAIRE (Général / Mes créations / Destinataire) */
+        <div
+          style={{
+            backgroundColor: '#FFFFFF',
+            border: '1.5px solid #DCEBF5',
+            borderRadius: '16px',
+            overflow: 'hidden',
+          }}
+        >
+          {loading && documents.length === 0 ? (
+            <div style={{ padding: '44px 20px', textAlign: 'center', color: '#4E7694', fontSize: '13.5px', fontWeight: 700 }}>
+              Chargement de la bibliothèque documentaire...
+            </div>
+          ) : displayedDocs.length === 0 ? (
+            <div style={{ padding: '48px 24px', textAlign: 'center' }}>
+              <BookOpen size={36} color="#93C5DF" style={{ margin: '0 auto 10px auto' }} />
+              <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16px', fontWeight: 900, color: '#1B4565' }}>
+                {documents.length === 0
+                  ? 'La bibliothèque documentaire est prête !'
+                  : 'Aucun document ne correspond à ces filtres'}
+              </div>
+              <p style={{ fontSize: '13px', color: '#64748B', maxWidth: '460px', margin: '6px auto 16px auto' }}>
+                {documents.length === 0
+                  ? 'Cliquez sur « Créer un nouveau document » pour référencer automatiquement votre premier document (ex : FO-QUA0001 Registre documentaire).'
+                  : 'Essayez de réinitialiser la recherche ou de changer d’onglet.'}
+              </p>
+              {documents.length === 0 && !isViewerAccount && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '7px',
+                    padding: '10px 18px',
+                    borderRadius: '10px',
+                    border: 'none',
+                    backgroundColor: '#39A9DC',
+                    color: '#FFFFFF',
+                    fontSize: '13px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <FilePlus2 size={15} /> Créer mon premier document
+                </button>
+              )}
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#F4F9FC', color: '#4E7694', textAlign: 'left', borderBottom: '1.5px solid #DCEBF5' }}>
+                    <th style={{ padding: '11px 14px', fontWeight: 800 }}>Référence & Titre</th>
+                    <th style={{ padding: '11px 10px', fontWeight: 800 }}>Type / Service</th>
+                    <th style={{ padding: '11px 10px', fontWeight: 800, textAlign: 'center' }}>Indice</th>
+                    <th style={{ padding: '11px 10px', fontWeight: 800 }}>Dates & Modification</th>
+                    <th style={{ padding: '11px 10px', fontWeight: 800 }}>Créé par</th>
+                    <th style={{ padding: '11px 10px', fontWeight: 800 }}>Services destinataires</th>
+                    <th style={{ padding: '11px 14px', fontWeight: 800, textAlign: 'right' }}>PDF & Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {displayedDocs.map((doc) => {
+                    const tMeta = getDocTypeMeta(doc.typeCode);
+                    const sMeta = getDocServiceMeta(doc.serviceCode);
+                    const activePdf = doc.pdfFiles[0];
+                    return (
+                      <tr key={doc.id} style={{ borderBottom: '1px solid #EEF5FA' }}>
+                        <td style={{ padding: '12px 14px', minWidth: '240px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+                            <span
+                              style={{
+                                fontFamily: "'Ruda', sans-serif",
+                                fontSize: '12px',
+                                fontWeight: 900,
+                                padding: '2px 8px',
+                                borderRadius: '6px',
+                                backgroundColor: '#EBF6FC',
+                                color: '#1B4565',
+                                border: '1px solid #B8DCF0',
+                              }}
+                            >
+                              {doc.reference}
+                            </span>
+                            <span style={{ fontWeight: 800, color: '#1B4565', fontSize: '13px' }}>{doc.titre}</span>
+                          </div>
+                          {doc.translationFiles.length > 0 && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '5px', flexWrap: 'wrap' }}>
+                              <Globe size={12} color="#047857" />
+                              {doc.translationFiles.map((tf) => (
+                                <a
+                                  key={tf.id}
+                                  href={tf.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  style={{
+                                    fontSize: '10.5px',
+                                    fontWeight: 800,
+                                    padding: '1px 6px',
+                                    borderRadius: '5px',
+                                    backgroundColor: '#ECFDF5',
+                                    color: '#047857',
+                                    border: '1px solid #A7F3D0',
+                                    textDecoration: 'none',
+                                  }}
+                                >
+                                  {tf.langTag || 'TRAD'}
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+
+                        <td style={{ padding: '12px 10px', whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                width: 'fit-content',
+                                fontSize: '11px',
+                                fontWeight: 800,
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                backgroundColor: tMeta.bg,
+                                color: tMeta.color,
+                                border: `1px solid ${tMeta.border}`,
+                              }}
+                            >
+                              {tMeta.code} · {tMeta.label}
+                            </span>
+                            <span style={{ fontSize: '11.5px', fontWeight: 700, color: sMeta.color }}>
+                              {sMeta.code} — {sMeta.label}
+                            </span>
+                          </div>
+                        </td>
+
+                        <td style={{ padding: '12px 10px', textAlign: 'center' }}>
+                          <span
+                            style={{
+                              display: 'inline-block',
+                              fontFamily: "'Ruda', sans-serif",
+                              fontSize: '12.5px',
+                              fontWeight: 900,
+                              padding: '3px 10px',
+                              borderRadius: '999px',
+                              backgroundColor: doc.dateModification ? '#FFF4EB' : '#F1F5F9',
+                              color: doc.dateModification ? '#D66927' : '#1B4565',
+                              border: `1px solid ${doc.dateModification ? '#FED7AA' : '#CBD5E1'}`,
+                            }}
+                          >
+                            {doc.indice}
+                          </span>
+                        </td>
+
+                        <td style={{ padding: '12px 10px', minWidth: '175px' }}>
+                          <div style={{ fontSize: '11.5px', color: '#4E7694' }}>
+                            Créé : <strong style={{ color: '#1B4565' }}>{formatFrDate(doc.dateCreation)}</strong>
+                          </div>
+                          {doc.dateModification && (
+                            <div style={{ fontSize: '11.5px', color: '#D66927', fontWeight: 700, marginTop: '2px' }}>
+                              Modifié : {formatFrDate(doc.dateModification)}
+                            </div>
+                          )}
+                          {doc.modificationApportee && (
+                            <div
+                              title={doc.modificationApportee}
+                              style={{
+                                fontSize: '11px',
+                                color: '#64748B',
+                                marginTop: '3px',
+                                maxWidth: '220px',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {doc.modificationApportee}
+                            </div>
+                          )}
+                        </td>
+
+                        <td style={{ padding: '12px 10px', whiteSpace: 'nowrap', color: '#3989B7', fontWeight: 700 }}>
+                          {doc.creePar || '—'}
+                        </td>
+
+                        <td style={{ padding: '12px 10px', maxWidth: '200px' }}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                            {doc.servicesDestinataires.length > 0 ? (
+                              doc.servicesDestinataires.map((sv) => (
+                                <span
+                                  key={sv}
+                                  style={{
+                                    fontSize: '10.5px',
+                                    fontWeight: 700,
+                                    padding: '2px 7px',
+                                    borderRadius: '6px',
+                                    backgroundColor: '#F4F9FC',
+                                    border: '1px solid #DCEBF5',
+                                    color: '#1B4565',
+                                  }}
+                                >
+                                  {sv}
+                                </span>
+                              ))
+                            ) : (
+                              <span style={{ color: '#94A3B8' }}>—</span>
+                            )}
+                          </div>
+                        </td>
+
+                        <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            {activePdf?.url ? (
+                              <a
+                                href={activePdf.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '6px 10px',
+                                  borderRadius: '8px',
+                                  backgroundColor: '#39A9DC',
+                                  color: '#FFFFFF',
+                                  fontSize: '11.5px',
+                                  fontWeight: 800,
+                                  textDecoration: 'none',
+                                }}
+                              >
+                                <FileText size={13} /> PDF
+                              </a>
+                            ) : (
+                              <span style={{ fontSize: '11px', color: '#94A3B8', padding: '0 6px' }}>Sans PDF</span>
+                            )}
+
+                            {!isViewerAccount && (
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(doc)}
+                                title="Modifier ce document (nouvel indice + nouveau PDF + alerte mail)"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  padding: '6px 9px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #FED7AA',
+                                  backgroundColor: '#FFF7ED',
+                                  color: '#C2410C',
+                                  fontSize: '11.5px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <Edit3 size={12} /> Modifier
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => openDetailModal(doc, 'translations')}
+                              title="Traductions multilingues (EN, ES, PT...)"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: '30px',
+                                height: '30px',
+                                borderRadius: '8px',
+                                border: '1px solid #A7F3D0',
+                                backgroundColor: '#ECFDF5',
+                                color: '#047857',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Languages size={14} />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => openDetailModal(doc, 'history')}
+                              title="Historique des révisions et anciennes versions"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: '30px',
+                                height: '30px',
+                                borderRadius: '8px',
+                                border: '1px solid #CFE3F0',
+                                backgroundColor: '#F8FBFE',
+                                color: '#1B4565',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <History size={14} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODALE CRÉATION D'UN NOUVEAU DOCUMENT (8 ÉTAPES DU CAHIER DES CHARGES) */}
+      {/* ===================================================================== */}
+      {showCreateModal && (
+        <div
+          onClick={() => !submittingCreate && setShowCreateModal(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(3px)',
+            zIndex: 400,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <form
+            onSubmit={handleCreateSubmit}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '780px',
+              maxHeight: '90vh',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              boxShadow: '0 24px 64px rgba(15, 23, 42, 0.28)',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+            }}
+          >
+            {/* Header modale */}
+            <div style={{ padding: '16px 22px', backgroundColor: '#1B4565', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 900 }}>
+                  Créer un nouveau document
+                </div>
+                <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.82)', marginTop: '2px' }}>
+                  Numérotation, renommage officiel et diffusion automatique par e-mail
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submittingCreate}
+                onClick={() => setShowCreateModal(false)}
+                style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {/* Aperçu permanent Étape 7 : Renommage automatique */}
+            <div
+              style={{
+                padding: '10px 22px',
+                backgroundColor: '#EBF6FC',
+                borderBottom: '1px solid #B8DCF0',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#3989B7', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  Étape 7 · Nom automatique du document
+                </div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '15px', fontWeight: 900, color: '#1B4565', marginTop: '1px' }}>
+                  {previewFullName}
+                </div>
+              </div>
+              <span
+                style={{
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  padding: '4px 10px',
+                  borderRadius: '999px',
+                  backgroundColor: '#FFFFFF',
+                  color: '#1B4565',
+                  border: '1px solid #B8DCF0',
+                }}
+              >
+                Indice {createIndice || 'A'} · N° {String(nextAutoNumber).padStart(4, '0')}
+              </span>
+            </div>
+
+            {/* Corps scrollable */}
+            <div style={{ padding: '18px 22px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+              {/* Étape 2 : Date et indice */}
+              <section>
+                <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '8px' }}>
+                  Étape 2 · Date de création & Indice
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <label style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
+                    Date de création
+                    <input
+                      type="date"
+                      required
+                      value={createDate}
+                      onChange={(e) => setCreateDate(e.target.value)}
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        marginTop: '4px',
+                        padding: '8px 10px',
+                        borderRadius: '9px',
+                        border: '1.5px solid #CFE3F0',
+                        fontSize: '13px',
+                        color: '#1B4565',
+                      }}
+                    />
+                  </label>
+                  <label style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
+                    Indice initial (ex : A, 00, V1)
+                    <input
+                      type="text"
+                      required
+                      maxLength={10}
+                      value={createIndice}
+                      onChange={(e) => setCreateIndice(e.target.value)}
+                      placeholder="A"
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        marginTop: '4px',
+                        padding: '8px 10px',
+                        borderRadius: '9px',
+                        border: '1.5px solid #CFE3F0',
+                        fontSize: '13px',
+                        fontWeight: 800,
+                        color: '#1B4565',
+                      }}
+                    />
+                  </label>
+                </div>
+              </section>
+
+              {/* Étape 3 : Type de document + petit "i" d'information */}
+              <section>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                  <span style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565' }}>
+                    Étape 3 · Type de document <span style={{ fontWeight: 600, color: '#64748B' }}>(cliquez sur « i » pour la définition)</span>
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(195px, 1fr))', gap: '8px' }}>
+                  {DOC_TYPES.map((dt) => {
+                    const selected = createType === dt.code;
+                    return (
+                      <div
+                        key={dt.code}
+                        onClick={() => setCreateType(dt.code)}
+                        style={{
+                          padding: '9px 11px',
+                          borderRadius: '11px',
+                          border: `2px solid ${selected ? '#39A9DC' : '#DCEBF5'}`,
+                          backgroundColor: selected ? '#EBF6FC' : '#FFFFFF',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '13px', fontWeight: 900, color: dt.color }}>
+                            {dt.code}
+                          </div>
+                          <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#1B4565' }}>{dt.label}</div>
+                        </div>
+                        <button
+                          type="button"
+                          title={dt.definition}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            setInfoTooltipType(infoTooltipType === dt.code ? null : dt.code);
+                          }}
+                          style={{
+                            width: '24px',
+                            height: '24px',
+                            borderRadius: '999px',
+                            border: '1px solid #B8DCF0',
+                            backgroundColor: infoTooltipType === dt.code ? '#39A9DC' : '#F4F9FC',
+                            color: infoTooltipType === dt.code ? '#FFFFFF' : '#3989B7',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Info size={13} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                {infoTooltipType && (
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      padding: '10px 13px',
+                      borderRadius: '10px',
+                      backgroundColor: '#F0F9FF',
+                      border: '1px solid #7DD3FC',
+                      fontSize: '12.5px',
+                      lineHeight: 1.5,
+                      color: '#1B4565',
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                    }}
+                  >
+                    <div>
+                      <strong>
+                        {getDocTypeMeta(infoTooltipType).code} — {getDocTypeMeta(infoTooltipType).label} :
+                      </strong>{' '}
+                      {getDocTypeMeta(infoTooltipType).definition}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setInfoTooltipType(null)}
+                      style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#3989B7' }}
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              {/* Étape 4 : Service concerné */}
+              <section>
+                <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '8px' }}>
+                  Étape 4 · Service concerné (codification)
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px' }}>
+                  {DOC_SERVICES.map((ds) => {
+                    const selected = createService === ds.code;
+                    return (
+                      <button
+                        key={ds.code}
+                        type="button"
+                        onClick={() => handleSelectCreateService(ds.code)}
+                        style={{
+                          padding: '7px 11px',
+                          borderRadius: '9px',
+                          border: `1.5px solid ${selected ? '#39A9DC' : '#DCEBF5'}`,
+                          backgroundColor: selected ? '#1B4565' : '#FFFFFF',
+                          color: selected ? '#FFFFFF' : '#1B4565',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span style={{ color: selected ? '#F7AC37' : ds.color }}>{ds.code}</span> · {ds.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Étape 5 : Numéro auto + Titre */}
+              <section>
+                <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '8px' }}>
+                  Étape 5 · Numéro automatique & Titre du document
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '175px 1fr', gap: '12px' }}>
+                  <div>
+                    <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#4E7694', marginBottom: '4px' }}>
+                      Référence attribuée
+                    </div>
+                    <div
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: '9px',
+                        backgroundColor: '#F4F9FC',
+                        border: '1.5px solid #B8DCF0',
+                        fontFamily: "'Ruda', sans-serif",
+                        fontSize: '14px',
+                        fontWeight: 900,
+                        color: '#1B4565',
+                        textAlign: 'center',
+                      }}
+                    >
+                      {previewReference}
+                    </div>
+                  </div>
+                  <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#4E7694' }}>
+                    Titre du document *
+                    <input
+                      type="text"
+                      required
+                      value={createTitre}
+                      onChange={(e) => setCreateTitre(e.target.value)}
+                      placeholder="Ex : Registre documentaire, Agir en cas de piqûres..."
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        marginTop: '4px',
+                        padding: '9px 12px',
+                        borderRadius: '9px',
+                        border: '1.5px solid #CFE3F0',
+                        fontSize: '13.5px',
+                        fontWeight: 700,
+                        color: '#1B4565',
+                      }}
+                    />
+                  </label>
+                </div>
+              </section>
+
+              {/* Étape 6 : Fichier PDF */}
+              <section>
+                <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '8px' }}>
+                  Étape 6 · Fichier PDF support *
+                </div>
+                <input
+                  ref={createFileInputRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] || null;
+                    if (f) setCreatePdfFile(f);
+                  }}
+                />
+                <div
+                  onClick={() => createFileInputRef.current?.click()}
+                  style={{
+                    border: `2px dashed ${createPdfFile ? '#10B981' : '#93C5DF'}`,
+                    backgroundColor: createPdfFile ? '#ECFDF5' : '#F8FBFE',
+                    borderRadius: '12px',
+                    padding: '14px 16px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <Upload size={19} color={createPdfFile ? '#047857' : '#39A9DC'} />
+                    <div>
+                      <div style={{ fontSize: '13px', fontWeight: 800, color: '#1B4565' }}>
+                        {createPdfFile ? createPdfFile.name : 'Cliquez pour sélectionner votre fichier PDF'}
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: '#4E7694', marginTop: '2px' }}>
+                        {createPdfFile
+                          ? `Sera automatiquement renommé en : ${sanitizeFileName(previewFullName)}.pdf`
+                          : 'Format PDF — renommage automatique selon la référence officielle'}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '8px',
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #CFE3F0',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      color: '#1B4565',
+                    }}
+                  >
+                    {createPdfFile ? 'Changer' : 'Parcourir'}
+                  </span>
+                </div>
+              </section>
+
+              {/* Étape 8 : Diffusion par services destinataires */}
+              <section>
+                <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '8px' }}>
+                  Étape 8 · Services destinataires (alerte mail automatique)
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px' }}>
+                  {DIFFUSION_SERVICES.map((sv) => {
+                    const checked = createTargetServices.includes(sv);
+                    const dirRow = directory.find((r) => r.serviceName.toLowerCase() === sv.toLowerCase());
+                    return (
+                      <button
+                        key={sv}
+                        type="button"
+                        onClick={() => toggleServiceSelection(createTargetServices, setCreateTargetServices, sv)}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '7px 11px',
+                          borderRadius: '9px',
+                          border: `1.5px solid ${checked ? '#39A9DC' : '#DCEBF5'}`,
+                          backgroundColor: checked ? '#EBF6FC' : '#FFFFFF',
+                          color: '#1B4565',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: '15px',
+                            height: '15px',
+                            borderRadius: '4px',
+                            backgroundColor: checked ? '#39A9DC' : '#FFFFFF',
+                            border: `1.5px solid ${checked ? '#39A9DC' : '#94A3B8'}`,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          {checked && <Check size={11} color="#FFFFFF" strokeWidth={3} />}
+                        </span>
+                        <span>{sv}</span>
+                        {dirRow && (
+                          <span style={{ fontSize: '10.5px', color: '#64748B', fontWeight: 600 }}>
+                            ({dirRow.emails.length})
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ marginTop: '10px' }}>
+                  <input
+                    type="text"
+                    value={createExtraEmails}
+                    onChange={(e) => setCreateExtraEmails(e.target.value)}
+                    placeholder="Optionnel : ajouter un ou plusieurs e-mails supplémentaires (séparés par virgule)"
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      padding: '7px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #CFE3F0',
+                      fontSize: '12px',
+                      color: '#1B4565',
+                    }}
+                  />
+                </div>
+
+                <div
+                  style={{
+                    marginTop: '8px',
+                    padding: '9px 12px',
+                    borderRadius: '9px',
+                    backgroundColor: '#F8FBFE',
+                    border: '1px solid #DCEBF5',
+                    fontSize: '11.5px',
+                    color: '#3989B7',
+                  }}
+                >
+                  <Mail size={13} style={{ verticalAlign: '-2px', marginRight: '5px' }} />
+                  <strong>{createRecipientEmails.length} destinataire(s) alerté(s) par mail :</strong>{' '}
+                  {createRecipientEmails.length > 0 ? createRecipientEmails.join(', ') : 'Aucun'}
+                </div>
+              </section>
+            </div>
+
+            {/* Footer modale */}
+            <div
+              style={{
+                padding: '14px 22px',
+                borderTop: '1px solid #E2EEF6',
+                backgroundColor: '#F8FBFE',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+                gap: '10px',
+              }}
+            >
+              <button
+                type="button"
+                disabled={submittingCreate}
+                onClick={() => setShowCreateModal(false)}
+                style={{
+                  padding: '9px 16px',
+                  borderRadius: '10px',
+                  border: '1px solid #CBD5E1',
+                  backgroundColor: '#FFFFFF',
+                  color: '#475569',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={submittingCreate}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  padding: '10px 20px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  backgroundColor: '#39A9DC',
+                  color: '#FFFFFF',
+                  fontFamily: "'Ruda', sans-serif",
+                  fontSize: '13.5px',
+                  fontWeight: 900,
+                  cursor: submittingCreate ? 'wait' : 'pointer',
+                }}
+              >
+                <Send size={15} />
+                {submittingCreate ? 'Création & envoi en cours...' : 'Créer, renommer & diffuser'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODALE MODIFICATION D'UN DOCUMENT EXISTANT (5 ÉTAPES SECTION 8)       */}
+      {/* ===================================================================== */}
+      {showEditModal && (
+        <div
+          onClick={() => !submittingEdit && setShowEditModal(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(3px)',
+            zIndex: 400,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <form
+            onSubmit={handleEditSubmit}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '720px',
+              maxHeight: '90vh',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              boxShadow: '0 24px 64px rgba(15, 23, 42, 0.28)',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+            }}
+          >
+            <div style={{ padding: '16px 22px', backgroundColor: '#D66927', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '17px', fontWeight: 900 }}>
+                  Modifier un document existant
+                </div>
+                <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.88)', marginTop: '2px' }}>
+                  Nouvel indice automatique, archivage de l’historique et alerte mail aux destinataires
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submittingEdit}
+                onClick={() => setShowEditModal(false)}
+                style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div style={{ padding: '18px 22px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {/* Étape 2 : Choisir le document avec recherche */}
+              <section>
+                <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '6px' }}>
+                  Étape 2 · Choisir le document à modifier *
+                </div>
+                <div style={{ position: 'relative', marginBottom: '8px' }}>
+                  <Search size={14} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <input
+                    type="text"
+                    value={editDocSearch}
+                    onChange={(e) => setEditDocSearch(e.target.value)}
+                    placeholder="Rechercher par référence (ex: FR-SEC0001) ou titre..."
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      padding: '8px 12px 8px 32px',
+                      borderRadius: '9px',
+                      border: '1.5px solid #CFE3F0',
+                      fontSize: '13px',
+                      color: '#1B4565',
+                    }}
+                  />
+                </div>
+                <div
+                  style={{
+                    maxHeight: '165px',
+                    overflowY: 'auto',
+                    border: '1px solid #DCEBF5',
+                    borderRadius: '10px',
+                    backgroundColor: '#FAFDFF',
+                  }}
+                >
+                  {filteredEditCandidates.map((d) => {
+                    const selected = d.id === selectedEditDocId;
+                    return (
+                      <div
+                        key={d.id}
+                        onClick={() => handleSelectDocForEdit(d)}
+                        style={{
+                          padding: '9px 12px',
+                          cursor: 'pointer',
+                          borderBottom: '1px solid #EEF5FA',
+                          backgroundColor: selected ? '#FFF4EB' : 'transparent',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                        }}
+                      >
+                        <div>
+                          <span style={{ fontFamily: "'Ruda', sans-serif", fontWeight: 900, color: '#1B4565', marginRight: '8px' }}>
+                            {d.reference}
+                          </span>
+                          <span style={{ fontWeight: 700, color: '#1B4565', fontSize: '12.5px' }}>{d.titre}</span>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            backgroundColor: selected ? '#D66927' : '#EBF6FC',
+                            color: selected ? '#FFFFFF' : '#1B4565',
+                          }}
+                        >
+                          Ind. {d.indice}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {filteredEditCandidates.length === 0 && (
+                    <div style={{ padding: '14px', textAlign: 'center', fontSize: '12px', color: '#64748B' }}>
+                      Aucun document trouvé.
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {selectedEditDoc && (
+                <>
+                  {/* Étape 3 : Date, Nouvel indice, Modification apportée */}
+                  <section>
+                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '8px' }}>
+                      Étape 3 · Renseigner la modification
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '10px' }}>
+                      <label style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
+                        Date de modification
+                        <input
+                          type="date"
+                          required
+                          value={editDate}
+                          onChange={(e) => setEditDate(e.target.value)}
+                          style={{
+                            width: '100%',
+                            boxSizing: 'border-box',
+                            marginTop: '4px',
+                            padding: '8px 10px',
+                            borderRadius: '9px',
+                            border: '1.5px solid #CFE3F0',
+                            fontSize: '13px',
+                            color: '#1B4565',
+                          }}
+                        />
+                      </label>
+                      <label style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
+                        Nouvel indice (actuel : {selectedEditDoc.indice})
+                        <input
+                          type="text"
+                          required
+                          maxLength={10}
+                          value={editIndice}
+                          onChange={(e) => setEditIndice(e.target.value)}
+                          style={{
+                            width: '100%',
+                            boxSizing: 'border-box',
+                            marginTop: '4px',
+                            padding: '8px 10px',
+                            borderRadius: '9px',
+                            border: '1.5px solid #FED7AA',
+                            backgroundColor: '#FFFBF7',
+                            fontSize: '13px',
+                            fontWeight: 900,
+                            color: '#D66927',
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <label style={{ fontSize: '12px', fontWeight: 700, color: '#4E7694' }}>
+                      Modification apportée * (sera indiquée dans l’e-mail d’alerte et l’historique)
+                      <textarea
+                        rows={3}
+                        required
+                        value={editChangeSummary}
+                        onChange={(e) => setEditChangeSummary(e.target.value)}
+                        placeholder="Ex : Mise à jour des numéros d'urgence et ajout du paragraphe EPI..."
+                        style={{
+                          width: '100%',
+                          boxSizing: 'border-box',
+                          marginTop: '4px',
+                          padding: '9px 11px',
+                          borderRadius: '9px',
+                          border: '1.5px solid #CFE3F0',
+                          fontSize: '13px',
+                          color: '#1B4565',
+                          fontFamily: 'inherit',
+                        }}
+                      />
+                    </label>
+                  </section>
+
+                  {/* Étape 4 : Nouveau fichier PDF */}
+                  <section>
+                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '6px' }}>
+                      Étape 4 · Nouveau fichier PDF *
+                    </div>
+                    <input
+                      ref={editFileInputRef}
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        if (f) setEditPdfFile(f);
+                      }}
+                    />
+                    <div
+                      onClick={() => editFileInputRef.current?.click()}
+                      style={{
+                        border: `2px dashed ${editPdfFile ? '#10B981' : '#FDBA74'}`,
+                        backgroundColor: editPdfFile ? '#ECFDF5' : '#FFFBF7',
+                        borderRadius: '12px',
+                        padding: '13px 15px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '10px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <Upload size={18} color={editPdfFile ? '#047857' : '#D66927'} />
+                        <div>
+                          <div style={{ fontSize: '13px', fontWeight: 800, color: '#1B4565' }}>
+                            {editPdfFile ? editPdfFile.name : 'Sélectionner le nouveau PDF révisé'}
+                          </div>
+                          <div style={{ fontSize: '11.5px', color: '#4E7694', marginTop: '2px' }}>
+                            Sera renommé : {sanitizeFileName(selectedEditDoc.fullName)} Ind.{editIndice || 'B'}.pdf (l’ancienne version reste archivée)
+                          </div>
+                        </div>
+                      </div>
+                      <span style={{ padding: '5px 11px', borderRadius: '8px', backgroundColor: '#FFFFFF', border: '1px solid #CFE3F0', fontSize: '12px', fontWeight: 800 }}>
+                        {editPdfFile ? 'Changer' : 'Parcourir'}
+                      </span>
+                    </div>
+                  </section>
+
+                  {/* Étape 5 : Alerte destinataires */}
+                  <section>
+                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '6px' }}>
+                      Étape 5 · Services alertés par mail
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {DIFFUSION_SERVICES.map((sv) => {
+                        const checked = editTargetServices.includes(sv);
+                        return (
+                          <button
+                            key={sv}
+                            type="button"
+                            onClick={() => toggleServiceSelection(editTargetServices, setEditTargetServices, sv)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '6px 10px',
+                              borderRadius: '8px',
+                              border: `1.5px solid ${checked ? '#D66927' : '#DCEBF5'}`,
+                              backgroundColor: checked ? '#FFF4EB' : '#FFFFFF',
+                              color: '#1B4565',
+                              fontSize: '12px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {checked && <Check size={12} color="#D66927" strokeWidth={3} />}
+                            {sv}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div style={{ marginTop: '8px', fontSize: '11.5px', color: '#3989B7', backgroundColor: '#F8FBFE', padding: '8px 11px', borderRadius: '8px', border: '1px solid #DCEBF5' }}>
+                      <Mail size={13} style={{ verticalAlign: '-2px', marginRight: '5px' }} />
+                      <strong>{editRecipientEmails.length} destinataire(s) :</strong>{' '}
+                      {editRecipientEmails.length > 0 ? editRecipientEmails.join(', ') : 'Aucun'}
+                    </div>
+                  </section>
+                </>
+              )}
+            </div>
+
+            <div style={{ padding: '14px 22px', borderTop: '1px solid #E2EEF6', backgroundColor: '#F8FBFE', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button
+                type="button"
+                disabled={submittingEdit}
+                onClick={() => setShowEditModal(false)}
+                style={{ padding: '9px 16px', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '13px', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={submittingEdit || !selectedEditDoc}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  padding: '10px 20px',
+                  borderRadius: '10px',
+                  border: 'none',
+                  backgroundColor: '#D66927',
+                  color: '#FFFFFF',
+                  fontFamily: "'Ruda', sans-serif",
+                  fontSize: '13.5px',
+                  fontWeight: 900,
+                  cursor: submittingEdit || !selectedEditDoc ? 'not-allowed' : 'pointer',
+                  opacity: !selectedEditDoc ? 0.5 : 1,
+                }}
+              >
+                <Send size={15} />
+                {submittingEdit ? 'Mise à jour & alerte...' : 'Enregistrer la révision & alerter'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODALE DÉTAIL : HISTORIQUE DES RÉVISIONS & TRADUCTIONS (SECTION 10)   */}
+      {/* ===================================================================== */}
+      {detailDoc && (
+        <div
+          onClick={() => setDetailDocId(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(3px)',
+            zIndex: 400,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '760px',
+              maxHeight: '88vh',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              boxShadow: '0 24px 64px rgba(15, 23, 42, 0.28)',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+            }}
+          >
+            <div style={{ padding: '16px 22px', backgroundColor: '#1B4565', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+              <div>
+                <div style={{ fontFamily: "'Ruda', sans-serif", fontSize: '16.5px', fontWeight: 900 }}>
+                  {detailDoc.fullName}
+                </div>
+                <div style={{ fontSize: '12px', color: 'rgba(255,255,255,0.84)', marginTop: '2px' }}>
+                  Indice actif : <strong>{detailDoc.indice}</strong> · {getDocTypeMeta(detailDoc.typeCode).label} · {getDocServiceMeta(detailDoc.serviceCode).label}
+                </div>
+              </div>
+              <button type="button" onClick={() => setDetailDocId(null)} style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}>
+                <X size={20} />
+              </button>
+            </div>
+
+            <div style={{ padding: '10px 22px', borderBottom: '1px solid #E2EEF6', backgroundColor: '#F8FBFE', display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setDetailSubTab('history')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '7px 14px',
+                  borderRadius: '9px',
+                  border: 'none',
+                  backgroundColor: detailSubTab === 'history' ? '#1B4565' : '#EBF6FC',
+                  color: detailSubTab === 'history' ? '#FFFFFF' : '#1B4565',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                <History size={14} /> Historique & Versions PDF ({detailDoc.pdfFiles.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDetailSubTab('translations')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '7px 14px',
+                  borderRadius: '9px',
+                  border: 'none',
+                  backgroundColor: detailSubTab === 'translations' ? '#047857' : '#ECFDF5',
+                  color: detailSubTab === 'translations' ? '#FFFFFF' : '#047857',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                <Languages size={14} /> Traductions ({detailDoc.translationFiles.length})
+              </button>
+            </div>
+
+            <div style={{ padding: '18px 22px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {detailSubTab === 'history' ? (
+                <>
+                  <div>
+                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '8px' }}>
+                      Fichiers PDF (version active + archives)
+                    </div>
+                    {detailDoc.pdfFiles.length === 0 ? (
+                      <div style={{ fontSize: '12.5px', color: '#64748B' }}>Aucun fichier PDF attaché.</div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                        {detailDoc.pdfFiles.map((f, idx) => (
+                          <div
+                            key={f.id}
+                            style={{
+                              padding: '10px 13px',
+                              borderRadius: '10px',
+                              border: `1.5px solid ${idx === 0 ? '#39A9DC' : '#E2EEF6'}`,
+                              backgroundColor: idx === 0 ? '#EBF6FC' : '#F8FBFE',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '10px',
+                            }}
+                          >
+                            <div>
+                              <span
+                                style={{
+                                  fontSize: '10.5px',
+                                  fontWeight: 800,
+                                  padding: '2px 7px',
+                                  borderRadius: '999px',
+                                  backgroundColor: idx === 0 ? '#39A9DC' : '#CBD5E1',
+                                  color: idx === 0 ? '#FFFFFF' : '#334155',
+                                  marginRight: '8px',
+                                }}
+                              >
+                                {idx === 0 ? `ACTIF · Ind. ${detailDoc.indice}` : 'ARCHIVE'}
+                              </span>
+                              <strong style={{ fontSize: '12.5px', color: '#1B4565' }}>{f.name}</strong>
+                            </div>
+                            {f.url && (
+                              <a
+                                href={f.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{ fontSize: '12px', fontWeight: 800, color: '#3989B7', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                              >
+                                Ouvrir <ExternalLink size={12} />
+                              </a>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '8px' }}>
+                      Journal complet des créations & modifications
+                    </div>
+                    {detailDoc.updates.length === 0 ? (
+                      <div style={{ fontSize: '12.5px', color: '#64748B' }}>Aucune entrée d’historique enregistrée.</div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        {detailDoc.updates.map((u) => (
+                          <div
+                            key={u.id}
+                            style={{
+                              padding: '10px 13px',
+                              borderRadius: '10px',
+                              border: '1px solid #DCEBF5',
+                              backgroundColor: '#FFFFFF',
+                              fontSize: '12.5px',
+                              lineHeight: 1.55,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px', color: '#64748B', marginBottom: '4px' }}>
+                              <strong style={{ color: '#3989B7' }}>{u.creatorName}</strong>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <Clock size={11} /> {formatFrDate(u.createdAt)}
+                              </span>
+                            </div>
+                            <div style={{ whiteSpace: 'pre-wrap', color: '#1B4565' }}>{u.textBody}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                /* SECTION 10 : TRADUCTIONS MULTILINGUES */
+                <>
+                  <div>
+                    <div style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565', marginBottom: '8px' }}>
+                      Versions PDF traduites déjà disponibles
+                    </div>
+                    {detailDoc.translationFiles.length === 0 ? (
+                      <div style={{ fontSize: '12.5px', color: '#64748B', padding: '10px 12px', backgroundColor: '#F8FBFE', borderRadius: '9px', border: '1px solid #E2EEF6' }}>
+                        Aucune version traduite déposée pour l’instant.
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                        {detailDoc.translationFiles.map((tf) => (
+                          <div
+                            key={tf.id}
+                            style={{
+                              padding: '9px 13px',
+                              borderRadius: '10px',
+                              border: '1px solid #A7F3D0',
+                              backgroundColor: '#ECFDF5',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '10px',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <span style={{ fontSize: '11px', fontWeight: 900, padding: '2px 7px', borderRadius: '6px', backgroundColor: '#047857', color: '#FFFFFF' }}>
+                                {tf.langTag || 'TRAD'}
+                              </span>
+                              <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#1B4565' }}>{tf.name}</span>
+                            </div>
+                            {tf.url && (
+                              <a
+                                href={tf.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{ fontSize: '12px', fontWeight: 800, color: '#047857', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                              >
+                                Ouvrir PDF <ExternalLink size={12} />
+                              </a>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Choix langue cible */}
+                  <div style={{ padding: '14px 16px', borderRadius: '12px', backgroundColor: '#F8FBFE', border: '1px solid #DCEBF5', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                      <span style={{ fontSize: '12.5px', fontWeight: 900, color: '#1B4565' }}>
+                        Langue cible
+                      </span>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {TRANSLATION_LANGS.map((l) => (
+                          <button
+                            key={l.code}
+                            type="button"
+                            onClick={() => setTransLang(l.code)}
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: '8px',
+                              border: `1.5px solid ${transLang === l.code ? '#047857' : '#DCEBF5'}`,
+                              backgroundColor: transLang === l.code ? '#ECFDF5' : '#FFFFFF',
+                              color: '#1B4565',
+                              fontSize: '12px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {l.flag} {l.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Option A : Déposer directement un PDF traduit */}
+                    {!isViewerAccount && (
+                      <div style={{ paddingTop: '8px', borderTop: '1px dashed #CFE3F0' }}>
+                        <div style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '6px' }}>
+                          Option 1 · Déposer un PDF déjà traduit (renommé auto [{TRANSLATION_LANGS.find((l) => l.code === transLang)?.shortTag}])
+                        </div>
+                        <input
+                          ref={transFileInputRef}
+                          type="file"
+                          accept="application/pdf,.pdf"
+                          style={{ display: 'none' }}
+                          onChange={(e) => setTransUploadFile(e.target.files?.[0] || null)}
+                        />
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => transFileInputRef.current?.click()}
+                            style={{ padding: '7px 12px', borderRadius: '8px', border: '1px solid #CFE3F0', backgroundColor: '#FFFFFF', color: '#1B4565', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                          >
+                            {transUploadFile ? transUploadFile.name : 'Choisir un PDF traduit...'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!transUploadFile || uploadingTrans}
+                            onClick={() => void handleUploadTranslation()}
+                            style={{
+                              padding: '7px 14px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              backgroundColor: '#047857',
+                              color: '#FFFFFF',
+                              fontSize: '12px',
+                              fontWeight: 800,
+                              cursor: !transUploadFile || uploadingTrans ? 'not-allowed' : 'pointer',
+                              opacity: !transUploadFile ? 0.5 : 1,
+                            }}
+                          >
+                            {uploadingTrans ? 'Envoi...' : 'Attacher au document'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Option B : Traduction automatique + Fiche PDF traduite */}
+                    <div style={{ paddingTop: '8px', borderTop: '1px dashed #CFE3F0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565' }}>
+                        Option 2 · Traduire le contenu en 1 clic & générer une fiche PDF traduite Groupe Facility
+                      </div>
+                      <textarea
+                        rows={4}
+                        value={transSourceText}
+                        onChange={(e) => setTransSourceText(e.target.value)}
+                        placeholder="Collez ici les consignes ou le texte français du document à traduire..."
+                        style={{
+                          width: '100%',
+                          boxSizing: 'border-box',
+                          padding: '9px 11px',
+                          borderRadius: '9px',
+                          border: '1px solid #CFE3F0',
+                          fontSize: '12.5px',
+                          fontFamily: 'inherit',
+                          color: '#1B4565',
+                        }}
+                      />
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          disabled={translating}
+                          onClick={() => void handleRunAutoTranslate()}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '8px 14px',
+                            borderRadius: '9px',
+                            border: 'none',
+                            backgroundColor: '#39A9DC',
+                            color: '#FFFFFF',
+                            fontSize: '12.5px',
+                            fontWeight: 800,
+                            cursor: translating ? 'wait' : 'pointer',
+                          }}
+                        >
+                          <Languages size={14} />
+                          {translating
+                            ? 'Traduction en cours...'
+                            : `Traduire en ${TRANSLATION_LANGS.find((l) => l.code === transLang)?.label}`}
+                        </button>
+                        {(transResultTitle || transResultText) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openPrintableTranslatedSheet({
+                                doc: detailDoc,
+                                lang: TRANSLATION_LANGS.find((l) => l.code === transLang) || TRANSLATION_LANGS[0],
+                                translatedTitle: transResultTitle,
+                                translatedContent: transResultText,
+                              })
+                            }
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '8px 14px',
+                              borderRadius: '9px',
+                              border: 'none',
+                              backgroundColor: '#1B4565',
+                              color: '#FFFFFF',
+                              fontSize: '12.5px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Download size={14} /> Exporter fiche PDF traduite
+                          </button>
+                        )}
+                      </div>
+                      {(transResultTitle || transResultText) && (
+                        <div style={{ padding: '10px 12px', borderRadius: '9px', backgroundColor: '#FFFFFF', border: '1px solid #A7F3D0' }}>
+                          <div style={{ fontSize: '12px', fontWeight: 900, color: '#047857', marginBottom: '4px' }}>
+                            {transResultTitle}
+                          </div>
+                          <textarea
+                            rows={4}
+                            value={transResultText}
+                            onChange={(e) => setTransResultText(e.target.value)}
+                            style={{
+                              width: '100%',
+                              boxSizing: 'border-box',
+                              border: 'none',
+                              outline: 'none',
+                              fontSize: '12.5px',
+                              color: '#1B4565',
+                              fontFamily: 'inherit',
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

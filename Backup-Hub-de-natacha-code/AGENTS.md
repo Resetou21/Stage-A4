@@ -29,6 +29,7 @@ Il est chargé automatiquement à chaque session et pour chaque agent intervenan
 | **Hub Global (Portail Multi-Hubs — PROD)** | `Hub-Global-Facility` | `12725463` | `20500380` | `https://v298446e1525d36d3d322f957b4290909.cdn2.monday.app` |
 | **Hub Global (TEST / Recette)** | `Hub-Global-Facility` (`npm run deploy:test`) | `12906174` | `20993868` | `https://vbbad862eb2c1d8d8a932f2b363c3673c.cdn2.monday.app` |
 | **Hub BDESE & RH (intégré dans Hub Global)** | `Hub-Global-Facility` (`BdeseHubView.tsx`) | `12725463` / `12906174` | Natif | Espace privé `📊 BDESE & RH` (`8524206`) · Tableaux `5109854819` & `5109854823` |
+| **Base Documentaire (intégrée dans Hub Global — TEST)** | `Hub-Global-Facility` (`BaseDocHubView.tsx`) | `12906174` (TEST) | Natif | Espace ouvert `📚 Base Documentaire` (`8630329`) · Tableaux `5110609406` & `5110609410` |
 | **Hub Responsable de Secteur** (unifié toutes animatrices) | `Backup-Hub-de-natacha-code` | `12538620` | `19760498` | `https://v4f02898b5089caaa1aab8b5114da62ee.cdn2.monday.app` |
 | **ERP Parc Matériel** (Atelier / Parc Machines) | `ERP-Monday` | `12514584` | `20004306` | `https://vb0e51dbd8fbf57664b5ec275468cb683.cdn2.monday.app` |
 | **Hub Facturation & Flotte (Christine)** | `Hub-Christine` | `12742359` | `20267872` | `https://v22ee6623695ca4f24afdcef705ad37ad.cdn2.monday.app` |

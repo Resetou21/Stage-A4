@@ -107,6 +107,7 @@ import SalariesHubView from './components/SalariesHubView';
 import BdeseHubView from './components/BdeseHubView';
 import SanitaireHubView from './components/SanitaireHubView';
 import PlanActionHubView from './components/PlanActionHubView';
+import BaseDocHubView from './components/BaseDocHubView';
 import NewsHubView from './components/NewsHubView';
 import FinanceHubView from './components/FinanceHubView';
 import CommunicationStudioModal from './components/CommunicationStudioModal';
@@ -237,6 +238,7 @@ const VALID_VIEWS: ViewId[] = [
   'bdese_rh',
   'tournee_sanitaire',
   'plan_action',
+  'base_doc',
 ];
 
 const getInitialView = (): ViewId => {
@@ -1129,6 +1131,28 @@ export default function App() {
           title: "Plan d'Action Inter-Services",
           description: 'Qui fait quoi, pour quand, points 1-to-1 par interlocuteur & compte-rendu PDF',
           icon: Target,
+        },
+      ],
+    });
+
+    cards.push({
+      key: 'base_doc',
+      title: 'Base Documentaire',
+      description:
+        'Création, référencement automatique (TYPE-SERVICE0001), suivi des indices, diffusion par service, bibliothèque PDF & traductions.',
+      image: './images/hub-communication.jpg',
+      accentColor: '#39A9DC',
+      bgLight: '#EBF6FC',
+      badge: 'Nouveau',
+      menuLabel: 'Base Documentaire',
+      defaultView: 'base_doc',
+      icon: BookOpen,
+      items: [
+        {
+          id: 'base_doc',
+          title: 'Base Documentaire (PDF & Indices)',
+          description: 'Procédures, instructions, formulaires, fiches réflexes, causeries & diffusion mail',
+          icon: BookOpen,
         },
       ],
     });
@@ -2050,6 +2074,7 @@ export default function App() {
     if (v === 'comm_interne') return 'Communication Interne';
     if (v === 'tournee_sanitaire') return 'Tournée Sanitaire';
     if (v === 'plan_action') return "Plan d'Action Inter-Services";
+    if (v === 'base_doc') return 'Base Documentaire';
     for (const card of allHubCards) {
       const found = card.items.find((it) => it.id === v);
       if (found) return found.title;
@@ -3401,6 +3426,7 @@ export default function App() {
                             : 'BDESE & RH',
                       bdese: 'BDESE',
                       plan_action: "Plan d'Action",
+                      base_doc: 'Base Doc.',
                       tournee_sanitaire: 'Sanitaires',
                     };
                     const shortName =
@@ -4557,6 +4583,18 @@ export default function App() {
             <PlanActionHubView
               monday={monday}
               userId={userId}
+              userName={userName || firstName}
+              userEmail={userEmail}
+              isAdmin={isAdmin}
+              isViewerAccount={isViewerAccount}
+            />
+          </div>
+        )}
+
+        {currentView === 'base_doc' && (
+          <div className="hub-view-container" style={{ padding: '16px 24px', maxWidth: '1440px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
+            <BaseDocHubView
+              monday={monday}
               userName={userName || firstName}
               userEmail={userEmail}
               isAdmin={isAdmin}

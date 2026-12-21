@@ -59,10 +59,18 @@ export interface SendBrevoTemplateEmailResult {
   messageId: string;
 }
 
+const RETRYABLE_BREVO_HTTP_STATUSES = new Set([429, 502, 503, 504]);
+
+export function isRetryableBrevoStatus(status: number): boolean {
+  return RETRYABLE_BREVO_HTTP_STATUSES.has(status);
+}
+
 /**
  * Envoie un e-mail via l'API Transactionnelle Brevo (POST /v3/smtp/email).
  * Ne crée/pousse JAMAIS le destinataire dans les contacts Brevo (respecte la limite des 500 contacts Starter).
  * Embarque systématiquement les tags ["board:<boardId>", "item:<itemId>"] pour le routage webhook sans BDD.
+ * Effectue 1 retry automatique (800 ms) uniquement sur erreur transitoire explicite (429 / 502 / 503 / 504)
+ * où Brevo a garanti ne pas avoir accepté l'envoi (zéro risque de doublon).
  */
 export async function sendTransactionalTemplateEmail(
   input: SendBrevoTemplateEmailInput
@@ -103,15 +111,41 @@ export async function sendTransactionalTemplateEmail(
     ...(input.attachment && input.attachment.length > 0 ? { attachment: input.attachment } : {}),
   };
 
-  const response = await fetch(`${BREVO_API_BASE}/smtp/email`, {
+  const payloadJson = JSON.stringify(payload);
+  let response = await fetch(`${BREVO_API_BASE}/smtp/email`, {
     method: 'POST',
     headers: {
       accept: 'application/json',
       'content-type': 'application/json',
       'api-key': apiKey,
     },
-    body: JSON.stringify(payload),
+    body: payloadJson,
   });
+
+  if (!response.ok && isRetryableBrevoStatus(response.status)) {
+    const retryAfterRaw = Number(response.headers?.get?.('retry-after'));
+    const waitMs =
+      Number.isFinite(retryAfterRaw) && retryAfterRaw >= 0
+        ? Math.min(3_000, Math.round(retryAfterRaw * 1_000))
+        : 800;
+    logger.warn('Brevo HTTP transitoire sur /smtp/email — 1 tentative de relance sûre', {
+      status: response.status,
+      waitMs,
+      templateId: input.templateId,
+    });
+    if (waitMs > 0) {
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+    response = await fetch(`${BREVO_API_BASE}/smtp/email`, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        'api-key': apiKey,
+      },
+      body: payloadJson,
+    });
+  }
 
   if (!response.ok) {
     let errorDetail = `HTTP ${response.status}`;
@@ -1323,27 +1357,44 @@ export async function listBrevoEmailCampaigns(forceRefresh = false): Promise<Bre
 // SYNCHRO BLACKLIST BREVO + ÉVÉNEMENTS PAR TAG DE CAMPAGNE (2 500+ ÉVÉNEMENTS)
 // ============================================================================
 
-let brevoBlacklistCache: { ts: number; emails: Set<string> } | null = null;
-let brevoBlacklistInflight: Promise<Set<string>> | null = null;
-const BREVO_BLACKLIST_TTL_MS = 5 * 60 * 1000;
+export interface BrevoBlockedContactEntry {
+  email: string;
+  reason: 'unsubscribed' | 'hard_bounce';
+  at: string;
+}
+
+let brevoBlockedCache: { ts: number; entries: Map<string, BrevoBlockedContactEntry> } | null = null;
+let brevoBlockedInflight: Promise<Map<string, BrevoBlockedContactEntry>> | null = null;
+const BREVO_BLACKLIST_TTL_MS = 60_000;
+
+export function invalidateBrevoBlacklistCache(): void {
+  brevoBlockedCache = null;
+}
 
 /**
- * Récupère l'ensemble des adresses déjà désabonnées / blacklistées dans Brevo (`emailBlacklisted: true`)
- * afin de ne JAMAIS renvoyer un e-mail via l'API transactionnelle à un contact déjà désinscrit (RGPD).
+ * Récupère l'ensemble des adresses bloquées dans Brevo en fusionnant :
+ * 1) `/v3/contacts` (`emailBlacklisted: true` -> désabonné RGPD)
+ * 2) `/v3/smtp/blockedContacts` (hard bounces et désinscriptions transactionnelles, y compris clients hors base Contacts Brevo)
+ * Conserve la distinction exacte `unsubscribed` vs `hard_bounce` pour ne jamais fausser les stats.
  */
-export async function fetchBrevoBlacklistedEmails(forceRefresh = false): Promise<Set<string>> {
-  if (!forceRefresh && brevoBlacklistCache && Date.now() - brevoBlacklistCache.ts < BREVO_BLACKLIST_TTL_MS) {
-    return brevoBlacklistCache.emails;
+export async function fetchBrevoBlockedEntries(
+  forceRefresh = false
+): Promise<Map<string, BrevoBlockedContactEntry>> {
+  if (!forceRefresh && brevoBlockedCache && Date.now() - brevoBlockedCache.ts < BREVO_BLACKLIST_TTL_MS) {
+    return brevoBlockedCache.entries;
   }
-  if (!forceRefresh && brevoBlacklistInflight) {
-    return brevoBlacklistInflight;
+  if (!forceRefresh && brevoBlockedInflight) {
+    return brevoBlockedInflight;
   }
-  const run = (async (): Promise<Set<string>> => {
+  const run = (async (): Promise<Map<string, BrevoBlockedContactEntry>> => {
     const apiKey = getSecret('BREVO_API_KEY');
     const headers = { accept: 'application/json', 'api-key': apiKey };
-    const result = new Set<string>();
+    const result = new Map<string, BrevoBlockedContactEntry>();
+    let contactsOk = false;
+    let smtpBlockedOk = false;
 
     try {
+      // 1. Contacts marketing blacklistés (`emailBlacklisted: true`)
       let offset = 0;
       const limit = 500;
       for (let page = 0; page < 10; page++) {
@@ -1352,38 +1403,109 @@ export async function fetchBrevoBlacklistedEmails(forceRefresh = false): Promise
           headers,
         });
         if (!res.ok) break;
+        contactsOk = true;
         const json = (await res.json()) as {
-          contacts?: Array<{ email?: string | null; emailBlacklisted?: boolean }>;
+          contacts?: Array<{ email?: string | null; emailBlacklisted?: boolean; modifiedAt?: string }>;
         };
         const rows = json.contacts || [];
         for (const c of rows) {
           if (c.emailBlacklisted === true && typeof c.email === 'string' && c.email.includes('@')) {
-            result.add(c.email.trim().toLowerCase());
+            const email = c.email.trim().toLowerCase();
+            result.set(email, {
+              email,
+              reason: 'unsubscribed',
+              at: String(c.modifiedAt || 'brevo-blacklist'),
+            });
           }
         }
         if (rows.length < limit) break;
         offset += limit;
       }
-      brevoBlacklistCache = { ts: Date.now(), emails: result };
-      return result;
+
+      // 2. Contacts bloqués côté SMTP transactionnel (hard bounces + unsubscribes transactionnels, max limit=100 sur Brevo)
+      let smtpOffset = 0;
+      const smtpLimit = 100;
+      for (let page = 0; page < 10; page++) {
+        const res = await fetch(
+          `${BREVO_API_BASE}/smtp/blockedContacts?limit=${smtpLimit}&offset=${smtpOffset}`,
+          {
+            method: 'GET',
+            headers,
+          }
+        );
+        if (!res.ok) break;
+        smtpBlockedOk = true;
+        const json = (await res.json()) as {
+          contacts?: Array<{
+            email?: string | null;
+            blockedAt?: string;
+            reason?: string | { code?: string; message?: string };
+          }>;
+        };
+        const rows = json.contacts || [];
+        for (const c of rows) {
+          if (typeof c.email !== 'string' || !c.email.includes('@')) continue;
+          const email = c.email.trim().toLowerCase();
+          const rawReason =
+            typeof c.reason === 'string'
+              ? c.reason
+              : String(c.reason?.code || c.reason?.message || '');
+          const isUnsub = /unsub|spam|complaint|admin/i.test(rawReason);
+          const mappedReason: 'unsubscribed' | 'hard_bounce' = isUnsub ? 'unsubscribed' : 'hard_bounce';
+          const prev = result.get(email);
+          // Ne jamais rétrograder un désabonnement RGPD en hard_bounce
+          if (!prev || (prev.reason !== 'unsubscribed' && mappedReason === 'unsubscribed')) {
+            result.set(email, {
+              email,
+              reason: mappedReason,
+              at: String(c.blockedAt || 'brevo-smtp-blocked'),
+            });
+          }
+        }
+        if (rows.length < smtpLimit) break;
+        smtpOffset += smtpLimit;
+      }
+
+      // Si l'un des deux endpoints a échoué temporairement (ex: 429), on conserve les entrées du cache précédent
+      if ((!contactsOk || !smtpBlockedOk) && brevoBlockedCache?.entries) {
+        for (const [email, entry] of brevoBlockedCache.entries.entries()) {
+          if (!result.has(email)) {
+            result.set(email, entry);
+          }
+        }
+      }
+
+      if (contactsOk || smtpBlockedOk) {
+        brevoBlockedCache = { ts: Date.now(), entries: result };
+      }
+      return contactsOk || smtpBlockedOk ? result : brevoBlockedCache?.entries || result;
     } catch (err) {
       logger.warn('Impossible de synchroniser la blacklist Brevo', {
         error: err instanceof Error ? err.message : 'unknown',
       });
-      return brevoBlacklistCache?.emails || result;
+      return brevoBlockedCache?.entries || result;
     }
   })().finally(() => {
-    if (brevoBlacklistInflight === run) brevoBlacklistInflight = null;
+    if (brevoBlockedInflight === run) brevoBlockedInflight = null;
   });
 
-  if (!forceRefresh) brevoBlacklistInflight = run;
+  if (!forceRefresh) brevoBlockedInflight = run;
   return run;
+}
+
+/**
+ * Compatibilité ascendante : retourne l'ensemble des adresses bloquées/désabonnées Brevo.
+ */
+export async function fetchBrevoBlacklistedEmails(forceRefresh = false): Promise<Set<string>> {
+  const entries = await fetchBrevoBlockedEntries(forceRefresh);
+  return new Set(entries.keys());
 }
 
 export interface BrevoCampaignTagEventsResult {
   byMessageId: Record<string, BrevoMessageTrackingSummary>;
   byEmail: Record<string, BrevoMessageTrackingSummary>;
   sentEmails: Set<string>;
+  sentByStep: Record<string, Set<string>>;
 }
 
 const campaignEventsCache = new Map<string, { ts: number; data: BrevoCampaignTagEventsResult }>();
@@ -1399,7 +1521,7 @@ export function invalidateCampaignEventsCache(campaignId?: string): void {
 }
 
 function createEmptyTagEventsResult(): BrevoCampaignTagEventsResult {
-  return { byMessageId: {}, byEmail: {}, sentEmails: new Set<string>() };
+  return { byMessageId: {}, byEmail: {}, sentEmails: new Set<string>(), sentByStep: {} };
 }
 
 function applyEventToTrackingSummary(
@@ -1536,6 +1658,13 @@ export async function fetchBrevoCampaignEventsByTag(
           const linkStr = String(ev.link || '');
 
           result.sentEmails.add(email);
+          const stepTagMatches = String(ev.tag || '').matchAll(/(?:^|[,;|\s"\[\]])step:([^,;|\s"\[\]]+)/gi);
+          for (const sm of stepTagMatches) {
+            const sidKey = String(sm[1] || '').trim().toLowerCase();
+            if (!sidKey) continue;
+            if (!result.sentByStep[sidKey]) result.sentByStep[sidKey] = new Set<string>();
+            result.sentByStep[sidKey].add(email);
+          }
 
           if (msgId) {
             if (!result.byMessageId[msgId]) {
