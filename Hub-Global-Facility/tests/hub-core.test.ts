@@ -304,31 +304,38 @@ test('RH cascade sync normalizes inverted names, strips birth year (RGPD), and k
 test('pdfVisualLayout merges paragraphs without crossing columns/bullets and computes readable ink color', () => {
   assert.equal(shouldSkipPdfBlockTranslation('PR-QUA0001'), true);
   assert.equal(shouldSkipPdfBlockTranslation('21/12/2026'), true);
+  assert.equal(shouldSkipPdfBlockTranslation('page 2/8'), true);
   assert.equal(shouldSkipPdfBlockTranslation('GROUPE FACILITY'), true);
   assert.equal(shouldSkipPdfBlockTranslation('Porter des gants de protection'), false);
 
   // Deux colonnes sur la même ligne ne doivent jamais être fusionnées ensemble
+  // + un paragraphe avec alinéa français en 1re ligne doit fusionner proprement et rester aligné à gauche
   const lines = groupSpansToLines([
     { str: 'Consigne ', x: 40, y: 120, width: 65, height: 14, fontSize: 12, isBold: true },
     { str: 'sécurité', x: 108, y: 120, width: 55, height: 14, fontSize: 12, isBold: true },
     { str: 'Colonne droite', x: 340, y: 120, width: 95, height: 14, fontSize: 12, isBold: false },
-    { str: 'Toujours porter', x: 40, y: 150, width: 100, height: 12, fontSize: 12, isBold: false },
-    { str: 'des gants adaptés.', x: 40, y: 166, width: 110, height: 12, fontSize: 12, isBold: false },
-    { str: '• Rincer à l’eau claire', x: 40, y: 184, width: 140, height: 12, fontSize: 12, isBold: false },
+    { str: 'Ce guide présente la structure', x: 115, y: 150, width: 410, height: 12, fontSize: 12, isBold: false },
+    { str: 'd’un rapport complet.', x: 75, y: 168, width: 450, height: 12, fontSize: 12, isBold: false },
+    { str: '• Rincer à l’eau claire', x: 75, y: 190, width: 140, height: 12, fontSize: 12, isBold: false },
   ]);
   assert.equal(lines.length, 5);
   assert.equal(lines[0].text, 'Consigne sécurité');
   assert.equal(lines[1].text, 'Colonne droite');
 
   const blocks = groupLinesToBlocks(lines, 600);
-  // Titre gras séparé + Colonne droite séparée + Paragraphe 2 lignes fusionné + Puce séparée = 4 blocs
   assert.equal(blocks.length, 4);
-  assert.equal(blocks.some((b) => b.text === 'Toujours porter des gants adaptés.'), true);
+  const para = blocks.find((b) => b.text === 'Ce guide présente la structure d’un rapport complet.');
+  assert.ok(para);
+  assert.equal(para?.isCentered, false);
   assert.equal(blocks.some((b) => b.text === '• Rincer à l’eau claire'), true);
 
-  // Couleur de fond bleu Facility -> texte blanc ; fond blanc -> texte foncé
+  // Couleur de fond bleu Facility -> texte blanc ; encre noire entourée de gris anti-aliasing -> reste noire !
   const darkBg = pickMedianRgb([[27, 69, 101], [27, 69, 101], [255, 255, 255]]);
   assert.deepEqual(darkBg, [27, 69, 101]);
   assert.deepEqual(chooseReadableTextColor(darkBg, []), [255, 255, 255]);
-  assert.deepEqual(chooseReadableTextColor([255, 255, 255], []), [27, 69, 101]);
+  const antiAliasedBlack = chooseReadableTextColor([255, 255, 255], [
+    [170, 170, 170], [160, 160, 160], [150, 150, 150], [140, 140, 140], [130, 130, 130], [120, 120, 120],
+    [10, 10, 10], [5, 5, 5], [0, 0, 0], [0, 0, 0],
+  ]);
+  assert.ok(antiAliasedBlack[0] <= 15 && antiAliasedBlack[1] <= 15 && antiAliasedBlack[2] <= 15);
 });

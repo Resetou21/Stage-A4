@@ -568,23 +568,24 @@ test('buildPlanActionRecapHtml renders Group/1-to-1 recap cleanly, Outlook-safe 
   assert.ok(!html.includes('<urgent>'));
 });
 
-test('translateBatchTexts preserves refs/brands, deduplicates blocks, and falls back 1-by-1 if separator is altered', async () => {
+test('translateBatchTexts preserves refs/brands/pagination, deduplicates blocks, and falls back 1-by-1 if newline alignment breaks', async () => {
   assert.equal(isNonTranslatableSegment('PR-QUA0001'), true);
   assert.equal(isNonTranslatableSegment('21/12/2026'), true);
+  assert.equal(isNonTranslatableSegment('page 2/8'), true);
   assert.equal(isNonTranslatableSegment('GROUPE FACILITY'), true);
   assert.equal(isNonTranslatableSegment('Porter des gants de protection'), false);
 
   let calls = 0;
-  // Cas 1 : batch §§§ propre avec dédoublonnage
+  // Cas 1 : batch \n propre avec dédoublonnage
   const out1 = await translateBatchTexts(
-    ['PR-QUA0001', 'Porter des gants', 'Porter des gants', 'Rincer immédiatement', '21/12/2026'],
+    ['PR-QUA0001', 'Porter des gants', 'Porter des gants', 'Rincer immédiatement', 'page 2/8'],
     'en',
     async (chunk) => {
       calls++;
       return chunk
-        .split('\n§§§\n')
+        .split('\n')
         .map((s) => `[EN] ${s}`)
-        .join('\n§§§\n');
+        .join('\n');
     }
   );
   assert.equal(calls, 1);
@@ -593,14 +594,14 @@ test('translateBatchTexts preserves refs/brands, deduplicates blocks, and falls 
     '[EN] Porter des gants',
     '[EN] Porter des gants',
     '[EN] Rincer immédiatement',
-    '21/12/2026',
+    'page 2/8',
   ]);
 
-  // Cas 2 : séparateur altéré -> repli automatique 1-par-1 sans jamais décaler les blocs
+  // Cas 2 : nombre de lignes altéré -> repli automatique 1-par-1 sans jamais décaler les blocs
   let fallbackCalls = 0;
   const out2 = await translateBatchTexts(['Ligne A', 'Ligne B', 'Ligne C'], 'ar', async (chunk) => {
     fallbackCalls++;
-    if (chunk.includes('§§§')) return 'CORRUPTED_NO_SEPARATOR';
+    if (chunk.includes('\n')) return 'SINGLE_MERGED_LINE';
     return `[AR] ${chunk}`;
   });
   assert.equal(fallbackCalls, 4); // 1 batch échoué + 3 replis individuels

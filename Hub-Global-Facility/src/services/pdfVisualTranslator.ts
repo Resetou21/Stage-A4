@@ -260,35 +260,79 @@ async function fetchOriginalPdfBytes(input: {
   return new Uint8Array(await resp.arrayBuffer());
 }
 
-async function translateBlocksBatch(texts: string[], targetLang: string): Promise<string[]> {
+async function translateBlocksBatch(
+  texts: string[],
+  targetLang: string,
+  onBatchProgress?: (done: number, total: number) => void
+): Promise<string[]> {
   if (texts.length === 0) return [];
 
-  // 1. Priorité au Bridge /api/docs/translate-batch (alignement 1-à-1 garanti + dédoublonnage)
-  try {
-    const resp = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/docs/translate-batch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ texts, targetLang }),
-    });
-    if (resp.ok) {
-      const json = await resp.json();
-      if (json?.ok && Array.isArray(json.translations) && json.translations.length === texts.length) {
-        return json.translations.map((t: unknown, i: number) => String(t || texts[i]));
+  // Découpe en sous-lots de 45 blocs envoyés au Bridge pour afficher une progression fluide (jamais bloqué à 58 %)
+  const BRIDGE_BATCH_SIZE = 45;
+  const results = new Array<string>(texts.length);
+  let bridgeOk = true;
+
+  for (let start = 0; start < texts.length; start += BRIDGE_BATCH_SIZE) {
+    const slice = texts.slice(start, start + BRIDGE_BATCH_SIZE);
+    try {
+      const resp = await bridgeFetch(`${BREVO_BRIDGE_URL}/api/docs/translate-batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ texts: slice, targetLang }),
+      });
+      if (!resp.ok) {
+        bridgeOk = false;
+        break;
       }
+      const json = await resp.json();
+      if (!json?.ok || !Array.isArray(json.translations) || json.translations.length !== slice.length) {
+        bridgeOk = false;
+        break;
+      }
+      slice.forEach((orig, idx) => {
+        results[start + idx] = String(json.translations[idx] || orig);
+      });
+      onBatchProgress?.(Math.min(texts.length, start + slice.length), texts.length);
+    } catch {
+      bridgeOk = false;
+      break;
     }
-  } catch {
-    // Repli navigateur ci-dessous
   }
 
-  // 2. Repli direct navigateur (si Bridge indisponible)
-  const out: string[] = [];
-  for (const txt of texts) {
+  if (bridgeOk) return results;
+
+  // 2. Repli direct navigateur en paquets rapides (12 lignes/requête, jamais 1 par 1 lent)
+  const out = [...texts];
+  const LOCAL_BATCH = 12;
+  for (let start = 0; start < texts.length; start += LOCAL_BATCH) {
+    const slice = texts.slice(start, start + LOCAL_BATCH);
     try {
-      const r = await translateDocumentText('', txt, targetLang as TranslationLangOption['code']);
-      out.push(r.translatedContent || txt);
+      const joined = slice.map((s) => s.replace(/\r?\n+/g, ' ').trim()).join('\n');
+      const r = await translateDocumentText('', joined, targetLang as TranslationLangOption['code']);
+      const parts = (r.translatedContent || '')
+        .split(/\r?\n/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length === slice.length) {
+        slice.forEach((_, idx) => {
+          out[start + idx] = parts[idx];
+        });
+      } else {
+        await Promise.all(
+          slice.map(async (txt, idx) => {
+            try {
+              const one = await translateDocumentText('', txt, targetLang as TranslationLangOption['code']);
+              out[start + idx] = one.translatedContent || txt;
+            } catch {
+              out[start + idx] = txt;
+            }
+          })
+        );
+      }
     } catch {
-      out.push(txt);
+      // conserve le texte d'origine en cas d'erreur réseau
     }
+    onBatchProgress?.(Math.min(texts.length, start + slice.length), texts.length);
   }
   return out;
 }
@@ -450,10 +494,17 @@ export async function translatePdfVisuallyInPlace(input: {
     }
 
     report(
-      `3/4 · Traduction gratuite vers ${input.lang.label} (${allTextsToTranslate.length} zones)…`,
-      58
+      `3/4 · Traduction gratuite vers ${input.lang.label} (0/${allTextsToTranslate.length} zones)…`,
+      54
     );
-    const translations = await translateBlocksBatch(allTextsToTranslate, input.lang.code);
+    const translations = await translateBlocksBatch(
+      allTextsToTranslate,
+      input.lang.code,
+      (done, total) => {
+        const pct = 54 + Math.round((done / Math.max(1, total)) * 24);
+        report(`3/4 · Traduction gratuite vers ${input.lang.label} (${done}/${total} zones)…`, pct);
+      }
+    );
 
     // Applique les traductions visuellement sur chaque page
     const translatedGrid: string[][] = preparedPages.map((pp) =>
@@ -480,8 +531,8 @@ export async function translatePdfVisuallyInPlace(input: {
         // 1. Efface proprement le texte français avec la vraie couleur de fond détectée
         ctx.save();
         ctx.fillStyle = rgbToCss(bgRgb);
-        const padX = 3;
-        const padY = 2;
+        const padX = 4;
+        const padY = 3;
         if (block.lines.length > 1) {
           // Efface d'abord la boîte du paragraphe, puis chaque ligne exacte pour éviter tout résidu
           ctx.fillRect(

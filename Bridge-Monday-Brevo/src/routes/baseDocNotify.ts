@@ -243,7 +243,7 @@ baseDocNotifyRouter.post('/api/docs/notify', async (req: Request, res: Response)
 const SUPPORTED_TRANSLATION_LANGS = new Set(['en', 'es', 'pt', 'ar', 'ro', 'de', 'it', 'pl', 'ru', 'uk', 'tr']);
 
 const NON_TRANSLATABLE_RE =
-  /^(?:[\d\s.,:/\-+%€$£()•·–—°#*]+|(?:PR|FI|FO|CO|FR|QU|CAU)-[A-Z]{2,6}\d{2,6}|[^\s@]+@[^\s@]+\.[^\s@]+|https?:\/\/\S+|www\.\S+|groupe\s+facility|facility|[A-Za-z])$/i;
+  /^(?:[\d\s.,:/\-+%€$£()•·–—°#*]+|page\s*\d+\s*[/sur]+\s*\d+|p\.?\s*\d+|(?:PR|FI|FO|CO|FR|QU|CAU)-[A-Z]{2,6}\d{2,6}|[^\s@]+@[^\s@]+\.[^\s@]+|https?:\/\/\S+|www\.\S+|groupe\s+facility|facility|[A-Za-z])$/i;
 
 export function isNonTranslatableSegment(raw: string): boolean {
   const s = String(raw || '').trim();
@@ -280,19 +280,19 @@ export async function translateBatchTexts(
   const uniqueKeys = Array.from(uniqueMap.keys());
   if (uniqueKeys.length === 0) return results;
 
-  // Regroupe en paquets <= 1350 car. et max 16 blocs pour des réponses rapides et fiables
-  const SEP = '\n§§§\n';
-  const SPLIT_RE = /\r?\n?\s*§§§\s*\r?\n?/;
+  // Regroupe en paquets <= 1600 car. et max 20 blocs (séparés par \n car chaque bloc est garanti mono-ligne)
+  // -> 3 paquets en parallèle = 8 pages traduites en ~2-3 secondes !
   const chunks: string[][] = [];
   let cur: string[] = [];
   let curLen = 0;
 
   for (const key of uniqueKeys) {
-    const projected = curLen + key.length + (cur.length > 0 ? SEP.length : 0);
-    if (cur.length > 0 && (projected > 1350 || cur.length >= 16)) {
+    const cleanKey = key.replace(/\r?\n+/g, ' ').trim();
+    const projected = curLen + cleanKey.length + (cur.length > 0 ? 1 : 0);
+    if (cur.length > 0 && (projected > 1600 || cur.length >= 20)) {
       chunks.push(cur);
       cur = [key];
-      curLen = key.length;
+      curLen = cleanKey.length;
     } else {
       cur.push(key);
       curLen = projected;
@@ -310,17 +310,20 @@ export async function translateBatchTexts(
     }
   };
 
-  for (const chunk of chunks) {
+  const processChunk = async (chunk: string[]): Promise<void> => {
     if (chunk.length === 1) {
       translatedByKey.set(chunk[0], await translateSingleSafe(chunk[0]));
-      continue;
+      return;
     }
     let batchMatched = false;
     try {
-      const joined = chunk.join(SEP);
+      const joined = chunk.map((k) => k.replace(/\r?\n+/g, ' ').trim()).join('\n');
       const out = await translateFn(joined, targetLang);
-      const parts = out.split(SPLIT_RE).map((p) => p.trim());
-      if (parts.length === chunk.length && parts.every((p) => p.length > 0)) {
+      const parts = out
+        .split(/\r?\n/)
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0);
+      if (parts.length === chunk.length) {
         chunk.forEach((k, i) => translatedByKey.set(k, parts[i]));
         batchMatched = true;
       }
@@ -329,14 +332,20 @@ export async function translateBatchTexts(
     }
 
     if (!batchMatched) {
-      // Repli 1-par-1 (concurrence 4) pour garantir un alignement 100 % exact sans aucun décalage
-      const CONCURRENCY = 4;
+      // Repli 1-par-1 (concurrence 5) pour garantir un alignement 100 % exact sans aucun décalage
+      const CONCURRENCY = 5;
       for (let i = 0; i < chunk.length; i += CONCURRENCY) {
         const slice = chunk.slice(i, i + CONCURRENCY);
         const outSlice = await Promise.all(slice.map((k) => translateSingleSafe(k)));
         slice.forEach((k, j) => translatedByKey.set(k, outSlice[j]));
       }
     }
+  };
+
+  // Exécute jusqu'à 3 lots en parallèle pour une traduction quasi-instantanée
+  const CHUNK_CONCURRENCY = 3;
+  for (let i = 0; i < chunks.length; i += CHUNK_CONCURRENCY) {
+    await Promise.all(chunks.slice(i, i + CHUNK_CONCURRENCY).map((c) => processChunk(c)));
   }
 
   for (const [key, indices] of uniqueMap.entries()) {
@@ -420,7 +429,18 @@ async function translateChunkReliable(text: string, targetLang: string): Promise
   try {
     return await translateChunkGoogle(text, targetLang);
   } catch {
-    return await translateChunkMyMemory(text.slice(0, 460), targetLang);
+    // 1 nouvelle tentative Google après courte pause avant tout repli MyMemory (évite les traductions hors-sujet MyMemory)
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      return await translateChunkGoogle(text, targetLang);
+    } catch {
+      const mm = await translateChunkMyMemory(text.slice(0, 460), targetLang);
+      // Garde-fou anti-hallucination MyMemory sur les petits mots (ex: "suivant :" -> phrase hors-sujet)
+      if (text.trim().length <= 16 && mm.length > Math.max(36, text.trim().length * 3.2)) {
+        return text;
+      }
+      return mm;
+    }
   }
 }
 

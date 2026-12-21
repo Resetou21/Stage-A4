@@ -45,7 +45,7 @@ export interface PdfTextBlock {
 }
 
 const NON_TRANSLATABLE_BLOCK_RE =
-  /^(?:[\d\s.,:/\-+%€$£()•·–—°#*]+|(?:PR|FI|FO|CO|FR|QU|CAU)-[A-Z]{2,6}\d{2,6}(?:\s+Ind\.?\s*[A-Z0-9]+)?|[^\s@]+@[^\s@]+\.[^\s@]+|https?:\/\/\S+|www\.\S+|groupe\s+facility|facility|[A-Za-z])$/i;
+  /^(?:[\d\s.,:/\-+%€$£()•·–—°#*]+|page\s*\d+\s*[/sur]+\s*\d+|p\.?\s*\d+|(?:PR|FI|FO|CO|FR|QU|CAU)-[A-Z]{2,6}\d{2,6}(?:\s+Ind\.?\s*[A-Z0-9]+)?|[^\s@]+@[^\s@]+\.[^\s@]+|https?:\/\/\S+|www\.\S+|groupe\s+facility|facility|[A-Za-z])$/i;
 
 const BULLET_START_RE =
   /^\s*(?:[•▪▸►◦●○✓✔✗✘➤➜➔–—\-*]\s+|\d{1,2}[.)]\s+|[a-z][.)]\s+|étape\s+\d)/i;
@@ -103,8 +103,9 @@ export function groupSpansToLines(rawSpans: PdfRawSpan[]): PdfTextLine[] {
   const lines: PdfTextLine[] = [];
 
   for (const span of valid) {
-    const spanTop = span.y - span.fontSize * 0.88;
-    const spanBottom = span.y + span.fontSize * 0.25;
+    // 1.04 au-dessus de la baseline pour couvrir totalement les accents majuscules français (É, È, Ê, À)
+    const spanTop = span.y - span.fontSize * 1.04;
+    const spanBottom = span.y + span.fontSize * 0.30;
     const spanRight = span.x + span.width;
     const spanText = span.str.replace(/\s+/g, ' ');
     const chars = spanText.trim().length;
@@ -117,7 +118,12 @@ export function groupSpansToLines(rawSpans: PdfRawSpan[]): PdfTextLine[] {
       const candidate = lines[i];
       const maxFs = Math.max(candidate.fontSize, span.fontSize);
       if (span.y - candidate.baselineY > maxFs * 1.6) break;
-      if (Math.abs(span.y - candidate.baselineY) > maxFs * 0.42) continue;
+      // Autorise aussi les exposants (notes de bas de page 1,2) situés juste au-dessus de la baseline
+      const isSuperscript =
+        span.fontSize < candidate.fontSize * 0.72 &&
+        candidate.baselineY - span.y >= 0 &&
+        candidate.baselineY - span.y <= candidate.fontSize * 0.65;
+      if (!isSuperscript && Math.abs(span.y - candidate.baselineY) > maxFs * 0.42) continue;
 
       const gap = span.x - candidate.right;
       // N'agrège pas deux colonnes distinctes (écart > 1.35 * taille police)
@@ -177,33 +183,57 @@ export function groupLinesToBlocks(
   const sorted = [...lines].sort((a, b) => (Math.abs(a.top - b.top) > 3 ? a.top - b.top : a.left - b.left));
   const blocks: PdfTextBlock[] = [];
 
+  // Taille médiane du corps de texte sur la page (sert à repérer les titres gras même quand PDF.js renomme la police en g_d0_f1)
+  const sortedSizes = sorted.map((l) => l.fontSize).sort((a, b) => a - b);
+  const medianBodyFs = sortedSizes.length > 0 ? sortedSizes[Math.floor(sortedSizes.length / 2)] : 22;
+
   for (const line of sorted) {
+    // Un titre nettement plus grand que le corps de texte est mis en gras si la police PDF.js n'indiquait pas le poids
+    const effectiveBold = line.isBold || line.fontSize >= medianBodyFs * 1.24;
+    const lineWithBold: PdfTextLine = effectiveBold !== line.isBold ? { ...line, isBold: effectiveBold } : line;
+
     let targetBlock: PdfTextBlock | null = null;
     let bestVerticalDist = Infinity;
 
     for (let i = blocks.length - 1; i >= 0; i--) {
       const blk = blocks[i];
       const prev = blk.lines[blk.lines.length - 1];
-      const vDist = line.baselineY - prev.baselineY;
+      const vDist = lineWithBold.baselineY - prev.baselineY;
 
-      if (vDist < prev.fontSize * 0.72 || vDist > prev.fontSize * 1.85) continue;
-      if (Math.abs(line.fontSize - prev.fontSize) > Math.max(2.2, prev.fontSize * 0.18)) continue;
-      if (line.isBold !== prev.isBold) continue;
-      if (BULLET_START_RE.test(line.text)) continue;
+      if (vDist < prev.fontSize * 0.72 || vDist > prev.fontSize * 2.05) continue;
+      if (Math.abs(lineWithBold.fontSize - prev.fontSize) > Math.max(2.2, prev.fontSize * 0.18)) continue;
+      if (lineWithBold.isBold !== prev.isBold) continue;
+      if (BULLET_START_RE.test(lineWithBold.text)) continue;
       if (prev.text.endsWith(':')) continue;
 
       // Évite de fusionner deux colonnes qui ne se recouvrent pas horizontalement
       const overlapsX =
-        line.left < blk.right + prev.fontSize * 0.6 && line.right > blk.left - prev.fontSize * 0.6;
+        lineWithBold.left < blk.right + prev.fontSize * 0.6 && lineWithBold.right > blk.left - prev.fontSize * 0.6;
       if (!overlapsX) continue;
 
-      const leftAligned = Math.abs(line.left - blk.left) <= Math.max(24, prev.fontSize * 1.9);
+      const leftAligned = Math.abs(lineWithBold.left - blk.left) <= Math.max(24, prev.fontSize * 1.9);
+      // Supporte les alinéas français classiques (1re ligne retraitée à droite, ligne 2 calée sur la marge gauche)
+      const isFirstLineIndent =
+        blk.lines.length === 1 &&
+        !BULLET_START_RE.test(blk.lines[0].text) &&
+        blk.left - lineWithBold.left > 10 &&
+        blk.left - lineWithBold.left <= prev.fontSize * 4.8 &&
+        Math.abs(lineWithBold.right - blk.right) <= Math.max(80, pageWidthPx * 0.35);
+      // Supporte aussi les puces longues sur 2 lignes (ligne 1 commence par "– ", ligne 2 revient à gauche)
+      const isWrappedBullet =
+        blk.lines.length === 1 &&
+        BULLET_START_RE.test(blk.lines[0].text) &&
+        blk.left - lineWithBold.left >= -prev.fontSize * 1.5 &&
+        blk.left - lineWithBold.left <= prev.fontSize * 4.2 &&
+        blk.lines[0].right >= pageWidthPx * 0.62;
       const prevCenter = (blk.left + blk.right) / 2;
-      const lineCenter = (line.left + line.right) / 2;
-      const centerAligned = Math.abs(lineCenter - prevCenter) <= Math.max(24, prev.fontSize * 1.9);
-      if (!leftAligned && !centerAligned) continue;
+      const lineCenter = (lineWithBold.left + lineWithBold.right) / 2;
+      const centerAligned =
+        blk.isCentered && Math.abs(lineCenter - prevCenter) <= Math.max(24, prev.fontSize * 1.9);
 
-      if (canMergeVisual && !canMergeVisual(prev, line)) continue;
+      if (!leftAligned && !isFirstLineIndent && !isWrappedBullet && !centerAligned) continue;
+
+      if (canMergeVisual && !canMergeVisual(prev, lineWithBold)) continue;
 
       if (vDist < bestVerticalDist) {
         bestVerticalDist = vDist;
@@ -215,29 +245,36 @@ export function groupLinesToBlocks(
       const prevText = targetBlock.text;
       const joinedText =
         prevText.endsWith('-') && !prevText.endsWith(' -')
-          ? `${prevText.slice(0, -1)}${line.text}`
-          : `${prevText} ${line.text}`;
-      targetBlock.lines.push(line);
+          ? `${prevText.slice(0, -1)}${lineWithBold.text}`
+          : `${prevText} ${lineWithBold.text}`;
+      targetBlock.lines.push(lineWithBold);
       targetBlock.text = joinedText.replace(/\s+/g, ' ').trim();
-      targetBlock.left = Math.min(targetBlock.left, line.left);
-      targetBlock.top = Math.min(targetBlock.top, line.top);
-      targetBlock.right = Math.max(targetBlock.right, line.right);
-      targetBlock.bottom = Math.max(targetBlock.bottom, line.bottom);
+      targetBlock.left = Math.min(targetBlock.left, lineWithBold.left);
+      targetBlock.top = Math.min(targetBlock.top, lineWithBold.top);
+      targetBlock.right = Math.max(targetBlock.right, lineWithBold.right);
+      targetBlock.bottom = Math.max(targetBlock.bottom, lineWithBold.bottom);
+      // Un paragraphe multi-lignes large n'est JAMAIS centré
+      if (pageWidthPx > 0 && targetBlock.right - targetBlock.left > pageWidthPx * 0.58) {
+        targetBlock.isCentered = false;
+      }
     } else {
-      const centerX = (line.left + line.right) / 2;
+      const lineW = lineWithBold.right - lineWithBold.left;
+      const centerX = (lineWithBold.left + lineWithBold.right) / 2;
+      // Uniquement centré si la ligne est courte (< 58 % de la page), loin de la marge gauche (> 22 %) et centrée à ±3.5 %
       const isCentered =
         pageWidthPx > 0 &&
-        Math.abs(centerX - pageWidthPx / 2) <= pageWidthPx * 0.06 &&
-        line.left > pageWidthPx * 0.14;
+        lineW < pageWidthPx * 0.58 &&
+        lineWithBold.left > pageWidthPx * 0.22 &&
+        Math.abs(centerX - pageWidthPx / 2) <= pageWidthPx * 0.035;
       blocks.push({
-        lines: [line],
-        text: line.text,
-        left: line.left,
-        top: line.top,
-        right: line.right,
-        bottom: line.bottom,
-        fontSize: line.fontSize,
-        isBold: line.isBold,
+        lines: [lineWithBold],
+        text: lineWithBold.text,
+        left: lineWithBold.left,
+        top: lineWithBold.top,
+        right: lineWithBold.right,
+        bottom: lineWithBold.bottom,
+        fontSize: lineWithBold.fontSize,
+        isBold: lineWithBold.isBold,
         isCentered,
       });
     }
@@ -267,17 +304,22 @@ export function relativeLuminance(rgb: RgbTuple): number {
 }
 
 /**
- * Détermine la couleur d'encre optimale à partir de la couleur de fond échantillonnée
- * et des pixels les plus contrastés trouvés dans le texte d'origine.
+ * Détermine la vraie couleur d'encre en isolant le cœur le plus contrasté des glyphes
+ * (top 22 % des pixels les plus éloignés du fond) pour éviter que l'anti-aliasing ne rende le noir gris clair.
  */
 export function chooseReadableTextColor(bg: RgbTuple, innerSamples: RgbTuple[]): RgbTuple {
   const bgLum = relativeLuminance(bg);
-  const inkPixels = innerSamples.filter((px) => colorDistanceRgb(px, bg) >= 62);
-  if (inkPixels.length >= 6) {
-    const medInk = pickMedianRgb(inkPixels);
-    if (Math.abs(relativeLuminance(medInk) - bgLum) >= 0.24) {
-      return medInk;
+  const scored = innerSamples
+    .map((px) => ({ px, dist: colorDistanceRgb(px, bg) }))
+    .filter((s) => s.dist >= 58)
+    .sort((a, b) => b.dist - a.dist);
+
+  if (scored.length >= 6) {
+    const coreCount = Math.max(4, Math.ceil(scored.length * 0.25));
+    const coreInk = pickMedianRgb(scored.slice(0, coreCount).map((s) => s.px));
+    if (Math.abs(relativeLuminance(coreInk) - bgLum) >= 0.26) {
+      return coreInk;
     }
   }
-  return bgLum < 0.48 ? [255, 255, 255] : [27, 69, 101];
+  return bgLum < 0.48 ? [255, 255, 255] : [15, 23, 42];
 }
