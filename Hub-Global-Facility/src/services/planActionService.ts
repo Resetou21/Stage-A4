@@ -391,18 +391,52 @@ export function doesActionMatchPerson(action: PlanActionItem, person: OneOnOnePe
     return true;
   }
 
-  const hay = normStr(`${action.responsableNames} ${action.pilote} ${action.displayOwner}`);
-  if (!hay || hay === 'non attribue') return false;
-
   const pFull = normStr(person.name);
-  if (pFull.length >= 3 && hay.includes(pFull)) return true;
+  if (!pFull || pFull.length < 2) return false;
 
-  const parts = pFull
+  const pParts = pFull
     .split(/[\s/,&-]+/)
     .map((t) => t.trim())
-    .filter((t) => t.length >= 4 && !['service', 'direction', 'autre', 'parc'].includes(t));
+    .filter((t) => t.length >= 2 && !['service', 'direction', 'autre', 'parc'].includes(t));
 
-  return parts.some((part) => hay.includes(part));
+  // Comparaison propre token par token pour éviter toute collision d'homonymes (ex: Christine Guillou vs Laurent Guillou)
+  const ownerList = action.ownerTokens.length > 0
+    ? action.ownerTokens
+    : [action.responsableNames, action.pilote].filter(Boolean);
+
+  for (const rawOwner of ownerList) {
+    const oNorm = normStr(rawOwner);
+    if (!oNorm || oNorm === 'non attribue') continue;
+    if (oNorm === pFull) return true;
+
+    const oParts = oNorm
+      .split(/[\s/,&-]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2);
+
+    if (pParts.length >= 2 && oParts.length >= 2) {
+      // Deux noms complets (Prénom + Nom) : tous les mots significatifs doivent correspondre (ordre indifférent)
+      const allMatch =
+        pParts.every((pp) => oParts.includes(pp)) || oParts.every((op) => pParts.includes(op));
+      if (allMatch) return true;
+      continue;
+    }
+
+    if (pParts.length >= 2 && oParts.length === 1) {
+      // L'action n'a qu'un seul mot (ex: "Christine" ou "Vincent") : on matche sur le prénom (1er mot)
+      // ou sur un nom unique non-homonyme (jamais "guillou" seul qui est partagé par Christine & Laurent)
+      const single = oParts[0];
+      if (single.length >= 4 && single === pParts[0]) return true;
+      if (single.length >= 4 && single !== 'guillou' && pParts.includes(single)) return true;
+      continue;
+    }
+
+    if (pParts.length === 1 && pFull.length >= 3) {
+      if (oParts.includes(pFull)) return true;
+    }
+  }
+
+  return false;
 }
 
 export function isOneOnOneFollowedByUser(

@@ -20,7 +20,12 @@ export type BrandingSlotKey =
   | 'qhse'
   | 'bdese'
   | '__custom_hubs__'
-  | '__roadmap_config__';
+  | '__roadmap_config__'
+  | '__feature_flags__';
+
+export interface HubFeatureFlags {
+  commInternePublic: boolean;
+}
 
 export interface SubItemOverride {
   title?: string;
@@ -87,6 +92,7 @@ export interface BrandingOverride {
   subItems?: Record<string, SubItemOverride>;
   customHubs?: CustomHubConfig[];
   roadmapConfig?: RoadmapDynamicConfig;
+  featureFlags?: HubFeatureFlags;
 }
 
 export type BrandingMap = Partial<Record<BrandingSlotKey, BrandingOverride>>;
@@ -162,6 +168,13 @@ export function getRoadmapConfig(branding?: BrandingMap): RoadmapDynamicConfig {
   const poles = Array.isArray(cfg?.poles) && cfg.poles.length > 0 ? cfg.poles : DEFAULT_ROADMAP_POLES;
   const types = Array.isArray(cfg?.types) && cfg.types.length > 0 ? cfg.types : DEFAULT_ROADMAP_TYPES;
   return { poles, types };
+}
+
+export function getFeatureFlags(branding?: BrandingMap): HubFeatureFlags {
+  const flags = branding?.__feature_flags__?.featureFlags;
+  return {
+    commInternePublic: Boolean(flags?.commInternePublic),
+  };
 }
 
 const BRANDING_CACHE_KEY = 'facility_hub_branding_v1';
@@ -275,6 +288,26 @@ export async function fetchBranding(monday: any): Promise<BrandingMap> {
           itemId: String(it.id),
           key: rawKey,
           roadmapConfig,
+        };
+        return;
+      }
+
+      if (rawKey === '__feature_flags__') {
+        let featureFlags: HubFeatureFlags = { commInternePublic: false };
+        try {
+          const parsed = JSON.parse(rawDesc);
+          if (parsed && typeof parsed === 'object') {
+            featureFlags = {
+              commInternePublic: Boolean(parsed.commInternePublic),
+            };
+          }
+        } catch {
+          // ignore
+        }
+        map[rawKey] = {
+          itemId: String(it.id),
+          key: rawKey,
+          featureFlags,
         };
         return;
       }
@@ -570,6 +603,54 @@ export async function saveRoadmapConfig(
     itemId,
     key: '__roadmap_config__',
     roadmapConfig: config,
+  };
+}
+
+export async function saveFeatureFlags(
+  monday: any,
+  existingMap: BrandingMap,
+  flags: HubFeatureFlags
+): Promise<BrandingOverride> {
+  const current = existingMap.__feature_flags__;
+  let itemId = current?.itemId;
+
+  const colObj: Record<string, any> = {
+    [BRANDING_COLS.key]: '__feature_flags__',
+    [BRANDING_COLS.title]: 'Visibilité des modules Hub Global (Direction)',
+    [BRANDING_COLS.description]: { text: JSON.stringify(flags) },
+  };
+
+  if (itemId) {
+    const mut = `mutation ($itemId: ID!, $vals: JSON!) {
+      change_multiple_column_values(board_id: ${BOARD_BRANDING_ID}, item_id: $itemId, column_values: $vals) {
+        id
+      }
+    }`;
+    const res: any = await monday.api(mut, {
+      variables: { itemId, vals: JSON.stringify(colObj) },
+    });
+    if (res?.errors?.length) {
+      throw new Error(res.errors.map((e: any) => e.message).join(' | '));
+    }
+  } else {
+    const mut = `mutation ($name: String!, $vals: JSON!) {
+      create_item(board_id: ${BOARD_BRANDING_ID}, item_name: $name, column_values: $vals) {
+        id
+      }
+    }`;
+    const res: any = await monday.api(mut, {
+      variables: { name: 'Visibilité modules Hub Global', vals: JSON.stringify(colObj) },
+    });
+    if (res?.errors?.length) {
+      throw new Error(res.errors.map((e: any) => e.message).join(' | '));
+    }
+    itemId = String(res?.data?.create_item?.id || '');
+  }
+
+  return {
+    itemId,
+    key: '__feature_flags__',
+    featureFlags: flags,
   };
 }
 

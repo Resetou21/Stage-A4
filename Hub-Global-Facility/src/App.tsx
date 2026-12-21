@@ -72,7 +72,9 @@ import {
   CustomHubConfig,
   fetchBranding,
   getCustomHubs,
+  getFeatureFlags,
   readCachedBranding,
+  saveFeatureFlags,
   writeCachedBranding,
 } from './services/brandingService';
 import { getSaintOfDay } from './utils/frenchSaints';
@@ -378,6 +380,27 @@ export default function App() {
   const [showDataRulesModal, setShowDataRulesModal] = useState<boolean>(false);
   const [showStudioModal, setShowStudioModal] = useState<boolean>(false);
   const [branding, setBranding] = useState<BrandingMap>(() => readCachedBranding());
+  const [togglingCommInternePublic, setTogglingCommInternePublic] = useState<boolean>(false);
+  const isCommInternePublic = useMemo(
+    () => getFeatureFlags(branding).commInternePublic,
+    [branding]
+  );
+  const canSeeCommInterne = isAdmin || isCommInternePublic;
+
+  const handleToggleCommInternePublic = async (nextPublic: boolean) => {
+    if (!isAdmin || togglingCommInternePublic) return;
+    setTogglingCommInternePublic(true);
+    try {
+      const saved = await saveFeatureFlags(monday, branding, { commInternePublic: nextPublic });
+      const nextBranding: BrandingMap = { ...branding, __feature_flags__: saved };
+      setBranding(nextBranding);
+      writeCachedBranding(nextBranding);
+    } catch (err) {
+      console.error('[Hub Global] Impossible de changer la visibilité Communication Interne:', err);
+    } finally {
+      setTogglingCommInternePublic(false);
+    }
+  };
   const [birthdaysList, setBirthdaysList] = useState<BirthdayPerson[]>(() => readCachedBirthdays());
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [recentVisits, setRecentVisits] = useState<Array<{ view: ViewId; label: string }>>([]);
@@ -1143,7 +1166,7 @@ export default function App() {
       image: './images/hub-communication.jpg',
       accentColor: '#39A9DC',
       bgLight: '#EBF6FC',
-      badge: 'Nouveau',
+      badge: '🚧 En travaux',
       menuLabel: 'Base Documentaire',
       defaultView: 'base_doc',
       icon: BookOpen,
@@ -1166,6 +1189,7 @@ export default function App() {
         image: './images/hub-secteurs.jpg',
         accentColor: '#0097D7',
         bgLight: '#EBF6FC',
+        badge: '🚧 En travaux',
         menuLabel: 'Tournée Sanitaire',
         defaultView: 'tournee_sanitaire',
         icon: QrCode,
@@ -1180,25 +1204,28 @@ export default function App() {
       });
     }
 
-    cards.push({
-      key: 'comm_interne',
-      title: 'Communication Interne',
-      description: 'Espace d’échanges entre salariés & pôles avec @mentions reliées directement aux notifications',
-      image: './images/hub-comm-interne.jpg',
-      accentColor: '#3989B7',
-      bgLight: '#EBF6FC',
-      menuLabel: 'Discussions internes',
-      defaultView: 'comm_interne',
-      icon: MessageSquare,
-      items: [
-        {
-          id: 'comm_interne',
-          title: 'Discussions internes (@Mentions)',
-          description: 'Échanger entre collègues et mentionner avec @Nom pour notifier directement',
-          icon: MessageSquare,
-        },
-      ],
-    });
+    if (canSeeCommInterne) {
+      cards.push({
+        key: 'comm_interne',
+        title: 'Communication Interne',
+        description: 'Espace d’échanges entre salariés & pôles avec @mentions reliées directement aux notifications',
+        image: './images/hub-comm-interne.jpg',
+        accentColor: '#3989B7',
+        bgLight: '#EBF6FC',
+        badge: isCommInternePublic ? undefined : '🔒 Privé · 🚧',
+        menuLabel: 'Discussions internes',
+        defaultView: 'comm_interne',
+        icon: MessageSquare,
+        items: [
+          {
+            id: 'comm_interne',
+            title: 'Discussions internes (@Mentions)',
+            description: 'Échanger entre collègues et mentionner avec @Nom pour notifier directement',
+            icon: MessageSquare,
+          },
+        ],
+      });
+    }
 
     if (isCommManager) {
       cards.push({
@@ -1242,7 +1269,7 @@ export default function App() {
     }
 
     return cards;
-  }, [stats, curYear, permissions, canSeeSalariesRh, branding, isCommManager, isAdmin]);
+  }, [stats, curYear, permissions, canSeeSalariesRh, branding, isCommManager, isAdmin, canSeeCommInterne, isCommInternePublic]);
 
   // Appliquer les renommages personnalisés des sous-onglets (Studio Communication)
   const allHubCards: HubCardData[] = useMemo(() => {
@@ -2043,14 +2070,19 @@ export default function App() {
     const isTourneeBlocked =
       currentView === 'tournee_sanitaire' &&
       !(permissions.secteurs || permissions.qhse || permissions.direction || isAdmin);
-    if (isTourneeBlocked || (reqHub && !isQhseAllowed && !isBdeseAllowed && !isProspectionAllowed && !permissions[reqHub])) {
+    const isCommInterneBlocked = currentView === 'comm_interne' && !canSeeCommInterne;
+    if (
+      isTourneeBlocked ||
+      isCommInterneBlocked ||
+      (reqHub && !isQhseAllowed && !isBdeseAllowed && !isProspectionAllowed && !permissions[reqHub])
+    ) {
       setCurrentView('home');
       try {
         localStorage.removeItem('hub_global_active_view');
         sessionStorage.removeItem('hub_global_active_view');
       } catch { }
     }
-  }, [permissionsLoaded, permissions, currentView]);
+  }, [permissionsLoaded, permissions, currentView, canSeeCommInterne]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -2338,28 +2370,30 @@ export default function App() {
             </button>
           )}
 
-          <button
-            type="button"
-            className="ui-btn"
-            onClick={() => handleNavigate('comm_interne')}
-            title="Communication Interne & Discussions (@mentions)"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '6px 11px',
-              borderRadius: '9px',
-              border: currentView === 'comm_interne' ? '1.5px solid #1B4565' : '1px solid #B7D8EA',
-              backgroundColor: currentView === 'comm_interne' ? '#1B4565' : '#FFFFFF',
-              color: currentView === 'comm_interne' ? '#FFFFFF' : '#1B4565',
-              fontSize: '12px',
-              fontWeight: 800,
-              cursor: 'pointer',
-            }}
-          >
-            <MessageSquare size={14} color={currentView === 'comm_interne' ? '#F7AC37' : '#39A9DC'} />
-            <span className="header-btn-label">Discussions</span>
-          </button>
+          {canSeeCommInterne && (
+            <button
+              type="button"
+              className="ui-btn"
+              onClick={() => handleNavigate('comm_interne')}
+              title="Communication Interne & Discussions (@mentions)"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 11px',
+                borderRadius: '9px',
+                border: currentView === 'comm_interne' ? '1.5px solid #1B4565' : '1px solid #B7D8EA',
+                backgroundColor: currentView === 'comm_interne' ? '#1B4565' : '#FFFFFF',
+                color: currentView === 'comm_interne' ? '#FFFFFF' : '#1B4565',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <MessageSquare size={14} color={currentView === 'comm_interne' ? '#F7AC37' : '#39A9DC'} />
+              <span className="header-btn-label">Discussions</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -4528,11 +4562,15 @@ export default function App() {
           />
         )}
 
-        {currentView === 'comm_interne' && (
+        {canSeeCommInterne && currentView === 'comm_interne' && (
           <InternalCommHubView
             monday={monday}
             currentUserName={userName || firstName}
             onActivityPosted={() => void refreshInbox(true)}
+            isAdmin={isAdmin}
+            isPublicForAll={isCommInternePublic}
+            togglingPublic={togglingCommInternePublic}
+            onTogglePublicForAll={(nextVal) => void handleToggleCommInternePublic(nextVal)}
           />
         )}
 

@@ -50,6 +50,10 @@ interface InternalCommHubViewProps {
   monday: any;
   currentUserName: string;
   onActivityPosted?: () => void;
+  isAdmin?: boolean;
+  isPublicForAll?: boolean;
+  togglingPublic?: boolean;
+  onTogglePublicForAll?: (nextPublic: boolean) => void;
 }
 
 const norm = (s?: string) =>
@@ -87,6 +91,10 @@ export default function InternalCommHubView({
   monday,
   currentUserName,
   onActivityPosted,
+  isAdmin = false,
+  isPublicForAll = false,
+  togglingPublic = false,
+  onTogglePublicForAll,
 }: InternalCommHubViewProps) {
   const [posts, setPosts] = useState<InternalCommPost[]>(() => readCachedInternalPosts());
   const [customChannels, setCustomChannels] = useState<InternalCommChannel[]>(() => readCachedCustomChannels());
@@ -514,7 +522,37 @@ export default function InternalCommHubView({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {isAdmin && onTogglePublicForAll && (
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '6px 12px',
+                borderRadius: '10px',
+                backgroundColor: isPublicForAll ? 'rgba(16, 185, 129, 0.22)' : 'rgba(247, 172, 55, 0.22)',
+                border: `1.5px solid ${isPublicForAll ? 'rgba(110, 231, 183, 0.6)' : 'rgba(247, 172, 55, 0.65)'}`,
+                color: '#FFFFFF',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: togglingPublic ? 'wait' : 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={isPublicForAll}
+                disabled={togglingPublic}
+                onChange={(e) => onTogglePublicForAll(e.target.checked)}
+                style={{ width: '15px', height: '15px', accentColor: '#10B981', cursor: 'pointer' }}
+              />
+              <span>
+                {isPublicForAll
+                  ? 'Visible par toute l’entreprise'
+                  : '🔒 Visible uniquement par Laurent / Direction (cocher pour ouvrir à tous)'}
+              </span>
+            </label>
+          )}
           <button
             type="button"
             onClick={() => void loadData(true)}

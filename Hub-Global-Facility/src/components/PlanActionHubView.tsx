@@ -340,7 +340,10 @@ export default function PlanActionHubView({
   }, [peopleMeetings, oneOnOneScope, userName, personSearchQuery]);
 
   useEffect(() => {
-    if (filteredPeopleMeetings.length === 0) return;
+    if (filteredPeopleMeetings.length === 0) {
+      if (selectedPersonId) setSelectedPersonId('');
+      return;
+    }
     if (!selectedPersonId || !filteredPeopleMeetings.some((p) => p.id === selectedPersonId)) {
       setSelectedPersonId(filteredPeopleMeetings[0].id);
     }
@@ -1739,18 +1742,6 @@ export default function PlanActionHubView({
               <h1 style={{ margin: 0, fontSize: '17.5px', fontWeight: 800, color: '#FFFFFF' }}>
                 Plan d’Action &amp; Points 1-to-1
               </h1>
-              <span
-                style={{
-                  padding: '1.5px 7px',
-                  borderRadius: '999px',
-                  fontSize: '10px',
-                  fontWeight: 800,
-                  backgroundColor: '#F59E0B',
-                  color: '#0B2D48',
-                }}
-              >
-                TEST
-              </span>
             </div>
           </div>
         </div>
