@@ -1,4 +1,14 @@
 import { fetchMondayUsers, MondayDirectoryUser, notifyMentionedUsers } from './inboxService';
+import {
+  doesActionMatchPerson,
+  formatMondayGraphError,
+  isValidMondayDate,
+  normalizeActionTitleAndDescription,
+  normStr,
+  sanitizeMondayText,
+} from './planActionUtils';
+
+export { doesActionMatchPerson, normalizeActionTitleAndDescription, normStr };
 
 export const BOARD_PLAN_ACTION_ID = 5110263163;
 export const BOARD_PLAN_ACTION_URL = `https://groupefacility.monday.com/boards/${BOARD_PLAN_ACTION_ID}`;
@@ -270,14 +280,6 @@ export function formatDateTimeFr(isoStr: string): string {
   }
 }
 
-export function normStr(val: string): string {
-  return (val || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
-}
-
 /**
  * Harmonise proprement les noms bruts de Monday (ex. "RIVIERE" -> "Vincent RIVIÈRE",
  * "le mauff Christophe" -> "Christophe Le Mauff", "natacha thomas" -> "Natacha Thomas")
@@ -381,62 +383,6 @@ export function sortActionsForOneOnOne(
     if (!a.echeance && b.echeance) return 1;
     return getPriorityMeta(a.priorite).rank - getPriorityMeta(b.priorite).rank;
   });
-}
-
-export function doesActionMatchPerson(action: PlanActionItem, person: OneOnOnePerson): boolean {
-  if (
-    person.personIds.length > 0 &&
-    action.responsableIds.some((id) => person.personIds.includes(id))
-  ) {
-    return true;
-  }
-
-  const pFull = normStr(person.name);
-  if (!pFull || pFull.length < 2) return false;
-
-  const pParts = pFull
-    .split(/[\s/,&-]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2 && !['service', 'direction', 'autre', 'parc'].includes(t));
-
-  // Comparaison propre token par token pour éviter toute collision d'homonymes (ex: Christine Guillou vs Laurent Guillou)
-  const ownerList = action.ownerTokens.length > 0
-    ? action.ownerTokens
-    : [action.responsableNames, action.pilote].filter(Boolean);
-
-  for (const rawOwner of ownerList) {
-    const oNorm = normStr(rawOwner);
-    if (!oNorm || oNorm === 'non attribue') continue;
-    if (oNorm === pFull) return true;
-
-    const oParts = oNorm
-      .split(/[\s/,&-]+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length >= 2);
-
-    if (pParts.length >= 2 && oParts.length >= 2) {
-      // Deux noms complets (Prénom + Nom) : tous les mots significatifs doivent correspondre (ordre indifférent)
-      const allMatch =
-        pParts.every((pp) => oParts.includes(pp)) || oParts.every((op) => pParts.includes(op));
-      if (allMatch) return true;
-      continue;
-    }
-
-    if (pParts.length >= 2 && oParts.length === 1) {
-      // L'action n'a qu'un seul mot (ex: "Christine" ou "Vincent") : on matche sur le prénom (1er mot)
-      // ou sur un nom unique non-homonyme (jamais "guillou" seul qui est partagé par Christine & Laurent)
-      const single = oParts[0];
-      if (single.length >= 4 && single === pParts[0]) return true;
-      if (single.length >= 4 && single !== 'guillou' && pParts.includes(single)) return true;
-      continue;
-    }
-
-    if (pParts.length === 1 && pFull.length >= 3) {
-      if (oParts.includes(pFull)) return true;
-    }
-  }
-
-  return false;
 }
 
 export function isOneOnOneFollowedByUser(
@@ -877,11 +823,13 @@ export async function fetchPlanActionData(monday: any): Promise<PlanActionFetchR
 
 function buildColumnValuesPayload(
   input: Partial<PlanActionInput> & { dateCloture?: string | null },
-  subscribedUserIds?: Set<string>
+  subscribedUserIds?: Set<string>,
+  isCreate = false
 ) {
   const cols: Record<string, any> = {};
   if (input.service !== undefined) {
-    cols[PLAN_ACTION_COLS.service] = { label: input.service.trim() || 'Direction / Autre' };
+    const cleanSrv = (sanitizeMondayText(input.service, false) || 'Direction / Autre').slice(0, 30);
+    cols[PLAN_ACTION_COLS.service] = { label: cleanSrv };
   }
   if (input.statut !== undefined) {
     cols[PLAN_ACTION_COLS.statut] = { label: input.statut };
@@ -895,24 +843,39 @@ function buildColumnValuesPayload(
       .filter((id) => !subscribedUserIds || subscribedUserIds.has(String(id)))
       .map((id) => Number(id))
       .filter((n) => Number.isFinite(n) && n > 0);
-    cols[PLAN_ACTION_COLS.responsable] = {
-      personsAndTeams: eligibleIds.map((id) => ({ id, kind: 'person' })),
-    };
+    if (!isCreate || eligibleIds.length > 0) {
+      cols[PLAN_ACTION_COLS.responsable] = {
+        personsAndTeams: eligibleIds.map((id) => ({ id, kind: 'person' })),
+      };
+    }
   }
   if (input.pilote !== undefined) {
-    cols[PLAN_ACTION_COLS.pilote] = input.pilote.trim();
+    cols[PLAN_ACTION_COLS.pilote] = sanitizeMondayText(input.pilote, false).slice(0, 240);
   }
   if (input.demandeur !== undefined) {
-    cols[PLAN_ACTION_COLS.demandeur] = input.demandeur.trim();
+    cols[PLAN_ACTION_COLS.demandeur] = sanitizeMondayText(input.demandeur, false).slice(0, 240);
   }
   if (input.echeance !== undefined) {
-    cols[PLAN_ACTION_COLS.echeance] = input.echeance ? { date: input.echeance } : {};
+    const cleanDue = String(input.echeance || '').trim();
+    if (isValidMondayDate(cleanDue)) {
+      cols[PLAN_ACTION_COLS.echeance] = { date: cleanDue };
+    } else if (!isCreate) {
+      cols[PLAN_ACTION_COLS.echeance] = {};
+    }
   }
   if (input.avancement !== undefined) {
-    cols[PLAN_ACTION_COLS.avancement] = { text: input.avancement.trim() };
+    const cleanAv = sanitizeMondayText(input.avancement, true);
+    if (!isCreate || cleanAv.length > 0) {
+      cols[PLAN_ACTION_COLS.avancement] = { text: cleanAv.slice(0, 1950) };
+    }
   }
   if (input.dateCloture !== undefined) {
-    cols[PLAN_ACTION_COLS.dateCloture] = input.dateCloture ? { date: input.dateCloture } : {};
+    const cleanClot = String(input.dateCloture || '').trim();
+    if (isValidMondayDate(cleanClot)) {
+      cols[PLAN_ACTION_COLS.dateCloture] = { date: cleanClot };
+    } else if (!isCreate) {
+      cols[PLAN_ACTION_COLS.dateCloture] = {};
+    }
   }
   return cols;
 }
@@ -991,17 +954,21 @@ export async function createPlanActionItem(
   directoryUsers: PlanActionDirectoryUser[] = [],
   filesToUpload: File[] = [],
   subscribedUserIds?: Set<string>
-): Promise<{ id: string; uploadedCount: number; failedFiles: string[] }> {
+): Promise<{ id: string; uploadedCount: number; failedFiles: string[]; wasSplit: boolean }> {
+  const normalized = normalizeActionTitleAndDescription(input.name, input.avancement);
   const groupId = statusToGroupId(input.statut);
   const cols = buildColumnValuesPayload(
     {
       ...input,
+      name: normalized.name,
+      avancement: normalized.avancement,
       dateCloture: input.statut === 'Fait' ? getTodayLocalIso() : null,
     },
-    subscribedUserIds
+    subscribedUserIds,
+    true
   );
 
-  const runCreate = (colObj: Record<string, any>) =>
+  const runCreate = (colObj: Record<string, any>, createLabels = true) =>
     monday.api(
       `mutation ($boardId: ID!, $groupId: String!, $itemName: String!, $colVals: JSON!) {
         create_item(
@@ -1009,7 +976,7 @@ export async function createPlanActionItem(
           group_id: $groupId
           item_name: $itemName
           column_values: $colVals
-          create_labels_if_missing: true
+          create_labels_if_missing: ${createLabels ? 'true' : 'false'}
         ) {
           id
         }
@@ -1018,13 +985,13 @@ export async function createPlanActionItem(
         variables: {
           boardId: String(BOARD_PLAN_ACTION_ID),
           groupId,
-          itemName: input.name.trim(),
+          itemName: normalized.name,
           colVals: JSON.stringify(colObj),
         },
       }
     );
 
-  let res: any = await runCreate(cols);
+  let res: any = await runCreate(cols, true);
   // Filet de sécurité anti invalidPersonAssignment sur tableau privé
   if (
     res?.errors?.length &&
@@ -1033,11 +1000,19 @@ export async function createPlanActionItem(
   ) {
     const retryCols = { ...cols };
     delete retryCols[PLAN_ACTION_COLS.responsable];
-    res = await runCreate(retryCols);
+    res = await runCreate(retryCols, true);
+  }
+  // Filet de sécurité si un abonné non-propriétaire tente de créer une nouvelle étiquette de service
+  if (res?.errors?.length && cols[PLAN_ACTION_COLS.service]) {
+    const errText = JSON.stringify(res.errors).toLowerCase();
+    if (errText.includes('label') || errText.includes('permission') || errText.includes('status')) {
+      const retryCols = { ...cols, [PLAN_ACTION_COLS.service]: { label: 'Direction / Autre' } };
+      res = await runCreate(retryCols, false);
+    }
   }
 
   if (res?.errors?.length) {
-    throw new Error(res.errors[0]?.message || "Impossible de créer l'action sur Monday.");
+    throw new Error(formatMondayGraphError(res.errors, "Impossible de créer l'action sur Monday."));
   }
 
   const createdId = String(res?.data?.create_item?.id || '');
@@ -1063,12 +1038,12 @@ export async function createPlanActionItem(
         monday,
         matched,
         createdId,
-        `Nouvelle action (${input.service}) : ${input.name.trim()}${input.echeance ? ` · Échéance ${formatShortFrDate(input.echeance)}` : ''}`
+        `Nouvelle action (${input.service}) : ${normalized.name}${input.echeance ? ` · Échéance ${formatShortFrDate(input.echeance)}` : ''}`
       );
     }
   }
 
-  return { id: createdId, uploadedCount, failedFiles };
+  return { id: createdId, uploadedCount, failedFiles, wasSplit: normalized.wasSplit };
 }
 
 export async function updatePlanActionItem(
@@ -1078,18 +1053,25 @@ export async function updatePlanActionItem(
   currentGroupId?: string,
   subscribedUserIds?: Set<string>
 ): Promise<void> {
+  const normalizedUpdate =
+    patch.name !== undefined
+      ? normalizeActionTitleAndDescription(patch.name, patch.avancement ?? '')
+      : null;
+
   const cols = buildColumnValuesPayload(
     {
       ...patch,
+      ...(normalizedUpdate?.wasSplit ? { avancement: normalizedUpdate.avancement } : {}),
       ...(patch.statut !== undefined
         ? { dateCloture: patch.statut === 'Fait' ? getTodayLocalIso() : '' }
         : {}),
     },
-    subscribedUserIds
+    subscribedUserIds,
+    false
   );
 
-  if (patch.name !== undefined && patch.name.trim()) {
-    cols.name = patch.name.trim();
+  if (normalizedUpdate && normalizedUpdate.name) {
+    cols.name = normalizedUpdate.name;
   }
 
   if (Object.keys(cols).length > 0) {
@@ -1125,7 +1107,7 @@ export async function updatePlanActionItem(
       res = await runUpdate(retryCols);
     }
     if (res?.errors?.length) {
-      throw new Error(res.errors[0]?.message || "Impossible de mettre à jour l'action.");
+      throw new Error(formatMondayGraphError(res.errors, "Impossible de mettre à jour l'action."));
     }
   }
 
@@ -1156,13 +1138,20 @@ export async function createOneOnOnePerson(
   subscribedUserIds?: Set<string>
 ): Promise<string> {
   const cols: Record<string, any> = {
-    [PLAN_ACTION_COLS.service]: { label: input.service.trim() || 'Direction / Autre' },
-    [PLAN_ACTION_COLS.pilote]: input.frequence.trim() || 'Hebdomadaire',
-    [PLAN_ACTION_COLS.avancement]: { text: input.notes.trim() },
+    [PLAN_ACTION_COLS.service]: { label: (sanitizeMondayText(input.service, false) || 'Direction / Autre').slice(0, 30) },
+    [PLAN_ACTION_COLS.pilote]: (sanitizeMondayText(input.frequence, false) || 'Hebdomadaire').slice(0, 240),
   };
-  if (input.suiviPar) cols[PLAN_ACTION_COLS.demandeur] = input.suiviPar.trim();
-  if (input.prochainPoint) cols[PLAN_ACTION_COLS.echeance] = { date: input.prochainPoint };
-  if (input.dernierPoint) cols[PLAN_ACTION_COLS.dateCloture] = { date: input.dernierPoint };
+  const cleanNotes = sanitizeMondayText(input.notes || '', true);
+  if (cleanNotes) {
+    cols[PLAN_ACTION_COLS.avancement] = { text: cleanNotes.slice(0, 1950) };
+  }
+  if (input.suiviPar) cols[PLAN_ACTION_COLS.demandeur] = sanitizeMondayText(input.suiviPar, false).slice(0, 240);
+  if (isValidMondayDate(input.prochainPoint)) {
+    cols[PLAN_ACTION_COLS.echeance] = { date: input.prochainPoint!.trim() };
+  }
+  if (isValidMondayDate(input.dernierPoint)) {
+    cols[PLAN_ACTION_COLS.dateCloture] = { date: input.dernierPoint!.trim() };
+  }
   if (input.personIds?.length) {
     const cleanIds = input.personIds
       .filter((id) => !subscribedUserIds || subscribedUserIds.has(String(id)))
@@ -1192,7 +1181,7 @@ export async function createOneOnOnePerson(
         variables: {
           boardId: String(BOARD_PLAN_ACTION_ID),
           groupId: PLAN_ACTION_GROUPS.oneOnOne,
-          itemName: input.name.trim(),
+          itemName: sanitizeMondayText(input.name, false).slice(0, 240),
           colVals: JSON.stringify(colObj),
         },
       }
@@ -1209,7 +1198,7 @@ export async function createOneOnOnePerson(
     res = await runCreate(retryCols);
   }
   if (res?.errors?.length) {
-    throw new Error(res.errors[0]?.message || "Impossible d'ajouter cet interlocuteur.");
+    throw new Error(formatMondayGraphError(res.errors, "Impossible d'ajouter cet interlocuteur."));
   }
   return String(res?.data?.create_item?.id || '');
 }
@@ -1221,19 +1210,21 @@ export async function updateOneOnOnePerson(
   subscribedUserIds?: Set<string>
 ): Promise<void> {
   const cols: Record<string, any> = {};
-  if (patch.name !== undefined && patch.name.trim()) cols.name = patch.name.trim();
-  if (patch.service !== undefined) {
-    cols[PLAN_ACTION_COLS.service] = { label: patch.service.trim() || 'Direction / Autre' };
+  if (patch.name !== undefined && sanitizeMondayText(patch.name, false)) {
+    cols.name = sanitizeMondayText(patch.name, false).slice(0, 240);
   }
-  if (patch.frequence !== undefined) cols[PLAN_ACTION_COLS.pilote] = patch.frequence.trim();
-  if (patch.suiviPar !== undefined) cols[PLAN_ACTION_COLS.demandeur] = patch.suiviPar.trim();
+  if (patch.service !== undefined) {
+    cols[PLAN_ACTION_COLS.service] = { label: (sanitizeMondayText(patch.service, false) || 'Direction / Autre').slice(0, 30) };
+  }
+  if (patch.frequence !== undefined) cols[PLAN_ACTION_COLS.pilote] = sanitizeMondayText(patch.frequence, false).slice(0, 240);
+  if (patch.suiviPar !== undefined) cols[PLAN_ACTION_COLS.demandeur] = sanitizeMondayText(patch.suiviPar, false).slice(0, 240);
   if (patch.prochainPoint !== undefined) {
-    cols[PLAN_ACTION_COLS.echeance] = patch.prochainPoint ? { date: patch.prochainPoint } : {};
+    cols[PLAN_ACTION_COLS.echeance] = isValidMondayDate(patch.prochainPoint) ? { date: patch.prochainPoint.trim() } : {};
   }
   if (patch.dernierPoint !== undefined) {
-    cols[PLAN_ACTION_COLS.dateCloture] = patch.dernierPoint ? { date: patch.dernierPoint } : {};
+    cols[PLAN_ACTION_COLS.dateCloture] = isValidMondayDate(patch.dernierPoint) ? { date: patch.dernierPoint.trim() } : {};
   }
-  if (patch.notes !== undefined) cols[PLAN_ACTION_COLS.avancement] = { text: patch.notes.trim() };
+  if (patch.notes !== undefined) cols[PLAN_ACTION_COLS.avancement] = { text: sanitizeMondayText(patch.notes, true).slice(0, 1950) };
   if (patch.personIds !== undefined) {
     const cleanIds = patch.personIds
       .filter((id) => !subscribedUserIds || subscribedUserIds.has(String(id)))
@@ -1277,7 +1268,7 @@ export async function updateOneOnOnePerson(
     res = await runUpdate(retryCols);
   }
   if (res?.errors?.length) {
-    throw new Error(res.errors[0]?.message || 'Impossible de mettre à jour la fiche 1-to-1.');
+    throw new Error(formatMondayGraphError(res.errors, 'Impossible de mettre à jour la fiche 1-to-1.'));
   }
 }
 

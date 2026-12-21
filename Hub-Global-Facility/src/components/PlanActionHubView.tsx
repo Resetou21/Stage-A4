@@ -790,7 +790,9 @@ export default function PlanActionHubView({
           toast.success(
             res.uploadedCount > 0
               ? `Action créée avec ${res.uploadedCount} pièce(s) jointe(s)`
-              : `Action ajoutée (${payload.service})`
+              : res.wasSplit
+                ? `Action ajoutée (${payload.service}) · texte long rangé en Description`
+                : `Action ajoutée (${payload.service})`
           );
         }
       }
@@ -834,7 +836,7 @@ export default function PlanActionHubView({
 
     setQuickSubmitting(true);
     try {
-      await createPlanActionItem(
+      const created = await createPlanActionItem(
         monday,
         {
           name: cleanTitle,
@@ -853,7 +855,10 @@ export default function PlanActionHubView({
       );
       setQuickTitle('');
       setQuickDue('');
-      toast.success(resolvedName ? `Action ajoutée pour ${resolvedName}` : `Action ajoutée (${resolvedService})`);
+      const baseToast = resolvedName
+        ? `Action ajoutée pour ${resolvedName}`
+        : `Action ajoutée (${resolvedService})`;
+      toast.success(created.wasSplit ? `${baseToast} · détail rangé en Description` : baseToast);
       await loadData(true);
     } catch (err: any) {
       toast.error(err?.message || "Impossible d'ajouter l'action.");
@@ -3259,16 +3264,23 @@ export default function PlanActionHubView({
               }}
             >
               <form id="plan-action-form" onSubmit={handleSubmitModal} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <input
-                  type="text"
-                  required
-                  autoFocus={!editingItem}
-                  disabled={isViewerAccount}
-                  value={draft.name}
-                  onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
-                  placeholder="Quelle est l’action à mener ? *"
-                  style={{ width: '100%', boxSizing: 'border-box', padding: '10px 13px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '14px', fontWeight: 700, color: '#0B2D48' }}
-                />
+                <div>
+                  <input
+                    type="text"
+                    required
+                    autoFocus={!editingItem}
+                    disabled={isViewerAccount}
+                    value={draft.name}
+                    onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
+                    placeholder="Quelle est l’action à mener ? *"
+                    style={{ width: '100%', boxSizing: 'border-box', padding: '10px 13px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '14px', fontWeight: 700, color: '#0B2D48' }}
+                  />
+                  {draft.name.trim().length > 220 && (
+                    <div style={{ marginTop: '4px', fontSize: '11.5px', fontWeight: 600, color: '#0369A1' }}>
+                      ℹ️ Titre long ({draft.name.trim().length} car.) : la suite sera automatiquement placée dans Description à l’enregistrement (limite Monday : 255 car.).
+                    </div>
+                  )}
+                </div>
 
                 {/* Personne(s) concernée(s) — annuaire Monday en direct */}
                 <div>

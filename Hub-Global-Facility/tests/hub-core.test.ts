@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSmartMondayClient, invalidateMondayReadCache } from '../src/services/mondayClient.ts';
+import {
+  doesActionMatchPerson,
+  isValidMondayDate,
+  normalizeActionTitleAndDescription,
+  sanitizeMondayText,
+} from '../src/services/planActionUtils.ts';
 
 test('mondayClient deduplicates simultaneous identical read queries and caches for TTL', async () => {
   invalidateMondayReadCache();
@@ -106,4 +112,95 @@ test('mondayClient automatically recovers from transient Failed to fetch network
   const res = await client.api('query { boards(ids: [5108553085]) { id } }');
   assert.equal(attempts, 2);
   assert.equal(res.data.recovered, true);
+});
+
+test('normalizeActionTitleAndDescription splits >240-char titles cleanly without data loss', () => {
+  const shortRes = normalizeActionTitleAndDescription('Relancer fournisseur', 'Note existante');
+  assert.equal(shortRes.wasSplit, false);
+  assert.equal(shortRes.name, 'Relancer fournisseur');
+  assert.equal(shortRes.avancement, 'Note existante');
+
+  const longWithColon =
+    'Suivi des dotations en petit matériel des équipes terrain : ' +
+    'Recenser précisément les besoins par chantier, comparer les prix fournisseurs, valider le stock tampon au magasin et mettre en place une grille de suivi mensuel pour éviter les ruptures en cours de mois sur l’ensemble des secteurs.';
+  assert.ok(longWithColon.length > 255);
+  const split1 = normalizeActionTitleAndDescription(longWithColon, '');
+  assert.equal(split1.wasSplit, true);
+  assert.equal(split1.name, 'Suivi des dotations en petit matériel des équipes terrain');
+  assert.ok(split1.name.length <= 240);
+  assert.ok(split1.avancement.includes('Recenser précisément les besoins'));
+
+  const longNoColon = 'Vérifier les revalorisations tarifaires '.repeat(10);
+  assert.ok(longNoColon.length > 255);
+  const split2 = normalizeActionTitleAndDescription(longNoColon, '');
+  assert.equal(split2.wasSplit, true);
+  assert.ok(split2.name.length <= 240);
+  assert.ok(split2.name.endsWith('…'));
+  assert.equal(split2.avancement, longNoColon.trim());
+});
+
+test('isValidMondayDate and sanitizeMondayText block invalid dates & control chars', () => {
+  assert.equal(isValidMondayDate('2026-12-21'), true);
+  assert.equal(isValidMondayDate('2026-02-29'), false);
+  assert.equal(isValidMondayDate('20266-12-21'), false);
+  assert.equal(isValidMondayDate(''), false);
+  assert.equal(sanitizeMondayText('Bonjour\u0000\n\tmonde', false), 'Bonjour monde');
+  assert.equal(sanitizeMondayText('Ligne 1\r\nLigne 2\u0007', true), 'Ligne 1\nLigne 2');
+});
+
+test('doesActionMatchPerson avoids Guillou surname collisions while matching exact/single-word owners', () => {
+  const baseAction = {
+    id: '1',
+    name: 'Test',
+    groupId: 'topics',
+    groupTitle: '',
+    service: 'Magasin',
+    statut: 'À faire' as const,
+    priorite: 'Normale' as const,
+    responsableIds: [] as string[],
+    responsableNames: '',
+    pilote: 'Christine Guillou',
+    demandeur: 'Vincent',
+    echeance: '',
+    avancement: '',
+    dateCloture: '',
+    createdAt: '',
+    updatedAt: '',
+    updates: [],
+    attachments: [],
+    displayOwner: 'Christine Guillou',
+    ownerTokens: ['Christine Guillou'],
+    isDone: false,
+    isBlocked: false,
+    isOverdue: false,
+    isDueSoon: false,
+    daysUntilDue: null,
+  };
+  const basePerson = {
+    id: 'p1',
+    name: 'Laurent Guillou',
+    service: 'Direction',
+    personIds: [] as string[],
+    personMondayNames: '',
+    frequence: 'Mensuel',
+    suiviPar: 'Vincent',
+    prochainPoint: '',
+    dernierPoint: '',
+    notes: '',
+    attachments: [],
+    updates: [],
+    daysUntilNext: null,
+    isMeetingDue: false,
+  };
+
+  assert.equal(doesActionMatchPerson(baseAction, basePerson), false);
+  assert.equal(doesActionMatchPerson(baseAction, { ...basePerson, name: 'Christine Guillou' }), true);
+  assert.equal(
+    doesActionMatchPerson({ ...baseAction, pilote: 'Christine', ownerTokens: ['Christine'] }, { ...basePerson, name: 'Christine Guillou' }),
+    true
+  );
+  assert.equal(
+    doesActionMatchPerson({ ...baseAction, pilote: 'Guillou', ownerTokens: ['Guillou'] }, basePerson),
+    false
+  );
 });
