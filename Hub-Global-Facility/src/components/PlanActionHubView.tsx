@@ -218,6 +218,7 @@ export default function PlanActionHubView({
   const [newPersonIsGroup, setNewPersonIsGroup] = useState(false);
   const [newPersonName, setNewPersonName] = useState('');
   const [newPersonMondayId, setNewPersonMondayId] = useState('');
+  const [newPersonEmail, setNewPersonEmail] = useState('');
   const [newGroupMembers, setNewGroupMembers] = useState<string[]>([]);
   const [newGroupMemberSearch, setNewGroupMemberSearch] = useState('');
   const [newPersonService, setNewPersonService] = useState('Plannings');
@@ -245,7 +246,7 @@ export default function PlanActionHubView({
   const [recapIncludeDone, setRecapIncludeDone] = useState(false);
   const [recapIncludeAttachments, setRecapIncludeAttachments] = useState(true);
   const [recapCopyMe, setRecapCopyMe] = useState(true);
-  const [recapTestSelfOnly, setRecapTestSelfOnly] = useState(false);
+  const [recapSaveCustomEmail, setRecapSaveCustomEmail] = useState(true);
   const [recapSendEmail, setRecapSendEmail] = useState(true);
   const [recapAlsoHubBell, setRecapAlsoHubBell] = useState(true);
   const [sendingRecap, setSendingRecap] = useState(false);
@@ -1166,6 +1167,7 @@ export default function PlanActionHubView({
     setNewPersonIsGroup(asGroup);
     setNewPersonName('');
     setNewPersonMondayId('');
+    setNewPersonEmail('');
     setNewGroupMembers([]);
     setNewGroupMemberSearch('');
     setNewPersonService(availableServices[0]?.value || 'Plannings');
@@ -1181,8 +1183,11 @@ export default function PlanActionHubView({
     setEditingPerson(person);
     setNewPersonIsGroup(Boolean(person.isGroup));
     setNewPersonName(person.name);
-    const guessedU = assignableUsers.find((u) => normStr(u.name) === normStr(person.name));
+    const guessedU =
+      (person.personIds[0] ? assignableUsers.find((u) => u.id === person.personIds[0]) : undefined) ||
+      assignableUsers.find((u) => normStr(u.name) === normStr(person.name));
     setNewPersonMondayId(person.personIds[0] || guessedU?.id || '');
+    setNewPersonEmail(person.customEmail || guessedU?.email || '');
     setNewGroupMembers(person.memberNames || []);
     setNewGroupMemberSearch('');
     setNewPersonService(person.service || 'Direction / Autre');
@@ -1217,8 +1222,12 @@ export default function PlanActionHubView({
     setSavingPersonMeta(true);
     try {
       const safePatch =
-        patch.frequence !== undefined && person.isGroup
-          ? { ...patch, memberNames: person.memberNames }
+        patch.frequence !== undefined
+          ? {
+              ...patch,
+              ...(person.isGroup ? { memberNames: person.memberNames } : {}),
+              ...(person.customEmail ? { customEmail: person.customEmail } : {}),
+            }
           : patch;
       await updateOneOnOnePerson(monday, person.id, safePatch, subscriberIdsSet);
       if (patch.notes !== undefined) {
@@ -1250,11 +1259,27 @@ export default function PlanActionHubView({
           seen.add(low);
           initial.push({ email: low, name: matched.name });
         }
+        return;
+      }
+      // Fallback : si ce membre hors Monday possède une fiche 1-to-1 avec un e-mail mémorisé
+      const savedCard = peopleMeetings.find(
+        (p) => !p.isGroup && p.customEmail && normStr(p.name) === normStr(nm)
+      );
+      if (savedCard?.customEmail) {
+        const low = savedCard.customEmail.trim().toLowerCase();
+        if (!seen.has(low)) {
+          seen.add(low);
+          initial.push({ email: low, name: savedCard.name });
+        }
       }
     };
 
     if (person.isGroup) {
       person.memberNames.forEach((m) => addByNameOrId(m));
+    } else if (person.customEmail && person.customEmail.includes('@')) {
+      const low = person.customEmail.trim().toLowerCase();
+      seen.add(low);
+      initial.push({ email: low, name: person.name });
     } else {
       addByNameOrId(person.name, person.personIds[0]);
     }
@@ -1271,7 +1296,7 @@ export default function PlanActionHubView({
     setRecapIncludeDone(false);
     setRecapIncludeAttachments(true);
     setRecapCopyMe(false);
-    setRecapTestSelfOnly(false);
+    setRecapSaveCustomEmail(true);
     setRecapSendEmail(true);
     setRecapAlsoHubBell(true);
     setRecapModalOpen(true);
@@ -1285,17 +1310,20 @@ export default function PlanActionHubView({
     }
 
     const selfEm = (userEmail || '').trim().toLowerCase();
-    const baseEmails = recapTestSelfOnly
-      ? selfEm.includes('@')
-        ? [selfEm]
-        : []
-      : recapRecipients.map((r) => r.email.toLowerCase());
+    const typedEmail = recapSearch.trim().toLowerCase();
+    const hasValidTypedEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedEmail);
+    const effectiveRecipients =
+      hasValidTypedEmail && !recapRecipients.some((r) => r.email.toLowerCase() === typedEmail)
+        ? [...recapRecipients, { email: typedEmail, name: selectedPerson.isGroup ? typedEmail : selectedPerson.name }]
+        : recapRecipients;
+
+    const baseEmails = effectiveRecipients.map((r) => r.email.toLowerCase());
 
     const alreadyHasSelf = Boolean(selfEm && baseEmails.includes(selfEm));
     const finalEmails = Array.from(
       new Set([
         ...baseEmails,
-        ...(recapSendEmail && !recapTestSelfOnly && recapCopyMe && !alreadyHasSelf && selfEm.includes('@')
+        ...(recapSendEmail && recapCopyMe && !alreadyHasSelf && selfEm.includes('@')
           ? [selfEm]
           : []),
       ])
@@ -1306,15 +1334,30 @@ export default function PlanActionHubView({
       return;
     }
 
-    // Abonnés au tableau privé éligibles à la notification Hub & Monday (inclut soi-même si explicitement destinataire ou mode test !)
+    // Détection d'un nouvel e-mail hors Monday à mémoriser sur la fiche 1-to-1
+    const linkedMondayEmail = !selectedPerson.isGroup
+      ? (
+          (selectedPerson.personIds[0]
+            ? assignableUsers.find((u) => u.id === selectedPerson.personIds[0])
+            : undefined) ||
+          assignableUsers.find((u) => normStr(u.name) === normStr(selectedPerson.name))
+        )?.email
+          ?.trim()
+          .toLowerCase() || ''
+      : '';
+    const candidateCustomEmail =
+      !selectedPerson.isGroup && !linkedMondayEmail
+        ? baseEmails.find(
+            (em) =>
+              em !== selectedPerson.customEmail.toLowerCase() &&
+              (em !== selfEm || normStr(selectedPerson.name) === normStr(userName))
+          ) || ''
+        : '';
+
+    // Abonnés au tableau privé éligibles à la notification Hub & Monday (inclut soi-même si explicitement destinataire)
     const recipientSet = new Set(baseEmails);
     const bellTargets = recapAlsoHubBell
-      ? boardSubscribers.filter((u) => {
-          if (recapTestSelfOnly) {
-            return (userId && u.id === String(userId)) || (selfEm && u.email?.toLowerCase() === selfEm);
-          }
-          return Boolean(u.email && recipientSet.has(u.email.toLowerCase()));
-        })
+      ? boardSubscribers.filter((u) => Boolean(u.email && recipientSet.has(u.email.toLowerCase())))
       : [];
 
     if (!recapSendEmail && bellTargets.length === 0) {
@@ -1360,6 +1403,26 @@ export default function PlanActionHubView({
         );
       }
 
+      // Mémorisation automatique de l'adresse e-mail sur la fiche 1-to-1 si demandé
+      let savedEmailOnCard = false;
+      const sendSucceeded = !recapSendEmail ? bellCount > 0 : emailRes?.status === 'sent';
+      if (sendSucceeded && recapSaveCustomEmail && candidateCustomEmail && !isViewerAccount) {
+        try {
+          await updateOneOnOnePerson(
+            monday,
+            selectedPerson.id,
+            {
+              frequence: selectedPerson.frequence,
+              customEmail: candidateCustomEmail,
+            },
+            subscriberIdsSet
+          );
+          savedEmailOnCard = true;
+        } catch (saveErr) {
+          console.warn('[PlanAction] Impossible de mémoriser customEmail:', saveErr);
+        }
+      }
+
       if (!recapSendEmail) {
         if (bellCount > 0) {
           toast.success(
@@ -1372,10 +1435,12 @@ export default function PlanActionHubView({
         }
       } else if (emailRes?.status === 'sent') {
         toast.success(
-          `${emailRes.message}${bellCount > 0 ? ` + 🔔 ${bellCount} notif(s) Hub & Monday` : ''}`
+          `${emailRes.message}${bellCount > 0 ? ` + 🔔 ${bellCount} notif(s) Hub & Monday` : ''}${
+            savedEmailOnCard ? ` · 💾 E-mail mémorisé sur la fiche` : ''
+          }`
         );
         setRecapModalOpen(false);
-        if (bellCount > 0) await loadData(true);
+        if (bellCount > 0 || savedEmailOnCard) await loadData(true);
       } else if (emailRes?.status === 'bridge_not_deployed') {
         toast.warning(emailRes.message);
       } else {
@@ -1492,6 +1557,11 @@ export default function PlanActionHubView({
       toast.error('Ajoutez au moins un membre dans ce groupe.');
       return;
     }
+    const cleanEmail = newPersonEmail.trim().toLowerCase();
+    if (!newPersonIsGroup && cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      toast.error('Adresse e-mail invalide.');
+      return;
+    }
     setCreatingPerson(true);
     try {
       ensureServiceInState(newPersonService);
@@ -1503,6 +1573,15 @@ export default function PlanActionHubView({
           ? [newPersonMondayId]
           : [];
       const resolvedMemberNames = newPersonIsGroup ? newGroupMembers : [];
+      const matchedMondayEmail =
+        !newPersonIsGroup && newPersonMondayId
+          ? assignableUsers.find((u) => u.id === newPersonMondayId)?.email?.trim().toLowerCase() || ''
+          : '';
+      const resolvedCustomEmail = newPersonIsGroup
+        ? ''
+        : cleanEmail && cleanEmail !== matchedMondayEmail
+          ? cleanEmail
+          : '';
 
       if (editingPerson) {
         await updateOneOnOnePerson(
@@ -1513,6 +1592,7 @@ export default function PlanActionHubView({
             service: newPersonService,
             personIds: resolvedMemberIds,
             memberNames: resolvedMemberNames,
+            customEmail: resolvedCustomEmail,
             frequence: newPersonFreq,
             prochainPoint: newPersonNextDate,
           },
@@ -1530,6 +1610,7 @@ export default function PlanActionHubView({
             service: newPersonService,
             personIds: resolvedMemberIds,
             memberNames: resolvedMemberNames,
+            customEmail: resolvedCustomEmail,
             frequence: newPersonFreq,
             suiviPar: userName || 'Direction',
             prochainPoint: newPersonNextDate,
@@ -2789,6 +2870,7 @@ export default function PlanActionHubView({
                             ? `Dernier point le ${formatShortFrDate(selectedPerson.dernierPoint)}`
                             : 'Aucun point encore clôturé'}
                           {selectedPerson.suiviPar ? ` · Suivi par ${selectedPerson.suiviPar}` : ''}
+                          {!selectedPerson.isGroup && selectedPerson.customEmail ? ` · 📧 ${selectedPerson.customEmail}` : ''}
                         </div>
                         {selectedPerson.isGroup && selectedPerson.memberNames.length > 0 && (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '6px' }}>
@@ -4066,35 +4148,57 @@ export default function PlanActionHubView({
 
               {/* ÉTAPE 1 : Nom (ou choix du collaborateur en mode 1-to-1) */}
               {!newPersonIsGroup ? (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px' }}>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                      1. Collaborateur Monday ({assignableUsers.length} comptes)
-                    </label>
-                    <FacilitySelect
-                      value={newPersonMondayId}
-                      options={mondayUserSelectOptions}
-                      searchable
-                      minWidth="100%"
-                      onChange={(uid) => {
-                        setNewPersonMondayId(uid);
-                        const found = assignableUsers.find((u) => u.id === uid);
-                        if (found) setNewPersonName(found.name);
-                      }}
-                    />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
+                        1. Collaborateur Monday ({assignableUsers.length} comptes)
+                      </label>
+                      <FacilitySelect
+                        value={newPersonMondayId}
+                        options={mondayUserSelectOptions}
+                        searchable
+                        minWidth="100%"
+                        onChange={(uid) => {
+                          setNewPersonMondayId(uid);
+                          const found = assignableUsers.find((u) => u.id === uid);
+                          if (found) {
+                            setNewPersonName(found.name);
+                            if (found.email) setNewPersonEmail(found.email);
+                          }
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
+                        Nom affiché *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={newPersonName}
+                        onChange={(e) => setNewPersonName(e.target.value)}
+                        placeholder="Ex : Stéphanie MOREAU, Natacha Thomas…"
+                        style={{ width: '100%', boxSizing: 'border-box', padding: '9px 11px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '13px', fontWeight: 600, color: '#0B2D48' }}
+                      />
+                    </div>
                   </div>
                   <div>
                     <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#0B2D48', marginBottom: '5px' }}>
-                      Nom affiché *
+                      📧 Adresse e-mail (pour les récapitulatifs — utile si hors Monday)
                     </label>
                     <input
-                      type="text"
-                      required
-                      value={newPersonName}
-                      onChange={(e) => setNewPersonName(e.target.value)}
-                      placeholder="Ex : Natacha Thomas, Christophe Le Mauff…"
+                      type="email"
+                      value={newPersonEmail}
+                      onChange={(e) => setNewPersonEmail(e.target.value)}
+                      placeholder="Ex : smoreau@groupefacility.fr"
                       style={{ width: '100%', boxSizing: 'border-box', padding: '9px 11px', borderRadius: '10px', border: '1.5px solid #CBD5E1', fontSize: '13px', fontWeight: 600, color: '#0B2D48' }}
                     />
+                    <div style={{ fontSize: '11px', color: '#64748B', marginTop: '4px' }}>
+                      {newPersonMondayId
+                        ? 'Synchronisée avec le compte Monday (modifiable si vous souhaitez utiliser une autre adresse).'
+                        : 'Mémorisée sur la fiche pour pré-remplir automatiquement l’envoi des récapitulatifs.'}
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -4947,192 +5051,227 @@ export default function PlanActionHubView({
 
             <div style={{ padding: '18px 20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
               {/* Destinataires à puces propres (exactement comme Personne(s) concernée(s)) */}
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
-                  <label style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>
-                    Destinataire(s) ({recapTestSelfOnly ? 1 : recapRecipients.length})
-                  </label>
-                  {userEmail && userEmail.includes('@') && (
-                    <div style={{ display: 'inline-flex', gap: '3px', padding: '2px', borderRadius: '8px', backgroundColor: '#F1F5F9' }}>
-                      {[
-                        { test: false, label: 'Normal' },
-                        { test: true, label: '🧪 Moi seul (test)' },
-                      ].map((m) => {
-                        const act = recapTestSelfOnly === m.test;
-                        return (
-                          <button
-                            key={String(m.test)}
-                            type="button"
-                            onClick={() => setRecapTestSelfOnly(m.test)}
-                            style={{
-                              padding: '3px 8px',
-                              borderRadius: '6px',
-                              border: 'none',
-                              backgroundColor: act ? (m.test ? '#FFF7ED' : '#FFFFFF') : 'transparent',
-                              color: act ? (m.test ? '#C2410C' : '#0B2D48') : '#64748B',
-                              fontSize: '11px',
-                              fontWeight: 800,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {m.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+              {(() => {
+                const selfLow = (userEmail || '').trim().toLowerCase();
+                const typedEmail = recapSearch.trim().toLowerCase();
+                const hasTypedValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedEmail);
+                const previewEmails = Array.from(
+                  new Set([
+                    ...recapRecipients.map((r) => r.email.toLowerCase()),
+                    ...(hasTypedValid ? [typedEmail] : []),
+                  ])
+                );
+                const linkedMondayEmail = !selectedPerson.isGroup
+                  ? (
+                      (selectedPerson.personIds[0]
+                        ? assignableUsers.find((u) => u.id === selectedPerson.personIds[0])
+                        : undefined) ||
+                      assignableUsers.find((u) => normStr(u.name) === normStr(selectedPerson.name))
+                    )?.email
+                      ?.trim()
+                      .toLowerCase() || ''
+                  : '';
+                const candidateToMemorize =
+                  !selectedPerson.isGroup && !linkedMondayEmail && !isViewerAccount
+                    ? previewEmails.find(
+                        (em) =>
+                          em !== selectedPerson.customEmail.toLowerCase() &&
+                          (em !== selfLow || normStr(selectedPerson.name) === normStr(userName))
+                      ) || ''
+                    : '';
 
-                {recapTestSelfOnly ? (
-                  <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#FFF7ED', border: '1.5px solid #FDBA74', fontSize: '12px', fontWeight: 700, color: '#C2410C' }}>
-                    🧪 Mode test : envoyé uniquement à <strong>{userEmail}</strong> (aucun autre destinataire alerté).
-                  </div>
-                ) : (
+                return (
                   <div>
-                    <div
-                      onClick={() => setRecapPickerOpen(true)}
-                      style={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        alignItems: 'center',
-                        gap: '6px',
-                        padding: '6px 9px',
-                        borderRadius: '10px',
-                        border: recapPickerOpen ? '1.5px solid #0097D7' : '1.5px solid #CBD5E1',
-                        backgroundColor: '#FFFFFF',
-                        minHeight: '40px',
-                        cursor: 'text',
-                      }}
-                    >
-                      {recapRecipients.map((r) => (
-                        <span
-                          key={r.email}
-                          title={r.email}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            padding: '2.5px 8px 2.5px 4px',
-                            borderRadius: '999px',
-                            backgroundColor: '#EBF6FC',
-                            border: '1px solid #BAE6FD',
-                            color: '#0B2D48',
-                            fontSize: '12px',
-                            fontWeight: 700,
-                          }}
-                        >
-                          <PersonAvatar name={r.name} photoThumb={getPhotoForName(r.name)} size={19} radius="50%" />
-                          <span>{r.name}</span>
-                          <button
-                            type="button"
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              setRecapRecipients((prev) => prev.filter((x) => x.email !== r.email));
-                            }}
-                            style={{ border: 'none', background: 'transparent', color: '#64748B', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
-                          >
-                            <X size={12} />
-                          </button>
-                        </span>
-                      ))}
-                      <input
-                        type="text"
-                        value={recapSearch}
-                        onFocus={() => setRecapPickerOpen(true)}
-                        onChange={(e) => {
-                          setRecapSearch(e.target.value);
-                          setRecapPickerOpen(true);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && recapSearch.trim()) {
-                            e.preventDefault();
-                            const clean = recapSearch.trim().toLowerCase();
-                            const found = assignableUsers.find(
-                              (u) =>
-                                u.email &&
-                                (normStr(u.name).includes(normStr(recapSearch)) ||
-                                  u.email.toLowerCase().includes(clean)) &&
-                                !recapRecipients.some((r) => r.email === u.email.toLowerCase())
-                            );
-                            if (found && !clean.includes('@')) {
-                              setRecapRecipients((prev) => [
-                                ...prev,
-                                { email: found.email.toLowerCase(), name: found.name },
-                              ]);
-                              setRecapSearch('');
-                            } else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
-                              if (!recapRecipients.some((r) => r.email === clean)) {
-                                setRecapRecipients((prev) => [...prev, { email: clean, name: clean }]);
-                              }
-                              setRecapSearch('');
-                            }
-                          }
-                        }}
-                        placeholder={recapRecipients.length ? '+ Ajouter…' : 'Choisir un collaborateur ou saisir un e-mail…'}
-                        style={{ flex: '1 1 130px', minWidth: '110px', border: 'none', outline: 'none', fontSize: '12.5px', color: '#0B2D48' }}
-                      />
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                      <label style={{ fontSize: '12px', fontWeight: 800, color: '#0B2D48' }}>
+                        Destinataire(s) ({recapRecipients.length})
+                      </label>
                     </div>
 
-                    {recapPickerOpen && (
-                      <div style={{ marginTop: '4px', borderRadius: '10px', border: '1px solid #BAE6FD', backgroundColor: '#FFFFFF', boxShadow: '0 10px 24px rgba(11, 45, 72, 0.14)', maxHeight: '165px', overflowY: 'auto', padding: '5px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 7px 5px', fontSize: '10.5px', color: '#64748B', fontWeight: 700 }}>
-                          <span>Collaborateurs Monday avec e-mail</span>
-                          <button type="button" onClick={() => setRecapPickerOpen(false)} style={{ border: 'none', background: 'transparent', color: '#0097D7', fontWeight: 700, fontSize: '11px', cursor: 'pointer' }}>
-                            Fermer
-                          </button>
-                        </div>
-                        {assignableUsers
-                          .filter((u) => {
-                            if (!u.email || !u.email.includes('@')) return false;
-                            if (recapRecipients.some((r) => r.email === u.email.toLowerCase())) return false;
-                            const q = normStr(recapSearch);
-                            return !q || normStr(`${u.name} ${u.email}`).includes(q);
-                          })
-                          .slice(0, 15)
-                          .map((u) => (
+                    <div>
+                      <div
+                        onClick={() => setRecapPickerOpen(true)}
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '6px 9px',
+                          borderRadius: '10px',
+                          border: recapPickerOpen ? '1.5px solid #0097D7' : '1.5px solid #CBD5E1',
+                          backgroundColor: '#FFFFFF',
+                          minHeight: '40px',
+                          cursor: 'text',
+                        }}
+                      >
+                        {recapRecipients.map((r) => (
+                          <span
+                            key={r.email}
+                            title={r.email}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              padding: '2.5px 8px 2.5px 4px',
+                              borderRadius: '999px',
+                              backgroundColor: '#EBF6FC',
+                              border: '1px solid #BAE6FD',
+                              color: '#0B2D48',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                            }}
+                          >
+                            <PersonAvatar name={r.name} photoThumb={getPhotoForName(r.name)} size={19} radius="50%" />
+                            <span>{r.name}</span>
                             <button
-                              key={u.id}
                               type="button"
-                              onClick={() => {
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                setRecapRecipients((prev) => prev.filter((x) => x.email !== r.email));
+                              }}
+                              style={{ border: 'none', background: 'transparent', color: '#64748B', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                            >
+                              <X size={12} />
+                            </button>
+                          </span>
+                        ))}
+                        <input
+                          type="text"
+                          value={recapSearch}
+                          onFocus={() => setRecapPickerOpen(true)}
+                          onChange={(e) => {
+                            setRecapSearch(e.target.value);
+                            setRecapPickerOpen(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && recapSearch.trim()) {
+                              e.preventDefault();
+                              const clean = recapSearch.trim().toLowerCase();
+                              const found = assignableUsers.find(
+                                (u) =>
+                                  u.email &&
+                                  (normStr(u.name).includes(normStr(recapSearch)) ||
+                                    u.email.toLowerCase().includes(clean)) &&
+                                  !recapRecipients.some((r) => r.email === u.email.toLowerCase())
+                              );
+                              if (found && !clean.includes('@')) {
                                 setRecapRecipients((prev) => [
                                   ...prev,
-                                  { email: u.email.toLowerCase(), name: u.name },
+                                  { email: found.email.toLowerCase(), name: found.name },
                                 ]);
                                 setRecapSearch('');
-                              }}
-                              style={{ width: '100%', textAlign: 'left', padding: '5px 8px', borderRadius: '8px', border: 'none', backgroundColor: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
-                            >
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', fontWeight: 700, color: '#0B2D48' }}>
-                                <PersonAvatar name={u.name} photoThumb={u.photoThumb} size={22} radius="50%" />
-                                <span>{u.name}</span>
-                              </span>
-                              <span style={{ fontSize: '11px', color: '#64748B' }}>{u.email}</span>
-                            </button>
-                          ))}
-                        {/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recapSearch.trim().toLowerCase()) &&
-                          !recapRecipients.some((r) => r.email === recapSearch.trim().toLowerCase()) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const em = recapSearch.trim().toLowerCase();
-                                setRecapRecipients((prev) => [...prev, { email: em, name: em }]);
+                              } else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+                                if (!recapRecipients.some((r) => r.email === clean)) {
+                                  const chipLabel =
+                                    !selectedPerson.isGroup && recapRecipients.length === 0
+                                      ? selectedPerson.name
+                                      : clean;
+                                  setRecapRecipients((prev) => [...prev, { email: clean, name: chipLabel }]);
+                                }
                                 setRecapSearch('');
-                              }}
-                              style={{ width: '100%', textAlign: 'left', padding: '7px 8px', borderRadius: '8px', border: 'none', backgroundColor: '#F0F9FF', color: '#0369A1', fontSize: '12px', fontWeight: 700, cursor: 'pointer', marginTop: '3px' }}
-                            >
-                              + Ajouter « {recapSearch.trim().toLowerCase()} » (hors Monday)
+                              }
+                            }
+                          }}
+                          placeholder={recapRecipients.length ? '+ Ajouter…' : 'Choisir un collaborateur ou saisir un e-mail…'}
+                          style={{ flex: '1 1 130px', minWidth: '110px', border: 'none', outline: 'none', fontSize: '12.5px', color: '#0B2D48' }}
+                        />
+                      </div>
+
+                      {recapPickerOpen && (
+                        <div style={{ marginTop: '4px', borderRadius: '10px', border: '1px solid #BAE6FD', backgroundColor: '#FFFFFF', boxShadow: '0 10px 24px rgba(11, 45, 72, 0.14)', maxHeight: '165px', overflowY: 'auto', padding: '5px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 7px 5px', fontSize: '10.5px', color: '#64748B', fontWeight: 700 }}>
+                            <span>Collaborateurs Monday avec e-mail</span>
+                            <button type="button" onClick={() => setRecapPickerOpen(false)} style={{ border: 'none', background: 'transparent', color: '#0097D7', fontWeight: 700, fontSize: '11px', cursor: 'pointer' }}>
+                              Fermer
                             </button>
-                          )}
-                      </div>
-                    )}
-                    {recapRecipients.length === 0 && (
-                      <div style={{ marginTop: '4px', fontSize: '11.5px', color: '#B45309', fontWeight: 600 }}>
-                        ℹ️ Aucune adresse e-mail détectée automatiquement pour « {selectedPerson.name} » — choisissez un compte ou saisissez son adresse + Entrée.
-                      </div>
-                    )}
+                          </div>
+                          {assignableUsers
+                            .filter((u) => {
+                              if (!u.email || !u.email.includes('@')) return false;
+                              if (recapRecipients.some((r) => r.email === u.email.toLowerCase())) return false;
+                              const q = normStr(recapSearch);
+                              return !q || normStr(`${u.name} ${u.email}`).includes(q);
+                            })
+                            .slice(0, 15)
+                            .map((u) => (
+                              <button
+                                key={u.id}
+                                type="button"
+                                onClick={() => {
+                                  setRecapRecipients((prev) => [
+                                    ...prev,
+                                    { email: u.email.toLowerCase(), name: u.name },
+                                  ]);
+                                  setRecapSearch('');
+                                }}
+                                style={{ width: '100%', textAlign: 'left', padding: '5px 8px', borderRadius: '8px', border: 'none', backgroundColor: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
+                              >
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', fontWeight: 700, color: '#0B2D48' }}>
+                                  <PersonAvatar name={u.name} photoThumb={u.photoThumb} size={22} radius="50%" />
+                                  <span>{u.name}</span>
+                                </span>
+                                <span style={{ fontSize: '11px', color: '#64748B' }}>{u.email}</span>
+                              </button>
+                            ))}
+                          {hasTypedValid &&
+                            !recapRecipients.some((r) => r.email === typedEmail) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const chipLabel =
+                                    !selectedPerson.isGroup && recapRecipients.length === 0
+                                      ? selectedPerson.name
+                                      : typedEmail;
+                                  setRecapRecipients((prev) => [...prev, { email: typedEmail, name: chipLabel }]);
+                                  setRecapSearch('');
+                                }}
+                                style={{ width: '100%', textAlign: 'left', padding: '7px 8px', borderRadius: '8px', border: 'none', backgroundColor: '#F0F9FF', color: '#0369A1', fontSize: '12px', fontWeight: 700, cursor: 'pointer', marginTop: '3px' }}
+                              >
+                                + Ajouter « {typedEmail} » (hors Monday)
+                              </button>
+                            )}
+                        </div>
+                      )}
+
+                      {candidateToMemorize && (
+                        <label
+                          style={{
+                            marginTop: '7px',
+                            padding: '7px 10px',
+                            borderRadius: '9px',
+                            backgroundColor: '#F0F9FF',
+                            border: '1px solid #BAE6FD',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            color: '#0369A1',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={recapSaveCustomEmail}
+                            onChange={(e) => setRecapSaveCustomEmail(e.target.checked)}
+                            style={{ accentColor: '#0097D7' }}
+                          />
+                          <span>
+                            💾 Mémoriser <strong>{candidateToMemorize}</strong> sur la fiche de{' '}
+                            <strong>{selectedPerson.name}</strong> pour les prochains envois
+                          </span>
+                        </label>
+                      )}
+
+                      {recapRecipients.length === 0 && !hasTypedValid && (
+                        <div style={{ marginTop: '5px', fontSize: '11.5px', color: '#B45309', fontWeight: 600 }}>
+                          ℹ️ Aucune adresse e-mail détectée pour « {selectedPerson.name} » (hors Monday) — saisissez son adresse ci-dessus + Entrée (elle pourra être mémorisée automatiquement sur sa fiche).
+                        </div>
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
+                );
+              })()}
 
               {/* Message d'introduction */}
               <div>
@@ -5231,19 +5370,18 @@ export default function PlanActionHubView({
                 {/* Canaux d'envoi indépendants : E-mail et/ou Notification Hub & Monday */}
                 {(() => {
                   const selfLow = (userEmail || '').trim().toLowerCase();
-                  const activeEmails = recapTestSelfOnly
-                    ? selfLow
-                      ? [selfLow]
-                      : []
-                    : recapRecipients.map((r) => r.email.toLowerCase());
+                  const typedLow = recapSearch.trim().toLowerCase();
+                  const activeEmails = Array.from(
+                    new Set([
+                      ...recapRecipients.map((r) => r.email.toLowerCase()),
+                      ...(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedLow) ? [typedLow] : []),
+                    ])
+                  );
                   const alreadyContainsSelf = Boolean(selfLow && activeEmails.includes(selfLow));
                   const activeSet = new Set(activeEmails);
-                  const eligibleHubUsers = boardSubscribers.filter((u) => {
-                    if (recapTestSelfOnly) {
-                      return (userId && u.id === String(userId)) || (selfLow && u.email?.toLowerCase() === selfLow);
-                    }
-                    return Boolean(u.email && activeSet.has(u.email.toLowerCase()));
-                  });
+                  const eligibleHubUsers = boardSubscribers.filter((u) =>
+                    Boolean(u.email && activeSet.has(u.email.toLowerCase()))
+                  );
                   return (
                     <div style={{ marginTop: '4px', paddingTop: '8px', borderTop: '1px dashed #CBD5E1', display: 'flex', flexDirection: 'column', gap: '7px' }}>
                       <div style={{ fontSize: '11px', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
@@ -5258,7 +5396,7 @@ export default function PlanActionHubView({
                         />
                         <span>📧 Envoyer par e-mail (Brevo + pièces jointes PDF)</span>
                       </label>
-                      {recapSendEmail && !recapTestSelfOnly && !alreadyContainsSelf && selfLow.includes('@') && (
+                      {recapSendEmail && !alreadyContainsSelf && selfLow.includes('@') && (
                         <label style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingLeft: '22px', fontSize: '12px', fontWeight: 600, color: '#475569', cursor: 'pointer' }}>
                           <input
                             type="checkbox"

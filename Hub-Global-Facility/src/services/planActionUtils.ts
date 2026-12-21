@@ -85,35 +85,79 @@ export interface PersonMatchLike {
   memberNames?: string[];
 }
 
-export function encodeOneOnOnePilote(frequence: string, memberNames?: string[]): string {
+export function encodeOneOnOnePilote(
+  frequence: string,
+  memberNames?: string[],
+  customEmail?: string
+): string {
   const freq = sanitizeMondayText(frequence || 'Hebdomadaire', false) || 'Hebdomadaire';
   const cleanMembers = Array.from(
     new Set((memberNames || []).map((m) => sanitizeMondayText(m, false)).filter(Boolean))
   );
-  if (cleanMembers.length === 0) return freq.slice(0, 240);
-  return `${freq} | Membres: ${cleanMembers.join(', ')}`.slice(0, 240);
+  const rawEmail = sanitizeMondayText(customEmail || '', false).toLowerCase();
+  const cleanEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : '';
+
+  const emailSuffix = cleanEmail ? ` | Email: ${cleanEmail}` : '';
+  if (cleanMembers.length === 0) {
+    return `${freq}${emailSuffix}`.slice(0, 240);
+  }
+  const membersPart = ` | Membres: ${cleanMembers.join(', ')}`;
+  const full = `${freq}${membersPart}${emailSuffix}`;
+  if (full.length <= 240) return full;
+
+  // Préserve toujours la fréquence et l'e-mail si la liste des membres dépasse 240 caractères
+  const budgetForMembers = Math.max(0, 240 - freq.length - emailSuffix.length);
+  return `${freq}${membersPart.slice(0, budgetForMembers)}${emailSuffix}`.slice(0, 240);
 }
 
 export function parseOneOnOnePilote(raw: string): {
   frequence: string;
   memberNames: string[];
+  customEmail: string;
   isGroup: boolean;
 } {
   const clean = sanitizeMondayText(raw || '', false);
-  const match = clean.match(/^(.*?)\s*\|\s*Membres\s*:\s*(.+)$/i);
-  if (!match) {
-    return { frequence: clean || 'Hebdomadaire', memberNames: [], isGroup: false };
+  if (!clean) {
+    return { frequence: 'Hebdomadaire', memberNames: [], customEmail: '', isGroup: false };
   }
-  const frequence = match[1].trim() || 'Hebdomadaire';
-  const memberNames = Array.from(
-    new Set(
-      match[2]
-        .split(/[,;]+/)
-        .map((m) => m.trim())
-        .filter(Boolean)
-    )
-  );
-  return { frequence, memberNames, isGroup: memberNames.length > 0 };
+
+  const segments = clean.split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean);
+  let frequence = '';
+  let memberNames: string[] = [];
+  let customEmail = '';
+
+  for (const seg of segments) {
+    const membersMatch = seg.match(/^Membres\s*:\s*(.+)$/i);
+    if (membersMatch) {
+      memberNames = Array.from(
+        new Set(
+          membersMatch[1]
+            .split(/[,;]+/)
+            .map((m) => m.trim())
+            .filter(Boolean)
+        )
+      );
+      continue;
+    }
+    const emailMatch = seg.match(/^Email\s*:\s*(.+)$/i);
+    if (emailMatch) {
+      const candidate = emailMatch[1].trim().toLowerCase();
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
+        customEmail = candidate;
+      }
+      continue;
+    }
+    if (!frequence) {
+      frequence = seg;
+    }
+  }
+
+  return {
+    frequence: frequence || 'Hebdomadaire',
+    memberNames,
+    customEmail,
+    isGroup: memberNames.length > 0,
+  };
 }
 
 export function parseActionDemandeur(raw: string): { demandeur: string; groupTag: string } {

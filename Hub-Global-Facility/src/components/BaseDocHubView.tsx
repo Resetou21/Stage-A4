@@ -70,7 +70,7 @@ interface MondayEmailContact {
   email: string;
 }
 
-type MailDeliveryMode = 'normal' | 'self_only' | 'silent';
+type MailDeliveryMode = 'normal' | 'silent';
 
 const CHIP_AVATAR_PALETTE = ['#0B2D48', '#0077B6', '#0F766E', '#7E22CE', '#C2410C', '#1D4ED8', '#047857', '#B45309'];
 
@@ -621,9 +621,6 @@ export default function BaseDocHubView({
 
   const createRecipientEmails = useMemo(() => {
     if (createMailMode === 'silent') return [];
-    if (createMailMode === 'self_only') {
-      return normalizedSelfEmail && normalizedSelfEmail.includes('@') ? [normalizedSelfEmail] : [];
-    }
     return resolveRecipientEmailsForServices(
       createTargetServices,
       createSelectedMondayEmails,
@@ -631,7 +628,6 @@ export default function BaseDocHubView({
     );
   }, [
     createMailMode,
-    normalizedSelfEmail,
     resolveRecipientEmailsForServices,
     createTargetServices,
     createSelectedMondayEmails,
@@ -645,9 +641,6 @@ export default function BaseDocHubView({
 
   const editRecipientEmails = useMemo(() => {
     if (editMailMode === 'silent') return [];
-    if (editMailMode === 'self_only') {
-      return normalizedSelfEmail && normalizedSelfEmail.includes('@') ? [normalizedSelfEmail] : [];
-    }
     return resolveRecipientEmailsForServices(
       editTargetServices,
       editSelectedMondayEmails,
@@ -655,7 +648,6 @@ export default function BaseDocHubView({
     );
   }, [
     editMailMode,
-    normalizedSelfEmail,
     resolveRecipientEmailsForServices,
     editTargetServices,
     editSelectedMondayEmails,
@@ -796,7 +788,7 @@ export default function BaseDocHubView({
       createTargetServices.length === 0 &&
       createRecipientEmails.length === 0
     ) {
-      notify('err', 'Sélectionnez au moins un service ou un destinataire (ou passez en Mode test / Sans e-mail à l’Étape 8).');
+      notify('err', 'Sélectionnez au moins un service ou un destinataire (ou choisissez « Sans mail » à l’Étape 8).');
       return;
     }
 
@@ -2551,9 +2543,6 @@ export default function BaseDocHubView({
                       {(
                         [
                           { id: 'normal' as MailDeliveryMode, label: 'Normal' },
-                          ...(normalizedSelfEmail.includes('@')
-                            ? [{ id: 'self_only' as MailDeliveryMode, label: '🧪 Moi seul (test)' }]
-                            : []),
                           { id: 'silent' as MailDeliveryMode, label: '🔕 Sans mail' },
                         ]
                       ).map((mode) => {
@@ -2567,8 +2556,8 @@ export default function BaseDocHubView({
                               padding: '4px 8px',
                               borderRadius: '6px',
                               border: 'none',
-                              backgroundColor: active ? (mode.id === 'self_only' ? '#FFF7ED' : '#FFFFFF') : 'transparent',
-                              color: active ? (mode.id === 'self_only' ? '#C2410C' : '#0B2D48') : '#64748B',
+                              backgroundColor: active ? '#FFFFFF' : 'transparent',
+                              color: active ? '#0B2D48' : '#64748B',
                               fontSize: '11px',
                               fontWeight: 800,
                               cursor: 'pointer',
@@ -2599,10 +2588,6 @@ export default function BaseDocHubView({
                         setCreateExcludedEmails((prev) => (prev.includes(low) ? prev : [...prev, low]));
                       }}
                     />
-                  ) : createMailMode === 'self_only' ? (
-                    <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#FFF7ED', border: '1.5px solid #FDBA74', fontSize: '12px', fontWeight: 700, color: '#C2410C' }}>
-                      🧪 Mode test actif : les services cochés sont bien enregistrés sur Monday, mais l’alerte mail partira <strong>uniquement vers {normalizedSelfEmail}</strong>.
-                    </div>
                   ) : (
                     <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', fontSize: '12px', fontWeight: 600, color: '#64748B' }}>
                       🔕 Aucun e-mail ne sera envoyé — le document sera uniquement créé et renommé sur Monday.
@@ -2987,9 +2972,6 @@ export default function BaseDocHubView({
                           {(
                             [
                               { id: 'normal' as MailDeliveryMode, label: 'Normal' },
-                              ...(normalizedSelfEmail.includes('@')
-                                ? [{ id: 'self_only' as MailDeliveryMode, label: '🧪 Moi seul (test)' }]
-                                : []),
                               { id: 'silent' as MailDeliveryMode, label: '🔕 Sans mail' },
                             ]
                           ).map((mode) => {
@@ -3003,8 +2985,8 @@ export default function BaseDocHubView({
                                   padding: '4px 8px',
                                   borderRadius: '6px',
                                   border: 'none',
-                                  backgroundColor: active ? (mode.id === 'self_only' ? '#FFF7ED' : '#FFFFFF') : 'transparent',
-                                  color: active ? (mode.id === 'self_only' ? '#C2410C' : '#0B2D48') : '#64748B',
+                                  backgroundColor: active ? '#FFFFFF' : 'transparent',
+                                  color: active ? '#0B2D48' : '#64748B',
                                   fontSize: '11px',
                                   fontWeight: 800,
                                   cursor: 'pointer',
@@ -3035,10 +3017,6 @@ export default function BaseDocHubView({
                             setEditExcludedEmails((prev) => (prev.includes(low) ? prev : [...prev, low]));
                           }}
                         />
-                      ) : editMailMode === 'self_only' ? (
-                        <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#FFF7ED', border: '1.5px solid #FDBA74', fontSize: '12px', fontWeight: 700, color: '#C2410C' }}>
-                          🧪 Mode test actif : l’alerte de révision partira <strong>uniquement vers {normalizedSelfEmail}</strong>.
-                        </div>
                       ) : (
                         <div style={{ padding: '9px 12px', borderRadius: '10px', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', fontSize: '12px', fontWeight: 600, color: '#64748B' }}>
                           🔕 Aucun e-mail ne sera envoyé.

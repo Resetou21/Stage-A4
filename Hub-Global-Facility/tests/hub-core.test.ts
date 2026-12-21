@@ -169,6 +169,21 @@ test('multi-person group encoding/parsing and member-level action matching work 
   assert.equal(soloPilote.isGroup, false);
   assert.equal(soloPilote.frequence, 'Mensuel');
   assert.deepEqual(soloPilote.memberNames, []);
+  assert.equal(soloPilote.customEmail, '');
+
+  // Mémorisation d'un e-mail hors Monday (ex: Stéphanie MOREAU) sans nouvelle colonne
+  const soloWithEmailEnc = encodeOneOnOnePilote('Mensuel', [], 'SMoreau@GroupeFacility.fr');
+  assert.equal(soloWithEmailEnc, 'Mensuel | Email: smoreau@groupefacility.fr');
+  const soloWithEmailParsed = parseOneOnOnePilote(soloWithEmailEnc);
+  assert.equal(soloWithEmailParsed.isGroup, false);
+  assert.equal(soloWithEmailParsed.frequence, 'Mensuel');
+  assert.equal(soloWithEmailParsed.customEmail, 'smoreau@groupefacility.fr');
+
+  const groupWithEmailEnc = encodeOneOnOnePilote('Hebdomadaire', ['Vincent RIVIÈRE', 'Stéphanie MOREAU'], 'smoreau@groupefacility.fr');
+  const groupWithEmailParsed = parseOneOnOnePilote(groupWithEmailEnc);
+  assert.equal(groupWithEmailParsed.isGroup, true);
+  assert.deepEqual(groupWithEmailParsed.memberNames, ['Vincent RIVIÈRE', 'Stéphanie MOREAU']);
+  assert.equal(groupWithEmailParsed.customEmail, 'smoreau@groupefacility.fr');
 
   const encDem = encodeActionDemandeur('Laurent Guillou', 'CODIR Direction');
   const parDem = parseActionDemandeur(encDem);

@@ -186,6 +186,7 @@ export interface OneOnOnePerson {
   frequence: string;
   isGroup: boolean;
   memberNames: string[];
+  customEmail: string;
   suiviPar: string;
   prochainPoint: string;
   dernierPoint: string;
@@ -224,6 +225,7 @@ export interface OneOnOneInput {
   service: string;
   personIds?: string[];
   memberNames?: string[];
+  customEmail?: string;
   frequence: string;
   suiviPar?: string;
   prochainPoint: string;
@@ -612,6 +614,7 @@ function parseRawOneOnOne(raw: any): OneOnOnePerson {
     frequence: parsedPilote.frequence,
     isGroup: parsedPilote.isGroup,
     memberNames,
+    customEmail: parsedPilote.customEmail,
     suiviPar: prettifyMondayUserName(colMap.get(PLAN_ACTION_COLS.demandeur)?.text || ''),
     prochainPoint,
     dernierPoint,
@@ -1207,7 +1210,7 @@ export async function createOneOnOnePerson(
 ): Promise<string> {
   const cols: Record<string, any> = {
     [PLAN_ACTION_COLS.service]: { label: (sanitizeMondayText(input.service, false) || 'Direction / Autre').slice(0, 30) },
-    [PLAN_ACTION_COLS.pilote]: encodeOneOnOnePilote(input.frequence, input.memberNames),
+    [PLAN_ACTION_COLS.pilote]: encodeOneOnOnePilote(input.frequence, input.memberNames, input.customEmail),
   };
   const cleanNotes = sanitizeMondayText(input.notes || '', true);
   if (cleanNotes) {
@@ -1291,10 +1294,11 @@ export async function updateOneOnOnePerson(
   if (patch.service !== undefined) {
     cols[PLAN_ACTION_COLS.service] = { label: (sanitizeMondayText(patch.service, false) || 'Direction / Autre').slice(0, 30) };
   }
-  if (patch.frequence !== undefined || patch.memberNames !== undefined) {
+  if (patch.frequence !== undefined || patch.memberNames !== undefined || patch.customEmail !== undefined) {
     cols[PLAN_ACTION_COLS.pilote] = encodeOneOnOnePilote(
       patch.frequence || 'Hebdomadaire',
-      patch.memberNames
+      patch.memberNames,
+      patch.customEmail
     );
   }
   if (patch.suiviPar !== undefined) cols[PLAN_ACTION_COLS.demandeur] = sanitizeMondayText(patch.suiviPar, false).slice(0, 240);
