@@ -45,9 +45,26 @@ const STATUS_TO_MONDAY_LABEL: Record<WhatsAppMessageStatus, string> = {
   failed: 'Échec WhatsApp',
 };
 
+const MAX_IN_MEMORY_WA_IDS = 5000;
 const trackedMessages = new Map<string, TrackedWhatsAppMessage>();
 const optedOutPhones = new Set<string>();
 const processedIncomingMessageIds = new Set<string>();
+
+function setTrackedMessageBounded(messageId: string, entry: TrackedWhatsAppMessage): void {
+  if (!trackedMessages.has(messageId) && trackedMessages.size >= MAX_IN_MEMORY_WA_IDS) {
+    const oldestKey = trackedMessages.keys().next().value;
+    if (oldestKey !== undefined) trackedMessages.delete(oldestKey);
+  }
+  trackedMessages.set(messageId, entry);
+}
+
+function addProcessedIncomingBounded(messageId: string): void {
+  if (!processedIncomingMessageIds.has(messageId) && processedIncomingMessageIds.size >= MAX_IN_MEMORY_WA_IDS) {
+    const oldestKey = processedIncomingMessageIds.values().next().value;
+    if (oldestKey !== undefined) processedIncomingMessageIds.delete(oldestKey);
+  }
+  processedIncomingMessageIds.add(messageId);
+}
 
 interface WhatsAppServiceDeps {
   fetchFn: typeof fetch;
@@ -247,7 +264,7 @@ export async function sendWhatsAppTemplateMessage(
   if (isOptedOutWhatsAppPhone(to)) {
     throw new WhatsAppApiError({
       message: 'Envoi bloqué : ce numéro a demandé son désabonnement (STOP).',
-      statusCode: 403,
+      statusCode: 409,
       userMessage: 'Envoi bloqué : ce destinataire a envoyé STOP (désinscrit).',
     });
   }
@@ -321,7 +338,7 @@ export async function sendWhatsAppTemplateMessage(
 
   const boardId = String(input.boardId || BOARD_WHATSAPP_MESSAGES_ID);
   if (messageId) {
-    trackedMessages.set(messageId, {
+    setTrackedMessageBounded(messageId, {
       messageId,
       boardId,
       itemId: input.itemId ? String(input.itemId) : undefined,
@@ -544,7 +561,7 @@ export async function syncWhatsAppStatusToMonday(params: {
     tracked.updatedAt = new Date().toISOString();
     if (itemId) tracked.itemId = itemId;
   } else if (messageId) {
-    trackedMessages.set(messageId, {
+    setTrackedMessageBounded(messageId, {
       messageId,
       boardId,
       itemId,
@@ -606,8 +623,7 @@ export async function handleIncomingWhatsAppMessage(params: {
       logger.info('Message entrant WhatsApp dupliqué ignoré (même wamid)', { messageId: cleanMsgId });
       return { isOptOut: false, duplicate: true };
     }
-    if (processedIncomingMessageIds.size > 5000) processedIncomingMessageIds.clear();
-    processedIncomingMessageIds.add(cleanMsgId);
+    addProcessedIncomingBounded(cleanMsgId);
   }
 
   const isOptOut = isStopKeywordMessage(text);

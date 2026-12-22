@@ -454,14 +454,14 @@ test('WhatsApp Sandbox isolated E2E: 10 fake sends, Meta errors (#131030/#132001
       'STOP must also post Update on 5108574616'
     );
 
-    // Tentative de renvoi vers 33600000003 après STOP -> bloqué 403 sans appeler Meta !
+    // Tentative de renvoi vers 33600000003 après STOP -> bloqué 409 Conflict sans appeler Meta !
     const graphCallsBeforeStopResend = graphCalls.length;
     const blockedResend = await fetch(`${base}/whatsapp/send`, {
       method: 'POST',
       headers: authHeaders,
       body: JSON.stringify({ to: '06 00 00 00 03' }),
     });
-    assert.equal(blockedResend.status, 403);
+    assert.equal(blockedResend.status, 409);
     assert.equal(graphCalls.length, graphCallsBeforeStopResend, 'Opted-out phone must NEVER call Meta Graph API');
   } finally {
     server.close();
