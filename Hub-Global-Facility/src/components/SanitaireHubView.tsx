@@ -60,6 +60,7 @@ import {
   TourOrderMode,
   buildFoCommu003Rows,
   createSanitaireSite,
+  downloadSanitaireClientReportPdf,
   exportFoCommu003Excel,
   fetchSanitaireAgentsConfig,
   fetchSanitaireDashboardData,
@@ -225,8 +226,10 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [draftGeneralInstructions, setDraftGeneralInstructions] = useState<string>('');
   const [draftTrainingUrl, setDraftTrainingUrl] = useState<string>('');
   const [draftTrainingLabel, setDraftTrainingLabel] = useState<string>('🎓 Accès formation & mémo qualité');
+  const [draftInternalReportEmails, setDraftInternalReportEmails] = useState<string>('');
   const [draftMarketDays, setDraftMarketDays] = useState<Record<string, SectorMarketConfig>>({});
   const [reorderingId, setReorderingId] = useState<string | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   const [top6ModalOpen, setTop6ModalOpen] = useState(false);
   const [top6TargetSector, setTop6TargetSector] = useState<string>('__DEFAULT__');
@@ -373,6 +376,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     setDraftGeneralInstructions(tourConfig?.generalInstructions || '');
     setDraftTrainingUrl(tourConfig?.trainingUrl || '');
     setDraftTrainingLabel(tourConfig?.trainingLabel || '🎓 Accès formation & mémo qualité');
+    setDraftInternalReportEmails(tourConfig?.internalReportEmails || '');
     setDraftMarketDays(JSON.parse(JSON.stringify(tourConfig?.sectorMarketDays || {})));
     const firstSec = allSectors[0] || 'Saint-Nazaire';
     setToursSelectedSector(firstSec);
@@ -656,6 +660,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
         generalInstructions: draftGeneralInstructions.trim(),
         trainingUrl: draftTrainingUrl.trim(),
         trainingLabel: draftTrainingLabel.trim() || '🎓 Accès formation & mémo qualité',
+        internalReportEmails: draftInternalReportEmails.trim(),
         sectorMarketDays: draftMarketDays,
         updatedBy: currentUserName || 'Responsable de secteur',
       });
@@ -998,15 +1003,48 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       } else {
         showToast(
           'ok',
-          `${res.sentReports.length} rapport(s) envoyé(s) : ${res.sentReports
-            .map((r) => `${r.secteur} ➔ ${r.toEmail}`)
-            .join(', ')}`
+          `${res.sentReports.length} rapport(s) + PDF envoyé(s) : ${res.sentReports
+            .map(
+              (r) =>
+                `${r.secteur} ➔ ${r.toEmail}${r.ccEmails && r.ccEmails.length > 0 ? ` (CC : ${r.ccEmails.join(', ')})` : ''}`
+            )
+            .join(' · ')}`
         );
       }
     } catch (err: any) {
       showToast('err', err?.message || 'Erreur lors de l’envoi du rapport.');
     } finally {
       setSendingReport(false);
+    }
+  };
+
+  const handleDownloadClientPdf = async () => {
+    if (selectedSectors.length === 0) {
+      showToast('err', 'Sélectionnez au moins un secteur pour générer sa synthèse PDF.');
+      return;
+    }
+    setDownloadingPdf(true);
+    try {
+      const files: string[] = [];
+      for (const sec of selectedSectors) {
+        const fname = await downloadSanitaireClientReportPdf({
+          secteur: sec,
+          saison: saisonMode,
+          creneau: creneauFilter === 'all' ? '' : creneauFilter,
+          salarie: currentUserName || 'Responsable de secteur',
+        });
+        files.push(fname);
+      }
+      showToast(
+        'ok',
+        files.length === 1
+          ? `Synthèse PDF téléchargée : ${files[0]}`
+          : `${files.length} synthèses PDF téléchargées (${selectedSectors.join(', ')})`
+      );
+    } catch (err: any) {
+      showToast('err', err?.message || 'Erreur lors de la génération du PDF client.');
+    } finally {
+      setDownloadingPdf(false);
     }
   };
 
@@ -1531,6 +1569,34 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
 
                   <button
                     type="button"
+                    onClick={() => void handleDownloadClientPdf()}
+                    disabled={downloadingPdf || selectedSectors.length === 0}
+                    title="Télécharger la synthèse officielle PDF client (0 e-mail envoyé)"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '8px 13px',
+                      borderRadius: '10px',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: downloadingPdf ? 'wait' : 'pointer',
+                      border: '1.5px solid #39A9DC',
+                      background: '#FFFFFF',
+                      color: '#1B4565',
+                      opacity: selectedSectors.length === 0 ? 0.5 : 1,
+                    }}
+                  >
+                    <Download size={14} />
+                    {downloadingPdf
+                      ? 'Génération PDF...'
+                      : selectedSectors.length === 1
+                        ? `PDF client (${selectedSectors[0]})`
+                        : `PDF client (${selectedSectors.length})`}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => void handleSendTourReport()}
                     disabled={sendingReport}
                     style={{
@@ -1549,10 +1615,10 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                   >
                     <Send size={14} />
                     {sendingReport
-                      ? 'Envoi...'
+                      ? 'Envoi + PDF...'
                       : creneauFilter === 'all'
-                        ? 'Envoyer rapport client'
-                        : `Envoyer rapport (${creneauFilter})`}
+                        ? 'Envoyer rapport + PDF'
+                        : `Envoyer rapport + PDF (${creneauFilter})`}
                   </button>
                 </div>
               </div>
@@ -4173,6 +4239,32 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             />
                           </div>
                         </div>
+                      </div>
+
+                      {/* Bloc 3 : Copie interne automatique (CC) sur les synthèses PDF clients */}
+                      <div style={{ background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: '13px', padding: '13px' }}>
+                        <div style={{ fontSize: '13px', fontWeight: 900, color: '#1B4565', marginBottom: '4px' }}>
+                          📧 Copie interne automatique des synthèses PDF clients (CC)
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#3989B7', marginBottom: '8px' }}>
+                          Adresse(s) interne(s) recevant automatiquement en copie (CC) le même e-mail + PDF que le client, sans consommer de crédit mail supplémentaire.
+                        </div>
+                        <input
+                          type="text"
+                          value={draftInternalReportEmails}
+                          onChange={(e) => setDraftInternalReportEmails(e.target.value)}
+                          placeholder="Ex : etobie@groupefacility.fr (séparer par virgule si plusieurs)"
+                          style={{
+                            width: '100%',
+                            padding: '8px 11px',
+                            borderRadius: '9px',
+                            border: '1px solid #7DD3FC',
+                            background: '#FFFFFF',
+                            fontSize: '12.5px',
+                            outline: 'none',
+                            boxSizing: 'border-box',
+                          }}
+                        />
                       </div>
                     </div>
                   ) : null}

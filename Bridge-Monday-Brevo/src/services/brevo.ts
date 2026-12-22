@@ -892,6 +892,7 @@ export async function createBrandedFacilityTemplate(
 export interface SendCustomHtmlEmailInput {
   toEmail: string;
   toName?: string;
+  cc?: Array<{ email: string; name?: string }>;
   subject: string;
   htmlContent: string;
   tags?: string[];
@@ -907,14 +908,35 @@ export async function sendCustomHtmlEmail(
 ): Promise<{ messageId: string }> {
   const apiKey = getSecret('BREVO_API_KEY');
   const sender = await resolveDefaultBrevoSender(apiKey);
+  const cleanToEmail = input.toEmail.trim();
+  const toLower = cleanToEmail.toLowerCase();
+  const cleanCc = Array.isArray(input.cc)
+    ? Array.from(
+        new Map(
+          input.cc
+            .map((c) => ({ email: String(c?.email || '').trim(), name: c?.name ? String(c.name).trim() : undefined }))
+            .filter((c) => c.email.includes('@') && c.email.toLowerCase() !== toLower)
+            .map((c) => [c.email.toLowerCase(), c])
+        ).values()
+      )
+    : [];
+
   const payload: Record<string, unknown> = {
     sender,
     to: [
       {
-        email: input.toEmail.trim(),
+        email: cleanToEmail,
         ...(input.toName && input.toName.trim() ? { name: input.toName.trim() } : {}),
       },
     ],
+    ...(cleanCc.length > 0
+      ? {
+          cc: cleanCc.map((c) => ({
+            email: c.email,
+            ...(c.name ? { name: c.name } : {}),
+          })),
+        }
+      : {}),
     subject: input.subject.trim(),
     htmlContent: input.htmlContent,
     tags: input.tags && input.tags.length > 0 ? input.tags : ['tournee-sanitaire-test'],

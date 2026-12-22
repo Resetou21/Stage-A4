@@ -483,10 +483,13 @@ export async function sendSanitaireEndOfTourReport(params: {
   creneau?: '' | 'Matin' | 'Après-midi';
   tourStartTime?: string;
   toEmail?: string;
+  ccEmails?: string;
 }): Promise<{
   sentReports: Array<{
     secteur: string;
     toEmail: string;
+    ccEmails?: string[];
+    pdfFilename?: string;
     done: number;
     total: number;
     anomalies: number;
@@ -503,6 +506,47 @@ export async function sendSanitaireEndOfTourReport(params: {
     throw new Error(data?.error || `Erreur serveur HTTP ${resp.status}`);
   }
   return { sentReports: data.sentReports || [] };
+}
+
+export async function downloadSanitaireClientReportPdf(params: {
+  secteur: string;
+  saison: string;
+  salarie?: string;
+  creneau?: '' | 'Matin' | 'Après-midi';
+  date?: string;
+}): Promise<string> {
+  const resp = await bridgeFetch(`${SANITAIRE_BRIDGE_BASE}/api/sanitaire/tour/report-pdf`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!resp.ok) {
+    let msg = `Erreur serveur HTTP ${resp.status}`;
+    try {
+      const errData = await resp.json();
+      if (errData?.error) msg = errData.error;
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(msg);
+  }
+  const blob = await resp.blob();
+  const headerName = resp.headers.get('X-Pdf-Filename') || '';
+  const fallbackSec = params.secteur
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '_');
+  const filename = headerName || `Synthese_Tournee_${fallbackSec}_${params.date || getTodayParisIso()}.pdf`;
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return filename;
 }
 
 export type NameDisplayFormat = 'first_initial' | 'first_only' | 'full';
@@ -639,6 +683,7 @@ export interface SanitaireTourConfig {
   generalInstructions?: string;
   trainingUrl?: string;
   trainingLabel?: string;
+  internalReportEmails?: string;
   sectorMarketDays?: Record<string, SectorMarketConfig>;
   updatedAt: string;
   updatedBy?: string;
@@ -718,6 +763,7 @@ export async function saveSanitaireTourConfig(patch: {
   generalInstructions?: string;
   trainingUrl?: string;
   trainingLabel?: string;
+  internalReportEmails?: string;
   sectorMarketDays?: Record<string, SectorMarketConfig>;
   updatedBy?: string;
 }): Promise<SanitaireTourConfig> {

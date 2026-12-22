@@ -82,6 +82,7 @@ export function createApp() {
   app.use('/api', generalApiLimiter);
   app.post('/api/sanitaire/site/:code/submit', publicQrWriteLimiter);
   app.post('/api/sanitaire/tour/report', tourReportLimiter);
+  app.post('/api/sanitaire/tour/report-pdf', tourReportLimiter);
   app.post('/api/sanitaire/translate', publicQrWriteLimiter);
   app.post('/api/trousse/:numero/action', publicQrWriteLimiter);
   app.post('/send-email', messagingSendLimiter);
@@ -99,6 +100,7 @@ export function createApp() {
   app.post('/api/plan-action/send-recap', messagingSendLimiter);
   app.post('/api/sanitaire/agents', requireMondayAppAuth);
   app.post('/api/sanitaire/config', requireMondayAppAuth);
+  app.post('/api/sanitaire/tour/report-pdf', requireMondayAppAuth);
 
   // Routes WhatsApp très sensibles (coût unitaire & payloads bruts) : jeton Bearer obligatoire
   app.post('/whatsapp/send', requireStrictAdminAuth);

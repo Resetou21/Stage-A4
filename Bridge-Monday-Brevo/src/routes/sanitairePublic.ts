@@ -5,6 +5,7 @@ import { sendCustomHtmlEmail } from '../services/brevo';
 import { getSecret } from '../config/secrets';
 import { logger } from '../utils/logger';
 import { translateBatchTexts } from './baseDocNotify';
+import { generateSanitaireClientReportPdf } from '../services/sanitairePdfReport';
 
 export const sanitairePublicRouter = Router();
 
@@ -86,6 +87,7 @@ const TOP_6_PRIORITIES = [
 interface MondayRawItem {
   id: string;
   name: string;
+  assets?: Array<{ id: string; public_url?: string; name?: string }>;
   column_values: Array<{ id: string; text?: string | null; value?: string | null }>;
 }
 
@@ -124,6 +126,7 @@ export interface SanitairePassageDto {
   tag: boolean;
   ferme: boolean;
   commentaire: string;
+  photoUrl?: string;
 }
 
 export interface SanitaireAnomalyDto {
@@ -140,6 +143,7 @@ export interface SanitaireAnomalyDto {
   heure: string;
   salarie: string;
   commentaire: string;
+  photoUrl?: string;
   isTag: boolean;
   isYesterday: boolean;
   isToday: boolean;
@@ -236,6 +240,7 @@ export interface SanitaireTourConfig {
   generalInstructions: string;
   trainingUrl: string;
   trainingLabel: string;
+  internalReportEmails: string;
   sectorMarketDays: Record<string, SectorMarketConfig>;
   updatedAt: string;
   updatedBy?: string;
@@ -273,6 +278,7 @@ const DEFAULT_TOUR_CONFIG: SanitaireTourConfig = {
   generalInstructions: '',
   trainingUrl: '',
   trainingLabel: DEFAULT_TRAINING_LABEL,
+  internalReportEmails: '',
   sectorMarketDays: {},
   updatedAt: '',
 };
@@ -518,6 +524,7 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
           generalInstructions: String(raw.generalInstructions || '').trim().slice(0, 1200),
           trainingUrl: sanitizeSafeHttpUrl(raw.trainingUrl),
           trainingLabel: String(raw.trainingLabel || '').trim().slice(0, 120) || DEFAULT_TRAINING_LABEL,
+          internalReportEmails: String((raw as any).internalReportEmails || '').trim().slice(0, 400),
           sectorMarketDays: normalizeSectorMarketDays(raw.sectorMarketDays),
           updatedAt: String(raw.updatedAt || ''),
           updatedBy: raw.updatedBy ? String(raw.updatedBy) : undefined,
@@ -1014,6 +1021,7 @@ function mapRawPassage(it: MondayRawItem): SanitairePassageDto {
     tag: (m.get(PASSAGE_COL.tag) || '').toLowerCase() === 'v',
     ferme: (m.get(PASSAGE_COL.ferme) || '').toLowerCase() === 'v',
     commentaire: m.get(PASSAGE_COL.commentaire) || '',
+    photoUrl: it.assets?.[0]?.public_url || '',
   };
 }
 
@@ -1040,6 +1048,7 @@ function mapRawAnomaly(it: MondayRawItem, todayIso: string, yesterdayIso: string
     heure: m.get(ANOMALY_COL.heure) || '',
     salarie: m.get(ANOMALY_COL.salarie) || '',
     commentaire: m.get(ANOMALY_COL.commentaire) || '',
+    photoUrl: it.assets?.[0]?.public_url || '',
     isTag,
     isYesterday: date === yesterdayIso,
     isToday: date === todayIso,
@@ -1072,7 +1081,7 @@ async function fetchRecentPassages(): Promise<SanitairePassageDto[]> {
     `query ($boardId: [ID!]!) {
       boards(ids: $boardId) {
         items_page(limit: 500) {
-          items { id name column_values { id text } }
+          items { id name assets { id public_url name } column_values { id text } }
         }
       }
     }`,
@@ -1089,7 +1098,7 @@ async function fetchAllAnomalies(todayIso: string, yesterdayIso: string): Promis
     `query ($boardId: [ID!]!) {
       boards(ids: $boardId) {
         items_page(limit: 500) {
-          items { id name column_values { id text } }
+          items { id name assets { id public_url name } column_values { id text } }
         }
       }
     }`,
@@ -1293,6 +1302,11 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
         ? String(body.trainingLabel || '').trim().slice(0, 120) || DEFAULT_TRAINING_LABEL
         : prev.trainingLabel || DEFAULT_TRAINING_LABEL;
 
+    const internalReportEmails =
+      body.internalReportEmails !== undefined
+        ? String(body.internalReportEmails || '').trim().slice(0, 400)
+        : prev.internalReportEmails || '';
+
     const sectorMarketDays =
       body.sectorMarketDays && typeof body.sectorMarketDays === 'object'
         ? normalizeSectorMarketDays(body.sectorMarketDays)
@@ -1324,6 +1338,7 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
       generalInstructions,
       trainingUrl,
       trainingLabel,
+      internalReportEmails,
       sectorMarketDays,
       updatedAt: new Date().toISOString(),
       updatedBy: body.updatedBy ? String(body.updatedBy).trim() : prev.updatedBy,
@@ -1965,6 +1980,98 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
   }
 });
 
+function parseInternalCcEmails(raw?: string): Array<{ email: string }> {
+  const parts = String(raw || '')
+    .split(/[,;\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
+  return Array.from(new Set(parts.map((e) => e.toLowerCase()))).map((email) => ({ email }));
+}
+
+function getDayInfoForIsoDate(isoDate: string): { displayDate: string; dayKey: DayKey; dayLabel: string } {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0));
+  const dayKey = DAY_KEYS_FROM_JS[dt.getUTCDay()] || 'lun';
+  return {
+    displayDate: formatFrDate(isoDate),
+    dayKey,
+    dayLabel: DAY_LABELS_FR[dayKey] || 'Lundi',
+  };
+}
+
+sanitairePublicRouter.post('/api/sanitaire/tour/report-pdf', async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const targetSec = String(body.secteur || '').trim();
+    if (!targetSec) {
+      return res.status(400).json({ ok: false, error: 'Paramètre "secteur" requis pour générer la synthèse PDF.' });
+    }
+    const salarie = String(body.salarie || '').trim() || 'Équipe terrain';
+    const rawSaison = String(body.saison || '').trim();
+    const rawCreneau = String(body.creneau || '').trim();
+    const creneau = rawCreneau === 'Matin' || rawCreneau === 'Après-midi' ? rawCreneau : '';
+    const tourStartTime = /^\d{2}:\d{2}$/.test(String(body.tourStartTime || '').trim())
+      ? String(body.tourStartTime).trim()
+      : '';
+    const nowInfo = getParisNow();
+    const requestedIso = /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || '').trim())
+      ? String(body.date).trim()
+      : nowInfo.isoDate;
+    const { displayDate, dayKey, dayLabel } = getDayInfoForIsoDate(requestedIso);
+
+    const [sites, passages, allAnomalies, tourConfig] = await Promise.all([
+      fetchAllSites(),
+      fetchRecentPassages(),
+      fetchAllAnomalies(requestedIso, requestedIso),
+      loadTourConfig(),
+    ]);
+    const saison = rawSaison === 'Été' || rawSaison === 'Hiver' ? rawSaison : tourConfig.activeSeason || 'Hiver';
+
+    const secSites = sites.filter(
+      (s) =>
+        s.secteur === targetSec &&
+        s.statut === 'Actif' &&
+        isSiteScheduledOnDay(s, dayKey) &&
+        (saison === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement') &&
+        matchesSiteCreneau(s.creneau, creneau)
+    );
+    const secSiteCodes = new Set(secSites.map((s) => s.code));
+    const dayPassages = passages.filter(
+      (p) => p.date === requestedIso && p.secteur === targetSec && (secSiteCodes.size === 0 || secSiteCodes.has(p.code))
+    );
+    const doneSet = new Set(dayPassages.map((p) => p.code));
+    const missing = secSites.filter((s) => !doneSet.has(s.code));
+    const dayAnomalies = allAnomalies.filter((a) => a.date === requestedIso && a.secteur === targetSec);
+    const marketToday = getMarketInfoForSectorDay(tourConfig, targetSec, dayKey);
+
+    const agentsDetected = Array.from(new Set(dayPassages.map((p) => p.salarie).filter(Boolean))).join(', ');
+    const pdf = await generateSanitaireClientReportPdf({
+      secteur: targetSec,
+      displayDate,
+      dayLabel,
+      hhmm: nowInfo.hhmm,
+      tourStartTime: tourStartTime || undefined,
+      saison,
+      creneau: creneau || undefined,
+      salarie: agentsDetected || salarie,
+      totalScheduledSites: secSites.length,
+      doneSitesCount: doneSet.size,
+      passages: dayPassages,
+      anomaliesOfDay: dayAnomalies,
+      missingSites: missing,
+      marketInfo: marketToday,
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${pdf.filename}"`);
+    res.setHeader('X-Pdf-Filename', pdf.filename);
+    return res.status(200).send(Buffer.from(pdf.bytes));
+  } catch (err: any) {
+    logger.error('Erreur POST /api/sanitaire/tour/report-pdf', { message: err?.message });
+    return res.status(500).json({ ok: false, error: 'Impossible de générer la synthèse PDF client.' });
+  }
+});
+
 sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
@@ -1982,19 +2089,25 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
       : '';
     const { isoDate, displayDate, hhmm, dayKey, dayLabel } = getParisNow();
 
-    const [sites, passages, tourConfig] = await Promise.all([
+    const [sites, passages, allAnomalies, tourConfig] = await Promise.all([
       fetchAllSites(),
       fetchRecentPassages(),
+      fetchAllAnomalies(isoDate, isoDate),
       loadTourConfig(),
     ]);
     const saison = rawSaison === 'Été' || rawSaison === 'Hiver' ? rawSaison : tourConfig.activeSeason || 'Hiver';
     const todayPassages = passages.filter((p) => p.date === isoDate);
+    const ccList = parseInternalCcEmails(
+      body.ccEmails !== undefined ? String(body.ccEmails) : tourConfig.internalReportEmails
+    );
 
     const targetSecteurs = secteurs.length > 0 ? secteurs : Array.from(new Set(sites.map((s) => s.secteur)));
 
     const sentReports: Array<{
       secteur: string;
       toEmail: string;
+      ccEmails?: string[];
+      pdfFilename?: string;
       done: number;
       total: number;
       anomalies: number;
@@ -2017,10 +2130,29 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
       const doneSet = new Set(secPassages.map((p) => p.code));
       const missing = secSites.filter((s) => !doneSet.has(s.code));
       const anomalies = secPassages.filter((p) => p.resultat !== 'RAS');
+      const secAnomaliesOfDay = allAnomalies.filter((a) => a.date === isoDate && a.secteur === sec);
       const marketToday = getMarketInfoForSectorDay(tourConfig, sec, dayKey);
 
       const toEmail = overrideEmail || secSites.find((s) => s.emailClient.includes('@'))?.emailClient || '';
       if (!toEmail) continue;
+
+      const agentsDetected = Array.from(new Set(secPassages.map((p) => p.salarie).filter(Boolean))).join(', ');
+      const pdf = await generateSanitaireClientReportPdf({
+        secteur: sec,
+        displayDate,
+        dayLabel,
+        hhmm,
+        tourStartTime: tourStartTime || undefined,
+        saison,
+        creneau: creneau || undefined,
+        salarie: agentsDetected || salarie,
+        totalScheduledSites: secSites.length,
+        doneSitesCount: doneSet.size,
+        passages: secPassages,
+        anomaliesOfDay: secAnomaliesOfDay,
+        missingSites: missing,
+        marketInfo: marketToday,
+      });
 
       const rowsHtml = secPassages
         .sort((a, b) => a.heure.localeCompare(b.heure))
@@ -2040,7 +2172,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
       const creneauLabel = creneau ? ` · ${creneau}` : '';
       const metaParts = [
         `${dayLabel} ${displayDate} (${tourStartTime ? `Départ ${tourStartTime} ➔ Clôture ${hhmm}` : `Clôture ${hhmm}`})`,
-        `Agent : ${salarie}`,
+        `Agent : ${agentsDetected || salarie}`,
         `Saison : ${saison}`,
         ...(creneau ? [`Créneau : ${creneau}`] : []),
       ];
@@ -2057,6 +2189,9 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
             </tr>
           </table>
           <div style="padding:18px 22px;color:#1B4565;font-size:14px;">
+            <div style="margin-bottom:14px;padding:9px 12px;background-color:#EBF6FC;border:1px solid #BAE6FD;border-radius:10px;font-size:12.5px;color:#1B4565;">
+              📎 <strong>Synthèse officielle PDF jointe :</strong> ${escapeHtml(pdf.filename)} (incluant le détail des passages, anomalies et photos justificatives).
+            </div>
             ${
               marketToday
                 ? `<div style="margin-bottom:14px;padding:10px 12px;background-color:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;font-size:13px;color:#92400E;">
@@ -2071,7 +2206,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
                   <div style="font-size:11px;color:#3989B7;font-weight:700;">Sanitaires contrôlés</div>
                 </td>
                 <td width="33%" bgcolor="#FFF7ED" style="background-color:#FFF7ED;border:1px solid #F7AC37;border-radius:10px;padding:10px 12px;text-align:center;">
-                  <div style="font-size:20px;font-weight:800;color:#D66927;font-family:'Ruda',Arial,sans-serif;">${anomalies.length}</div>
+                  <div style="font-size:20px;font-weight:800;color:#D66927;font-family:'Ruda',Arial,sans-serif;">${Math.max(anomalies.length, secAnomaliesOfDay.length)}</div>
                   <div style="font-size:11px;color:#3989B7;font-weight:700;">Anomalies / Tags / Fermetures</div>
                 </td>
                 <td width="33%" bgcolor="${missing.length > 0 ? '#FEF2F2' : '#F4F9FC'}" style="background-color:${missing.length > 0 ? '#FEF2F2' : '#F4F9FC'};border:1px solid ${missing.length > 0 ? '#FECACA' : '#D9EAF4'};border-radius:10px;padding:10px 12px;text-align:center;">
@@ -2110,16 +2245,23 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
 
       await sendCustomHtmlEmail({
         toEmail,
-        subject: `📋 Rapport Tournée Sanitaire — ${sec}${creneauLabel} (${displayDate})`,
+        cc: ccList,
+        subject: `📋 Synthèse Tournée Sanitaire — ${sec}${creneauLabel} (${displayDate})`,
         htmlContent: html,
-        tags: ['tournee-sanitaire', 'rapport-fin-tournee'],
+        attachment: [{ name: pdf.filename, content: pdf.base64 }],
+        tags: ['tournee-sanitaire', 'rapport-fin-tournee', 'pdf-client'],
       });
+      const effectiveCc = ccList
+        .map((c) => c.email)
+        .filter((e) => e.toLowerCase() !== toEmail.toLowerCase());
       sentReports.push({
         secteur: sec,
         toEmail,
+        ...(effectiveCc.length > 0 ? { ccEmails: effectiveCc } : {}),
+        pdfFilename: pdf.filename,
         done: doneSet.size,
         total: secSites.length,
-        anomalies: anomalies.length,
+        anomalies: Math.max(anomalies.length, secAnomaliesOfDay.length),
         ...(creneau ? { creneau } : {}),
       });
     }
