@@ -1,4 +1,5 @@
 import { PDFDocument, PDFFont, PDFImage, PDFPage, RGB, StandardFonts, rgb } from 'pdf-lib';
+import { FACILITY_LOGO_PNG_BASE64 } from '../assets/facilityLogoBase64';
 
 export interface SanitairePdfPassageItem {
   code: string;
@@ -257,6 +258,14 @@ export async function generateSanitaireClientReportPdf(
 
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  let facilityLogo: PDFImage | null = null;
+  try {
+    facilityLogo = await pdfDoc.embedPng(Buffer.from(FACILITY_LOGO_PNG_BASE64, 'base64'));
+  } catch {
+    facilityLogo = null;
+  }
+
+  const formatFrHhMm = (raw?: string) => String(raw || '').trim().replace(':', 'h');
 
   const sortedPassages = [...input.passages].sort((a, b) => a.heure.localeCompare(b.heure));
   const incidentsFromPassages = sortedPassages.filter((p) => p.resultat !== 'RAS' || p.ferme || p.tag || p.sdf);
@@ -285,44 +294,70 @@ export async function generateSanitaireClientReportPdf(
   };
 
   // ============================================================================
-  // 1. BANDEAU D'EN-TÊTE OFFICIEL GROUPE FACILITY (STRUCTURÉ & AÉRÉ)
+  // 1. BANDEAU D'EN-TÊTE OFFICIEL GROUPE FACILITY (LOGO OFFICIEL + BANDEAU NAVY)
   // ============================================================================
   const headerH = 92;
+  const logoBlockW = facilityLogo ? 104 : 0;
+  const rightPanelW = 166;
+  const textStartX = facilityLogo ? logoBlockW + 16 : MARGIN_X;
+  const centerMaxW = PAGE_W - rightPanelW - textStartX - 12;
+
+  // Fond navy principal + panneau droit foncé
   page.drawRectangle({ x: 0, y: PAGE_H - headerH, width: PAGE_W, height: headerH, color: COLOR_NAVY });
-  // Panneau droit légèrement plus profond pour ancrer visuellement le statut & la date
-  page.drawRectangle({ x: PAGE_W - 185, y: PAGE_H - headerH, width: 185, height: headerH, color: COLOR_NAVY_DEEP });
+  page.drawRectangle({ x: PAGE_W - rightPanelW, y: PAGE_H - headerH, width: rightPanelW, height: headerH, color: COLOR_NAVY_DEEP });
+
+  // Cartouche blanc gauche dédié au logo officiel (espace libre respecté, proportions 1:1 intactes)
+  if (facilityLogo) {
+    page.drawRectangle({ x: 0, y: PAGE_H - headerH, width: logoBlockW, height: headerH, color: COLOR_WHITE });
+    page.drawRectangle({ x: logoBlockW, y: PAGE_H - headerH, width: 3, height: headerH, color: COLOR_BLUE });
+    const logoDims = facilityLogo.scaleToFit(76, 76);
+    page.drawImage(facilityLogo, {
+      x: (logoBlockW - logoDims.width) / 2,
+      y: PAGE_H - headerH + (headerH - logoDims.height) / 2,
+      width: logoDims.width,
+      height: logoDims.height,
+    });
+  }
+
   // Barre accent bicolore officielle (Bleu principal + Jaune principal Charte Facility)
   page.drawRectangle({ x: 0, y: PAGE_H - headerH - 4, width: PAGE_W * 0.72, height: 4, color: COLOR_BLUE });
   page.drawRectangle({ x: PAGE_W * 0.72, y: PAGE_H - headerH - 4, width: PAGE_W * 0.28, height: 4, color: COLOR_YELLOW });
 
-  // Surtitre gauche
-  page.drawRectangle({ x: MARGIN_X, y: PAGE_H - 29, width: 3.5, height: 11, color: COLOR_YELLOW });
-  page.drawText(toPdfSafeText('GROUPE FACILITY  |  SYNTHÈSE CLIENT'), {
-    x: MARGIN_X + 10,
+  // Surtitre centre
+  page.drawRectangle({ x: textStartX, y: PAGE_H - 29, width: 3.5, height: 10.5, color: COLOR_YELLOW });
+  page.drawText(toPdfSafeText('SYNTHÈSE CLIENT  ·  TOURNÉE SANITAIRE'), {
+    x: textStartX + 9,
     y: PAGE_H - 26,
-    size: 8.4,
+    size: 8,
     font: fontBold,
     color: rgb(0x93 / 255, 0xd8 / 255, 0xf8 / 255),
   });
 
-  // Titre principal
+  // Titre principal (auto-adapté si nom de secteur long)
   const titleText = toPdfSafeText(
-    `Tournée Sanitaire - ${input.secteur}${input.creneau ? ` (${input.creneau})` : ''}`
+    `${input.secteur}${input.creneau ? ` (${input.creneau})` : ''}`
   );
+  const titleSize = fontBold.widthOfTextAtSize(titleText, 18) <= centerMaxW ? 18 : 14.5;
   page.drawText(titleText, {
-    x: MARGIN_X,
-    y: PAGE_H - 52,
-    size: 17.5,
+    x: textStartX,
+    y: PAGE_H - 53,
+    size: titleSize,
     font: fontBold,
     color: COLOR_WHITE,
   });
 
   // Ligne agent(s)
-  const agentsLabel = toPdfSafeText(`Intervenant(s) : ${input.salarie || 'Équipe terrain'}`);
-  page.drawText(agentsLabel, {
-    x: MARGIN_X,
+  const agentsLine = wrapText(
+    `Intervenant(s) : ${input.salarie || 'Équipe terrain'}`,
+    fontRegular,
+    9,
+    centerMaxW,
+    1
+  )[0];
+  page.drawText(agentsLine, {
+    x: textStartX,
     y: PAGE_H - 73,
-    size: 9.2,
+    size: 9,
     font: fontRegular,
     color: rgb(0xd9 / 255, 0xee / 255, 0xfc / 255),
   });
@@ -344,13 +379,13 @@ export async function generateSanitaireClientReportPdf(
         ? COLOR_YELLOW
         : COLOR_GREEN;
   const badgeSafe = toPdfSafeText(badgeText);
-  const badgeW = fontBold.widthOfTextAtSize(badgeSafe, 8.2) + 18;
+  const badgeW = fontBold.widthOfTextAtSize(badgeSafe, 8) + 16;
   drawPill(page, {
     x: PAGE_W - MARGIN_X - badgeW,
     y: PAGE_H - 35,
     text: badgeSafe,
     font: fontBold,
-    size: 8.2,
+    size: 8,
     bg: badgeBg,
     color: COLOR_WHITE,
     height: 19,
@@ -368,13 +403,15 @@ export async function generateSanitaireClientReportPdf(
   });
 
   const timeSpan = toPdfSafeText(
-    input.tourStartTime ? `${input.tourStartTime} -> ${input.hhmm}` : `Édition à ${input.hhmm}`
+    input.tourStartTime
+      ? `${formatFrHhMm(input.tourStartTime)} - ${formatFrHhMm(input.hhmm)}`
+      : `Édition à ${formatFrHhMm(input.hhmm)}`
   );
-  const tsW = fontRegular.widthOfTextAtSize(timeSpan, 8.5);
+  const tsW = fontRegular.widthOfTextAtSize(timeSpan, 8.6);
   page.drawText(timeSpan, {
     x: PAGE_W - MARGIN_X - tsW,
     y: PAGE_H - 72,
-    size: 8.5,
+    size: 8.6,
     font: fontRegular,
     color: rgb(0xba / 255, 0xe6 / 255, 0xfd / 255),
   });
@@ -579,12 +616,12 @@ export async function generateSanitaireClientReportPdf(
   );
 
   const cols = [
-    { label: 'Sanitaire', width: 158, align: 'left' as const },
-    { label: 'Passage', width: 64, align: 'left' as const },
-    { label: 'Heure', width: 44, align: 'center' as const },
-    { label: 'Agent', width: 74, align: 'left' as const },
-    { label: 'État', width: 64, align: 'center' as const },
-    { label: 'Observations / Détails', width: CONTENT_W - 158 - 64 - 44 - 74 - 64, align: 'left' as const },
+    { label: 'Sanitaire', width: 144, align: 'left' as const },
+    { label: 'Passage', width: 60, align: 'left' as const },
+    { label: 'Heure', width: 40, align: 'center' as const },
+    { label: 'Agent', width: 66, align: 'left' as const },
+    { label: 'État', width: 58, align: 'center' as const },
+    { label: 'Observations / Détails', width: CONTENT_W - 144 - 60 - 40 - 66 - 58, align: 'left' as const },
   ];
 
   const drawTableHeader = () => {
@@ -632,7 +669,7 @@ export async function generateSanitaireClientReportPdf(
       if (p.sdf && !/sdf/i.test(p.anomalies)) flags.push('Présence SDF');
       if (p.commentaire) flags.push(p.commentaire);
       const obsText = flags.join(' - ') || (p.resultat === 'RAS' ? 'Conforme' : '-');
-      const obsLines = wrapText(obsText, fontRegular, 8, cols[5].width - 12, 3);
+      const obsLines = wrapText(obsText, fontRegular, 8, cols[5].width - 12, 5);
       const agentLines = wrapText(p.salarie || '-', fontRegular, 8, cols[3].width - 10, 2);
 
       const sanBlockLines = sanNameLines.length + (p.code ? 1 : 0);
