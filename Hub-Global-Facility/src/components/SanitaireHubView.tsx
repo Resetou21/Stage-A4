@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import FacilitySelect from './FacilitySelect';
+import SanitaireRouteMap from './SanitaireRouteMap';
 import {
   ANOMALY_STATUT_OPTIONS,
   BOARD_SANITAIRE_ANOMALIES_ID,
@@ -145,6 +146,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
 
   // Filtres Pilotage du jour
   const [selectedSectors, setSelectedSectors] = useState<string[]>([]);
+  const [pilotageViewMode, setPilotageViewMode] = useState<'parcours' | 'liste'>('parcours');
   const [saisonMode, setSaisonMode] = useState<'Hiver' | 'Été'>('Hiver');
   const [savingSeason, setSavingSeason] = useState(false);
   const [creneauFilter, setCreneauFilter] = useState<'all' | 'Matin' | 'Après-midi'>('all');
@@ -217,6 +219,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [showAddSectorBox, setShowAddSectorBox] = useState(false);
   const [toursSelectedSector, setToursSelectedSector] = useState<string>('Saint-Nazaire');
   const [toursSubTab, setToursSubTab] = useState<'planning' | 'ordre' | 'demarrage'>('planning');
+  const [toursPreviewDay, setToursPreviewDay] = useState<DayKey>('lun');
+  const [showBulkDaysTable, setShowBulkDaysTable] = useState<boolean>(false);
   const [draftCustomSectors, setDraftCustomSectors] = useState<string[]>([]);
   const [draftOrderMode, setDraftOrderMode] = useState<Record<string, TourOrderMode>>({});
   const [draftDayDirs, setDraftDayDirs] = useState<Record<string, Partial<Record<DayKey, TourDirection>>>>({});
@@ -376,6 +380,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     const firstSec = allSectors[0] || 'Saint-Nazaire';
     setToursSelectedSector(firstSec);
     setToursSubTab('planning');
+    setToursPreviewDay(todayDayInfo.dayKey || 'lun');
+    setShowBulkDaysTable(false);
     setShowAddSectorBox(false);
     setNewSectorInput('');
     setToursModalOpen(true);
@@ -1723,14 +1729,102 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                     gap: '8px',
                   }}
                 >
-                  <div style={{ fontSize: '14px', fontWeight: 800, color: '#0B2D48' }}>
-                    Feuille de route — {todayDayInfo.dayLabel} ({tourSites.length} sanitaire{tourSites.length > 1 ? 's' : ''})
+                  <div>
+                    <div style={{ fontSize: '14px', fontWeight: 800, color: '#0B2D48' }}>
+                      Feuille de route — {todayDayInfo.dayLabel} ({tourSites.length} sanitaire{tourSites.length > 1 ? 's' : ''})
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
+                      Suivi en temps réel — cliquez sur « QR » pour ouvrir le formulaire mobile exact de l’agent
+                    </div>
                   </div>
-                  <div style={{ fontSize: '12px', color: '#64748B' }}>
-                    Cliquez sur « Tester QR » pour voir le formulaire mobile exact de l’agent
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      background: '#E2E8F0',
+                      padding: '3px',
+                      borderRadius: '10px',
+                      gap: '3px',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setPilotageViewMode('parcours')}
+                      style={{
+                        padding: '6px 11px',
+                        borderRadius: '8px',
+                        border: 'none',
+                        background: pilotageViewMode === 'parcours' ? '#FFFFFF' : 'transparent',
+                        color: pilotageViewMode === 'parcours' ? '#0B2D48' : '#475569',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        boxShadow: pilotageViewMode === 'parcours' ? '0 1px 4px rgba(15,23,42,0.1)' : 'none',
+                      }}
+                    >
+                      🗺️ Vue Parcours
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPilotageViewMode('liste')}
+                      style={{
+                        padding: '6px 11px',
+                        borderRadius: '8px',
+                        border: 'none',
+                        background: pilotageViewMode === 'liste' ? '#FFFFFF' : 'transparent',
+                        color: pilotageViewMode === 'liste' ? '#0B2D48' : '#475569',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        boxShadow: pilotageViewMode === 'liste' ? '0 1px 4px rgba(15,23,42,0.1)' : 'none',
+                      }}
+                    >
+                      📋 Vue Liste
+                    </button>
                   </div>
                 </div>
 
+                {pilotageViewMode === 'parcours' ? (
+                  <div style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                    {(() => {
+                      const grouped = new Map<string, SanitaireSite[]>();
+                      for (const st of tourSites) {
+                        const arr = grouped.get(st.secteur) || [];
+                        arr.push(st);
+                        grouped.set(st.secteur, arr);
+                      }
+                      if (grouped.size === 0) {
+                        return (
+                          <div style={{ textAlign: 'center', padding: '26px 12px', color: '#64748B', fontSize: '13px', fontWeight: 700 }}>
+                            Aucun sanitaire prévu pour cette sélection.
+                          </div>
+                        );
+                      }
+                      return Array.from(grouped.entries()).map(([sec, secList]) => {
+                        const secMode = getSanitaireOrderModeForSector(tourConfig?.sectorOrderMode, sec);
+                        const secDir = tourConfig?.sectorDayDirections?.[sec]?.[todayDayInfo.dayKey] || 'normal';
+                        const secStart = tourConfig?.sectorDayStartCode?.[sec]?.[todayDayInfo.dayKey] || '';
+                        const marketCfg = tourConfig?.sectorMarketDays?.[sec];
+                        const secMarketToday = Boolean(marketCfg?.days?.includes(todayDayInfo.dayKey));
+                        return (
+                          <SanitaireRouteMap
+                            key={sec}
+                            secteur={sec}
+                            sites={secList}
+                            orderMode={secMode}
+                            variant="live"
+                            direction={secDir}
+                            startCode={secStart}
+                            dayLabel={todayDayInfo.dayLabel}
+                            isMarketDay={secMarketToday}
+                            marketNote={marketCfg?.note || ''}
+                            passagesByCode={todayPassagesByCode}
+                            openAnomaliesByCode={openAnomaliesByCode}
+                          />
+                        );
+                      });
+                    })()}
+                  </div>
+                ) : (
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
                   {tourSites.map((s) => {
                     const passes = todayPassagesByCode.get(s.code) || [];
@@ -1879,6 +1973,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                     );
                   })}
                 </div>
+                )}
               </div>
             </div>
           )}
@@ -3843,15 +3938,98 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                       </div>
 
                       {secOrderMode === 'free' ? (
-                        <div style={{ background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: '13px', padding: '14px', color: '#0C4A6E', fontSize: '12.5px', lineHeight: 1.5 }}>
-                          <strong>🔀 Mode « Parcours libre » actif sur {activeSec} :</strong><br />
-                          Les agents voient simplement la liste des sanitaires restants du jour et scannent dans l’ordre qu’ils préfèrent. Vous pouvez repasser en <strong>Parcours guidé</strong> à tout moment en 1 clic ci-dessus.
+                        <SanitaireRouteMap
+                          secteur={activeSec}
+                          sites={secSites}
+                          orderMode="free"
+                          variant="config"
+                          dayLabel={DAY_KEYS_ORDER.find((d) => d.key === toursPreviewDay)?.label || todayDayInfo.dayLabel}
+                          isMarketDay={(draftMarketDays[activeSec]?.days || []).includes(toursPreviewDay)}
+                          marketNote={draftMarketDays[activeSec]?.note || ''}
+                        />
+                      ) : (() => {
+                        const prevDayInfo = DAY_KEYS_ORDER.find((d) => d.key === toursPreviewDay) || DAY_KEYS_ORDER[0];
+                        const prevDir = draftDayDirs[activeSec]?.[toursPreviewDay] || 'normal';
+                        const prevStart = (draftDayStarts[activeSec]?.[toursPreviewDay] || '').toUpperCase();
+                        let previewOrdered = [...secSites].sort((a, b) => a.ordre - b.ordre || a.code.localeCompare(b.code));
+                        if (prevDir === 'inverse') previewOrdered = previewOrdered.reverse();
+                        if (prevStart) {
+                          const stIdx = previewOrdered.findIndex((x) => x.code.toUpperCase() === prevStart);
+                          if (stIdx > 0) previewOrdered = [...previewOrdered.slice(stIdx), ...previewOrdered.slice(0, stIdx)];
+                        }
+                        const isPrevMarket = (draftMarketDays[activeSec]?.days || []).includes(toursPreviewDay);
+                        return (
+                      <>
+                      {/* Sélecteur de jour visuel au-dessus du tracé sinueux */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                          {DAY_KEYS_ORDER.map((d) => {
+                            const isSel = d.key === toursPreviewDay;
+                            const isInvDay = (draftDayDirs[activeSec]?.[d.key] || 'normal') === 'inverse';
+                            const isMktDay = (draftMarketDays[activeSec]?.days || []).includes(d.key);
+                            return (
+                              <button
+                                key={d.key}
+                                type="button"
+                                onClick={() => setToursPreviewDay(d.key)}
+                                style={{
+                                  padding: '5px 10px',
+                                  borderRadius: '999px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                  border: isSel ? '2px solid #1B4565' : '1px solid #CBD5E1',
+                                  background: isSel ? '#1B4565' : isInvDay ? '#FFFBEB' : '#FFFFFF',
+                                  color: isSel ? '#FFFFFF' : isInvDay ? '#92400E' : '#334155',
+                                }}
+                              >
+                                {d.short}{isInvDay ? ' ⬆️' : ''}{isMktDay ? ' 🛍️' : ''}
+                              </button>
+                            );
+                          })}
                         </div>
-                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setShowBulkDaysTable((v) => !v)}
+                          style={{
+                            padding: '5px 10px',
+                            borderRadius: '8px',
+                            border: '1px solid #CBD5E1',
+                            background: '#F8FAFC',
+                            color: '#1B4565',
+                            fontSize: '11.5px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {showBulkDaysTable ? 'Masquer tableau 7 jours ▴' : '📅 Tableau des 7 jours ▾'}
+                        </button>
+                      </div>
+
+                      {/* PARCOURS VISUEL SINUEUX INTERACTIF */}
+                      <div style={{ marginBottom: showBulkDaysTable ? '12px' : '0' }}>
+                        <SanitaireRouteMap
+                          secteur={activeSec}
+                          sites={previewOrdered}
+                          orderMode="ordered"
+                          variant="config"
+                          direction={prevDir}
+                          startCode={prevStart}
+                          dayLabel={prevDayInfo.label}
+                          isMarketDay={isPrevMarket}
+                          marketNote={draftMarketDays[activeSec]?.note || ''}
+                          onToggleDirection={() => toggleSectorDayDir(activeSec, toursPreviewDay)}
+                          onSelectStartCode={(code) => setSectorDayStart(activeSec, toursPreviewDay, code)}
+                          onMoveSite={(idx, delta) => void handleMoveSiteOrder(previewOrdered, idx, delta)}
+                          reorderingId={reorderingId}
+                        />
+                      </div>
+
+                      {showBulkDaysTable && (
                       <>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
                         <div style={{ fontSize: '12px', color: '#475569' }}>
-                          Variations par jour pour <strong>{activeSec}</strong> (masquées à l’agent — appliquées automatiquement) :
+                          Réglage rapide sur les 7 jours pour <strong>{activeSec}</strong> :
                         </div>
                         <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                           <button
@@ -3972,6 +4150,9 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                       </div>
                       </>
                       )}
+                      </>
+                        );
+                      })()}
                     </div>
                     );
                   })() : toursSubTab === 'ordre' ? (
