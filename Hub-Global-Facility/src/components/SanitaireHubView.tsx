@@ -4337,50 +4337,82 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             );
                           })}
                         </div>
-                        {draftSeasonMode === 'auto' && (
-                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
-                                Début période Été (MM-JJ)
-                              </label>
-                              <input
-                                type="text"
-                                value={draftSummerStart}
-                                onChange={(e) => setDraftSummerStart(e.target.value)}
-                                placeholder="04-01 (1er avril)"
-                                style={{
-                                  width: '100%',
-                                  padding: '7px 10px',
-                                  borderRadius: '9px',
-                                  border: '1px solid #CBD5E1',
-                                  background: '#FFFFFF',
-                                  fontSize: '12.5px',
-                                  boxSizing: 'border-box',
-                                }}
-                              />
+                        {draftSeasonMode === 'auto' && (() => {
+                          const MONTHS_FR = [
+                            { value: '01', label: 'Janvier' },
+                            { value: '02', label: 'Février' },
+                            { value: '03', label: 'Mars' },
+                            { value: '04', label: 'Avril' },
+                            { value: '05', label: 'Mai' },
+                            { value: '06', label: 'Juin' },
+                            { value: '07', label: 'Juillet' },
+                            { value: '08', label: 'Août' },
+                            { value: '09', label: 'Septembre' },
+                            { value: '10', label: 'Octobre' },
+                            { value: '11', label: 'Novembre' },
+                            { value: '12', label: 'Décembre' },
+                          ];
+                          const DAYS_NUM = Array.from({ length: 31 }, (_, i) => {
+                            const v = String(i + 1).padStart(2, '0');
+                            return { value: v, label: i === 0 ? '1er' : String(i + 1) };
+                          });
+                          const [sMonth, sDay] = (draftSummerStart || '04-01').split('-');
+                          const [eMonth, eDay] = (draftSummerEnd || '09-30').split('-');
+                          return (
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                              <div>
+                                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
+                                  Début période Été
+                                </label>
+                                <div style={{ display: 'flex', gap: '6px' }}>
+                                  <FacilitySelect
+                                    value={sDay || '01'}
+                                    onChange={(d) => setDraftSummerStart(`${sMonth || '04'}-${d}`)}
+                                    options={DAYS_NUM}
+                                    compact
+                                    usePortal
+                                    minWidth="74px"
+                                  />
+                                  <div style={{ flex: 1 }}>
+                                    <FacilitySelect
+                                      value={sMonth || '04'}
+                                      onChange={(m) => setDraftSummerStart(`${m}-${sDay || '01'}`)}
+                                      options={MONTHS_FR}
+                                      compact
+                                      usePortal
+                                      minWidth="100%"
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                              <div>
+                                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
+                                  Fin période Été
+                                </label>
+                                <div style={{ display: 'flex', gap: '6px' }}>
+                                  <FacilitySelect
+                                    value={eDay || '30'}
+                                    onChange={(d) => setDraftSummerEnd(`${eMonth || '09'}-${d}`)}
+                                    options={DAYS_NUM}
+                                    compact
+                                    usePortal
+                                    minWidth="74px"
+                                  />
+                                  <div style={{ flex: 1 }}>
+                                    <FacilitySelect
+                                      value={eMonth || '09'}
+                                      onChange={(m) => setDraftSummerEnd(`${m}-${eDay || '30'}`)}
+                                      options={MONTHS_FR}
+                                      compact
+                                      usePortal
+                                      minWidth="100%"
+                                    />
+                                  </div>
+                                </div>
+                              </div>
                             </div>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
-                                Fin période Été (MM-JJ)
-                              </label>
-                              <input
-                                type="text"
-                                value={draftSummerEnd}
-                                onChange={(e) => setDraftSummerEnd(e.target.value)}
-                                placeholder="09-30 (30 sept.)"
-                                style={{
-                                  width: '100%',
-                                  padding: '7px 10px',
-                                  borderRadius: '9px',
-                                  border: '1px solid #CBD5E1',
-                                  background: '#FFFFFF',
-                                  fontSize: '12.5px',
-                                  boxSizing: 'border-box',
-                                }}
-                              />
-                            </div>
-                          </div>
-                        )}
+                          );
+                        })()}
                       </div>
                     </div>
                   ) : null}
