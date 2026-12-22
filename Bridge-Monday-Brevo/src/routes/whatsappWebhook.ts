@@ -3,6 +3,7 @@ import { Router, Request, Response } from 'express';
 import { getOptionalSecret, getSecret } from '../config/secrets';
 import {
   WHATSAPP_GRAPH_API_VERSION,
+  WhatsAppApiError,
   WhatsAppMessageStatus,
   handleIncomingWhatsAppMessage,
   sendWhatsAppTemplateMessage,
@@ -228,6 +229,19 @@ async function handleSendTemplate(req: Request, res: Response) {
     });
     return res.status(200).json(result);
   } catch (err) {
+    if (err instanceof WhatsAppApiError) {
+      logger.error('Erreur POST /whatsapp/send (Meta/Validation)', {
+        statusCode: err.statusCode,
+        metaErrorCode: err.metaErrorCode ?? null,
+        error: err.message,
+      });
+      return res.status(err.statusCode).json({
+        ok: false,
+        error: err.userMessage,
+        metaErrorCode: err.metaErrorCode ?? null,
+        rawError: err.message,
+      });
+    }
     const message = err instanceof Error ? err.message : 'Failed to send WhatsApp template message';
     logger.error('Erreur POST /whatsapp/send', { error: message });
     return res.status(500).json({ ok: false, error: message });

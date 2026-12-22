@@ -2701,6 +2701,14 @@ function renderSanitaireHtml(initialCode: string): string {
       font-size: 12.5px; font-weight: 800; text-decoration: none; white-space: nowrap;
     }
     .call-strip.before8 .call-strip-btn { background: #B45309; }
+    @media (max-width: 420px) {
+      .topbar-inner { padding: 10px 10px; gap: 6px; }
+      .brand-icon { width: 34px; height: 34px; font-size: 17px; }
+      .brand h1 { font-size: 14.5px; }
+      .brand p { font-size: 10.5px; }
+      .pill { padding: 6px 9px; font-size: 11px; }
+      .lang-btn { padding: 5px 8px; font-size: 11px; }
+    }
   </style>
 </head>
 <body>

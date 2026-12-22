@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, Flag, Shuffle, Smartphone, Sparkles, Wrench } from 'lucide-react';
 import { SanitairePassage, SanitaireSite, TourDirection, TourOrderMode } from '../services/sanitaireService';
 
@@ -24,7 +24,9 @@ interface SanitaireRouteMapProps {
 
 const SVG_W = 640;
 const STEP_H = 104;
+const STEP_H_MOBILE = 96;
 const PAD_Y = 56;
+const PAD_Y_MOBILE = 46;
 const LEFT_X = 128; // 20%
 const RIGHT_X = 512; // 80%
 
@@ -34,6 +36,15 @@ function getNodeX(idx: number): number {
 
 function getNodeY(idx: number): number {
   return PAD_Y + idx * STEP_H;
+}
+
+function getMobileNodeX(idx: number): number {
+  // Légère ondulation sinueuse à gauche (26px <-> 38px) pour garder toute la largeur aux cartes sur téléphone
+  return idx % 2 === 0 ? 26 : 38;
+}
+
+function getMobileNodeY(idx: number): number {
+  return PAD_Y_MOBILE + idx * STEP_H_MOBILE;
 }
 
 /**
@@ -71,6 +82,24 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
   passagesByCode,
   openAnomaliesByCode,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [isCompact, setIsCompact] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 560 : false
+  );
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 0) setIsCompact(w < 540);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   if (sites.length === 0) {
     return (
       <div
@@ -102,12 +131,13 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
 
     return (
       <div
+        ref={containerRef}
         style={{
           position: 'relative',
           background: 'radial-gradient(circle at 18% 12%, #EBF6FC 0%, #F8FAFC 55%, #FFFFFF 100%)',
           border: '1.5px solid #BAE6FD',
           borderRadius: '18px',
-          padding: '16px',
+          padding: isCompact ? '12px' : '16px',
           overflow: 'hidden',
         }}
       >
@@ -169,8 +199,10 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))',
-            gap: '10px',
+            gridTemplateColumns: isCompact
+              ? 'repeat(auto-fill, minmax(138px, 1fr))'
+              : 'repeat(auto-fill, minmax(175px, 1fr))',
+            gap: isCompact ? '8px' : '10px',
           }}
         >
           {sites.map((s) => {
@@ -284,8 +316,11 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
 
   // =========================================================================
   // MODE 2 : PARCOURS GUIDÉ — ROUTE SINUEUSE SVG (S-CURVE) ULTRA VISUELLE
+  // (Quinconce gauche/droite sur PC/tablette, onde verticale gauche + cartes pleine largeur sur mobile)
   // =========================================================================
-  const totalH = PAD_Y * 2 + Math.max(0, sites.length - 1) * STEP_H;
+  const totalH = isCompact
+    ? PAD_Y_MOBILE * 2 + Math.max(0, sites.length - 1) * STEP_H_MOBILE
+    : PAD_Y * 2 + Math.max(0, sites.length - 1) * STEP_H;
 
   // Trouver le 1er site actif encore à faire en mode live (pour l'anneau pulsant "Prochain")
   const nextLiveCode =
@@ -302,12 +337,13 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
 
   return (
     <div
+      ref={containerRef}
       style={{
         position: 'relative',
         background: 'linear-gradient(180deg, #F4F9FC 0%, #FFFFFF 100%)',
         border: '1.5px solid #B7D8EA',
         borderRadius: '18px',
-        padding: '16px',
+        padding: isCompact ? '12px' : '16px',
         overflow: 'hidden',
       }}
     >
@@ -451,12 +487,13 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
       >
         {/* Route courbe SVG en arrière-plan */}
         <svg
-          viewBox={`0 0 ${SVG_W} ${totalH}`}
-          preserveAspectRatio="none"
+          viewBox={isCompact ? `0 0 72 ${totalH}` : `0 0 ${SVG_W} ${totalH}`}
+          preserveAspectRatio={isCompact ? 'none' : 'none'}
           style={{
             position: 'absolute',
-            inset: 0,
-            width: '100%',
+            top: 0,
+            left: 0,
+            width: isCompact ? '72px' : '100%',
             height: '100%',
             pointerEvents: 'none',
             overflow: 'visible',
@@ -475,10 +512,10 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
           </defs>
 
           {sites.slice(0, -1).map((site, idx) => {
-            const x1 = getNodeX(idx);
-            const y1 = getNodeY(idx);
-            const x2 = getNodeX(idx + 1);
-            const y2 = getNodeY(idx + 1);
+            const x1 = isCompact ? getMobileNodeX(idx) : getNodeX(idx);
+            const y1 = isCompact ? getMobileNodeY(idx) : getNodeY(idx);
+            const x2 = isCompact ? getMobileNodeX(idx + 1) : getNodeX(idx + 1);
+            const y2 = isCompact ? getMobileNodeY(idx + 1) : getNodeY(idx + 1);
             const { d, mx, my, angleDeg } = buildSegmentBezier(x1, y1, x2, y2);
             const segDone = variant === 'live' && isSiteDoneLive(site);
 
@@ -489,7 +526,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                   d={d}
                   fill="none"
                   stroke={segDone ? '#A7F3D0' : '#D9EAF4'}
-                  strokeWidth={14}
+                  strokeWidth={isCompact ? 10 : 14}
                   strokeLinecap="round"
                 />
                 {/* Ligne intérieure animée qui matérialise le flux de la tournée */}
@@ -497,7 +534,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                   d={d}
                   fill="none"
                   stroke={segDone ? 'url(#gfRoadDoneGrad)' : 'url(#gfRoadGrad)'}
-                  strokeWidth={4}
+                  strokeWidth={isCompact ? 3.2 : 4}
                   strokeLinecap="round"
                   strokeDasharray="9 7"
                   className="gf-route-dash"
@@ -505,16 +542,16 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                 {/* Pastille directionnelle au milieu de chaque virage */}
                 <g transform={`translate(${mx}, ${my}) rotate(${angleDeg})`}>
                   <circle
-                    r={10}
+                    r={isCompact ? 8 : 10}
                     fill={segDone ? '#10B981' : '#FFFFFF'}
                     stroke={segDone ? '#059669' : '#39A9DC'}
                     strokeWidth={2}
                   />
                   <path
-                    d="M -3.5 -3.5 L 3.5 0 L -3.5 3.5"
+                    d={isCompact ? 'M -2.5 -2.5 L 2.5 0 L -2.5 2.5' : 'M -3.5 -3.5 L 3.5 0 L -3.5 3.5'}
                     fill="none"
                     stroke={segDone ? '#FFFFFF' : '#1B4565'}
-                    strokeWidth={2.2}
+                    strokeWidth={2}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
@@ -524,11 +561,12 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
           })}
         </svg>
 
-        {/* Cercles d'étapes + Cartes infos positionnées en quinconce */}
+        {/* Cercles d'étapes + Cartes infos positionnées en quinconce (PC) ou pleine largeur (mobile) */}
         {sites.map((s, idx) => {
-          const isLeft = idx % 2 === 0;
+          const isLeft = isCompact ? true : idx % 2 === 0;
           const xPct = (getNodeX(idx) / SVG_W) * 100;
-          const yPx = getNodeY(idx);
+          const mobileX = getMobileNodeX(idx);
+          const yPx = isCompact ? getMobileNodeY(idx) : getNodeY(idx);
           const isFirst = idx === 0;
           const isCustomStart = Boolean(startCode) && s.code.toUpperCase() === startCode.toUpperCase();
           const isPaused = s.statut !== 'Actif';
@@ -552,6 +590,8 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                     ? 'linear-gradient(135deg, #F97316, #DC2626)'
                     : 'linear-gradient(135deg, #1B4565, #3989B7)';
 
+          const nodeSize = isCompact ? (isFirst || isNext ? '44px' : '40px') : isFirst || isNext ? '54px' : '48px';
+
           return (
             <React.Fragment key={s.id}>
               {/* Cercle étape */}
@@ -573,13 +613,13 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                 }
                 style={{
                   position: 'absolute',
-                  left: `${xPct}%`,
+                  left: isCompact ? `${mobileX}px` : `${xPct}%`,
                   top: `${yPx}px`,
                   transform: 'translate(-50%, -50%)',
-                  width: isFirst || isNext ? '54px' : '48px',
-                  height: isFirst || isNext ? '54px' : '48px',
+                  width: nodeSize,
+                  height: nodeSize,
                   borderRadius: '50%',
-                  border: '3.5px solid #FFFFFF',
+                  border: '3px solid #FFFFFF',
                   background: circleBg,
                   color: isPaused ? '#64748B' : '#FFFFFF',
                   display: 'flex',
@@ -587,7 +627,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                   alignItems: 'center',
                   justifyContent: 'center',
                   fontWeight: 900,
-                  fontSize: '14px',
+                  fontSize: isCompact ? '13px' : '14px',
                   cursor: variant === 'config' && onSelectStartCode ? 'pointer' : 'default',
                   boxShadow: isFirst
                     ? '0 6px 18px rgba(214, 105, 39, 0.35)'
@@ -598,28 +638,30 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                 }}
               >
                 {isPaused ? (
-                  <Wrench size={17} />
+                  <Wrench size={isCompact ? 15 : 17} />
                 ) : isDone ? (
-                  <Check size={22} strokeWidth={3} />
+                  <Check size={isCompact ? 18 : 22} strokeWidth={3} />
                 ) : isFirst ? (
                   <>
-                    <Flag size={13} style={{ marginBottom: '-1px' }} />
-                    <span style={{ fontSize: '11px', lineHeight: 1.1 }}>1</span>
+                    <Flag size={12} style={{ marginBottom: '-1px' }} />
+                    <span style={{ fontSize: '10.5px', lineHeight: 1.1 }}>1</span>
                   </>
                 ) : (
                   <span>{idx + 1}</span>
                 )}
               </button>
 
-              {/* Carte sanitaire accolée au cercle (à droite si cercle à gauche, à gauche si cercle à droite) */}
+              {/* Carte sanitaire accolée au cercle */}
               <div
                 style={{
                   position: 'absolute',
                   top: `${yPx}px`,
                   transform: 'translateY(-50%)',
-                  ...(isLeft
-                    ? { left: `calc(${xPct}% + 36px)`, right: '4px' }
-                    : { right: `calc(${100 - xPct}% + 36px)`, left: '4px' }),
+                  ...(isCompact
+                    ? { left: '66px', right: '0px' }
+                    : isLeft
+                      ? { left: `calc(${xPct}% + 36px)`, right: '4px' }
+                      : { right: `calc(${100 - xPct}% + 36px)`, left: '4px' }),
                   background: isDone ? '#F0FDF4' : isNext ? '#EBF6FC' : '#FFFFFF',
                   border: `1.5px solid ${
                     isDone
@@ -633,12 +675,12 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                             : '#E2E8F0'
                   }`,
                   borderRadius: '13px',
-                  padding: '8px 11px',
+                  padding: isCompact ? '7px 9px' : '8px 11px',
                   boxShadow: '0 4px 12px rgba(15, 23, 42, 0.05)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: '8px',
+                  gap: isCompact ? '6px' : '8px',
                   opacity: isPaused ? 0.65 : 1,
                   zIndex: 2,
                 }}

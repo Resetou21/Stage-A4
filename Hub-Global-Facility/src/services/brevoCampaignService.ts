@@ -393,12 +393,16 @@ export function renderPresetTextForContact(text: string, contact?: BrevoContactR
 }
 
 export function formatPhoneForWhatsApp(rawPhone: string): string {
-  const digits = String(rawPhone || '').replace(/[^\d+]/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('+')) return digits.slice(1);
-  if (digits.startsWith('00')) return digits.slice(2);
-  if (digits.startsWith('0') && digits.length === 10) return `33${digits.slice(1)}`;
-  return digits;
+  const trimmed = String(rawPhone || '').trim();
+  if (!trimmed) return '';
+  let clean = trimmed.replace(/[^\d+]/g, '');
+  if (!clean) return '';
+  if (clean.startsWith('+')) clean = clean.slice(1).replace(/\D/g, '');
+  else if (clean.startsWith('00')) clean = clean.slice(2).replace(/\D/g, '');
+  else clean = clean.replace(/\D/g, '');
+  if (/^330[1-9]\d{8}$/.test(clean)) return `33${clean.slice(3)}`;
+  if (/^0[1-9]\d{8}$/.test(clean)) return `33${clean.slice(1)}`;
+  return clean;
 }
 
 export interface BrevoTemplateInfo {
