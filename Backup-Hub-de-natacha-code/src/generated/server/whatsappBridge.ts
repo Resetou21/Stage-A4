@@ -114,6 +114,10 @@ async function getMondaySessionToken(forceRefresh = false): Promise<string | nul
   return null;
 }
 
+export function prefetchMondaySessionToken(): void {
+  void getMondaySessionToken(false);
+}
+
 async function bridgeAuthedFetch(url: string, init: RequestInit = {}): Promise<Response> {
   const buildInit = (token: string | null): RequestInit => {
     const headers = new Headers(init.headers || {});
