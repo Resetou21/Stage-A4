@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, Flag, Shuffle, Smartphone, Sparkles, Wrench } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Flag, Play, RotateCcw, Shuffle, Smartphone, Sparkles, Wrench, X } from 'lucide-react';
 import { SanitairePassage, SanitaireSite, TourDirection, TourOrderMode } from '../services/sanitaireService';
 
 interface SanitaireRouteMapProps {
@@ -12,6 +12,7 @@ interface SanitaireRouteMapProps {
   dayLabel?: string;
   isMarketDay?: boolean;
   marketNote?: string;
+  mobileTestUrl?: string;
   // Config callbacks
   onSelectStartCode?: (code: string) => void;
   onToggleDirection?: () => void;
@@ -75,6 +76,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
   dayLabel = '',
   isMarketDay = false,
   marketNote = '',
+  mobileTestUrl = '',
   onSelectStartCode,
   onToggleDirection,
   onMoveSite,
@@ -86,6 +88,50 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
   const [isCompact, setIsCompact] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 560 : false
   );
+  const [simActive, setSimActive] = useState<boolean>(false);
+  const [simCounts, setSimCounts] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    setSimCounts({});
+  }, [secteur, orderMode, direction, startCode, dayLabel]);
+
+  const activeSites = sites.filter((s) => s.statut === 'Actif');
+  const simTotalReq = activeSites.reduce((acc, s) => acc + Math.max(1, s.passagesJour || 1), 0);
+  const simDonePasses = activeSites.reduce(
+    (acc, s) => acc + Math.min(Math.max(1, s.passagesJour || 1), simCounts[s.code] || 0),
+    0
+  );
+  const simDoneSites = activeSites.filter(
+    (s) => (simCounts[s.code] || 0) >= Math.max(1, s.passagesJour || 1)
+  ).length;
+  const simNextSite =
+    activeSites.find((s) => (simCounts[s.code] || 0) < Math.max(1, s.passagesJour || 1)) || null;
+  const simFinished = activeSites.length > 0 && simDoneSites >= activeSites.length;
+
+  const handleSimulateSiteClick = (site: SanitaireSite) => {
+    if (site.statut !== 'Actif') return;
+    const req = Math.max(1, site.passagesJour || 1);
+    setSimCounts((prev) => {
+      const cur = prev[site.code] || 0;
+      const next = cur >= req ? 0 : cur + 1;
+      return { ...prev, [site.code]: next };
+    });
+  };
+
+  const handleSimulateNext = () => {
+    if (!simNextSite) return;
+    setSimCounts((prev) => ({
+      ...prev,
+      [simNextSite.code]: (prev[simNextSite.code] || 0) + 1,
+    }));
+  };
+
+  const toggleSimulation = () => {
+    setSimActive((prev) => {
+      if (!prev) setSimCounts({});
+      return !prev;
+    });
+  };
 
   useEffect(() => {
     const el = containerRef.current;
@@ -123,11 +169,13 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
   // MODE 1 : PARCOURS LIBRE (Constellation de bulles interactives, sans ordre imposé)
   // =========================================================================
   if (orderMode === 'free') {
-    const doneCount =
-      variant === 'live' && passagesByCode
+    const isSim = variant === 'config' && simActive;
+    const doneCount = isSim
+      ? simDoneSites
+      : variant === 'live' && passagesByCode
         ? sites.filter((s) => s.statut === 'Actif' && (passagesByCode.get(s.code) || []).length > 0).length
         : 0;
-    const activeCount = sites.filter((s) => s.statut === 'Actif').length;
+    const activeCount = activeSites.length;
 
     return (
       <div
@@ -135,7 +183,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
         style={{
           position: 'relative',
           background: 'radial-gradient(circle at 18% 12%, #EBF6FC 0%, #F8FAFC 55%, #FFFFFF 100%)',
-          border: '1.5px solid #BAE6FD',
+          border: `1.5px solid ${isSim ? '#39A9DC' : '#BAE6FD'}`,
           borderRadius: '18px',
           padding: isCompact ? '12px' : '16px',
           overflow: 'hidden',
@@ -148,7 +196,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
             justifyContent: 'space-between',
             flexWrap: 'wrap',
             gap: '8px',
-            marginBottom: '14px',
+            marginBottom: '12px',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -170,14 +218,103 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
             {dayLabel && (
               <span style={{ fontSize: '12px', fontWeight: 700, color: '#3989B7' }}>
                 {dayLabel}
-                {variant === 'live' ? ` · ${doneCount}/${activeCount} faits` : ` · ${sites.length} sanitaires`}
+                {variant === 'live' || isSim ? ` · ${doneCount}/${activeCount} faits` : ` · ${sites.length} sanitaires`}
               </span>
             )}
           </div>
-          <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#64748B' }}>
-            Ordre au choix de l’agent sur le terrain
-          </span>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            {variant === 'config' && (
+              <button
+                type="button"
+                onClick={toggleSimulation}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '6px 11px',
+                  borderRadius: '9px',
+                  border: isSim ? '1.5px solid #059669' : '1.5px solid #1B4565',
+                  background: isSim ? '#059669' : '#1B4565',
+                  color: '#FFFFFF',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {isSim ? <X size={13} /> : <Play size={12} />}
+                {isSim ? 'Quitter simulation' : 'Tester ce parcours'}
+              </button>
+            )}
+            {mobileTestUrl && (
+              <a
+                href={mobileTestUrl}
+                target="_blank"
+                rel="noreferrer"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '6px 10px',
+                  borderRadius: '9px',
+                  border: '1px solid #B7D8EA',
+                  background: '#FFFFFF',
+                  color: '#1B4565',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  textDecoration: 'none',
+                }}
+              >
+                <Smartphone size={12} /> Aperçu mobile
+              </a>
+            )}
+          </div>
         </div>
+
+        {isSim && (
+          <div
+            style={{
+              marginBottom: '12px',
+              padding: '10px 12px',
+              borderRadius: '12px',
+              background: simFinished ? '#ECFDF5' : '#1B4565',
+              border: `1.5px solid ${simFinished ? '#10B981' : '#39A9DC'}`,
+              color: simFinished ? '#065F46' : '#FFFFFF',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '8px',
+            }}
+          >
+            <div style={{ fontSize: '12px', fontWeight: 700, lineHeight: 1.35 }}>
+              {simFinished ? (
+                <span>🎉 <strong>Tournée simulée terminée !</strong> ({simDoneSites}/{activeCount} sanitaires · {simDonePasses}/{simTotalReq} passages · 0 écriture Monday)</span>
+              ) : (
+                <span>🧪 <strong>Mode test libre (0 écriture Monday) :</strong> cliquez sur les sanitaires dans l’ordre de votre choix ({simDoneSites}/{activeCount} faits · {simDonePasses}/{simTotalReq} passages).</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSimCounts({})}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '5px 10px',
+                borderRadius: '8px',
+                border: simFinished ? '1px solid #10B981' : '1px solid rgba(255,255,255,0.35)',
+                background: simFinished ? '#FFFFFF' : 'rgba(255,255,255,0.14)',
+                color: simFinished ? '#065F46' : '#FFFFFF',
+                fontSize: '11.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <RotateCcw size={12} /> Recommencer
+            </button>
+          </div>
+        )}
 
         {isMarketDay && (
           <div
@@ -208,9 +345,11 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
           {sites.map((s) => {
             const passes = (passagesByCode && passagesByCode.get(s.code)) || [];
             const reqPasses = Math.max(1, s.passagesJour || 1);
+            const simCount = simCounts[s.code] || 0;
+            const effectiveCount = isSim ? simCount : passes.length;
             const isPaused = s.statut !== 'Actif';
-            const isDone = variant === 'live' && passes.length >= reqPasses;
-            const isPartial = variant === 'live' && passes.length > 0 && passes.length < reqPasses;
+            const isDone = (variant === 'live' || isSim) && !isPaused && effectiveCount >= reqPasses;
+            const isPartial = (variant === 'live' || isSim) && !isPaused && effectiveCount > 0 && effectiveCount < reqPasses;
             const openAnoms = (openAnomaliesByCode && openAnomaliesByCode.get(s.code)) || 0;
             const lastPass = passes[passes.length - 1];
 
@@ -227,9 +366,22 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
             return (
               <div
                 key={s.id}
+                onClick={isSim && !isPaused ? () => handleSimulateSiteClick(s) : undefined}
+                role={isSim && !isPaused ? 'button' : undefined}
+                tabIndex={isSim && !isPaused ? 0 : undefined}
+                onKeyDown={
+                  isSim && !isPaused
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleSimulateSiteClick(s);
+                        }
+                      }
+                    : undefined
+                }
                 style={{
-                  background: isDone ? '#F0FDF4' : isPaused ? '#F8FAFC' : '#FFFFFF',
-                  border: `1.5px solid ${isDone ? '#86EFAC' : openAnoms > 0 ? '#FDBA74' : '#D9EAF4'}`,
+                  background: isDone ? '#F0FDF4' : isPartial ? '#FFFBEB' : isPaused ? '#F8FAFC' : '#FFFFFF',
+                  border: `1.5px solid ${isDone ? '#86EFAC' : isPartial ? '#FCD34D' : openAnoms > 0 ? '#FDBA74' : isSim ? '#39A9DC' : '#D9EAF4'}`,
                   borderRadius: '15px',
                   padding: '12px',
                   display: 'flex',
@@ -238,7 +390,9 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                   textAlign: 'center',
                   gap: '6px',
                   opacity: isPaused ? 0.65 : 1,
+                  cursor: isSim && !isPaused ? 'pointer' : 'default',
                   boxShadow: '0 4px 12px rgba(27, 69, 101, 0.05)',
+                  transition: 'transform 0.14s ease, border-color 0.14s ease',
                 }}
               >
                 <div
@@ -268,6 +422,24 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                 <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B' }}>
                   {s.code} · {s.passagesJourLabel}/j
                 </div>
+                {isSim && !isPaused && (
+                  <span
+                    style={{
+                      fontSize: '10.5px',
+                      fontWeight: 800,
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      background: isDone ? '#DCFCE7' : isPartial ? '#FEF3C7' : '#EBF6FC',
+                      color: isDone ? '#047857' : isPartial ? '#92400E' : '#1B4565',
+                    }}
+                  >
+                    {isDone
+                      ? `✓ Simulé (${simCount}/${reqPasses})`
+                      : isPartial
+                        ? `⏳ Passage ${simCount}/${reqPasses}`
+                        : 'Cliquer pour valider'}
+                  </span>
+                )}
                 {variant === 'live' && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '4px', marginTop: '2px' }}>
                     {isDone && lastPass && (
@@ -318,19 +490,23 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
   // MODE 2 : PARCOURS GUIDÉ — ROUTE SINUEUSE SVG (S-CURVE) ULTRA VISUELLE
   // (Quinconce gauche/droite sur PC/tablette, onde verticale gauche + cartes pleine largeur sur mobile)
   // =========================================================================
+  const isSim = variant === 'config' && simActive;
   const totalH = isCompact
     ? PAD_Y_MOBILE * 2 + Math.max(0, sites.length - 1) * STEP_H_MOBILE
     : PAD_Y * 2 + Math.max(0, sites.length - 1) * STEP_H;
 
-  // Trouver le 1er site actif encore à faire en mode live (pour l'anneau pulsant "Prochain")
-  const nextLiveCode =
-    variant === 'live' && passagesByCode
+  // Trouver le 1er site actif encore à faire (mode live ou mode simulation) pour l'anneau pulsant "Prochain"
+  const nextLiveCode = isSim
+    ? simNextSite?.code || null
+    : variant === 'live' && passagesByCode
       ? sites.find(
           (s) => s.statut === 'Actif' && (passagesByCode.get(s.code) || []).length < Math.max(1, s.passagesJour || 1)
         )?.code || null
       : null;
 
   const isSiteDoneLive = (s: SanitaireSite) => {
+    if (s.statut !== 'Actif') return false;
+    if (isSim) return (simCounts[s.code] || 0) >= Math.max(1, s.passagesJour || 1);
     if (variant !== 'live' || !passagesByCode) return false;
     return (passagesByCode.get(s.code) || []).length >= Math.max(1, s.passagesJour || 1);
   };
@@ -450,13 +626,131 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
               ⇅ Inverser le sens ({dayLabel || 'jour'})
             </button>
           )}
-          {variant === 'config' && onSelectStartCode && (
+          {variant === 'config' && (
+            <button
+              type="button"
+              onClick={toggleSimulation}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '6px 11px',
+                borderRadius: '9px',
+                border: isSim ? '1.5px solid #059669' : '1.5px solid #1B4565',
+                background: isSim ? '#059669' : '#1B4565',
+                color: '#FFFFFF',
+                fontSize: '11.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              {isSim ? <X size={13} /> : <Play size={12} />}
+              {isSim ? 'Quitter test' : 'Tester ce parcours'}
+            </button>
+          )}
+          {mobileTestUrl && (
+            <a
+              href={mobileTestUrl}
+              target="_blank"
+              rel="noreferrer"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '6px 10px',
+                borderRadius: '9px',
+                border: '1px solid #B7D8EA',
+                background: '#FFFFFF',
+                color: '#1B4565',
+                fontSize: '11.5px',
+                fontWeight: 800,
+                textDecoration: 'none',
+              }}
+            >
+              <Smartphone size={12} /> Aperçu mobile
+            </a>
+          )}
+          {variant === 'config' && !isSim && onSelectStartCode && (
             <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748B' }}>
               Cliquez sur un cercle pour définir le 🏁 départ
             </span>
           )}
         </div>
       </div>
+
+      {isSim && (
+        <div
+          style={{
+            marginBottom: '12px',
+            padding: '10px 12px',
+            borderRadius: '12px',
+            background: simFinished ? '#ECFDF5' : '#1B4565',
+            border: `1.5px solid ${simFinished ? '#10B981' : '#39A9DC'}`,
+            color: simFinished ? '#065F46' : '#FFFFFF',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
+          }}
+        >
+          <div style={{ fontSize: '12px', fontWeight: 700, lineHeight: 1.35 }}>
+            {simFinished ? (
+              <span>
+                🎉 <strong>Tournée simulée terminée !</strong> ({simDoneSites}/{activeSites.length} sanitaires · {simDonePasses}/{simTotalReq} passages · 0 écriture Monday)
+              </span>
+            ) : simNextSite ? (
+              <span>
+                🧪 <strong>Prochain sanitaire affiché à l’agent :</strong> {simNextSite.name} ({simDoneSites}/{activeSites.length} faits · {simDonePasses}/{simTotalReq} passages)
+              </span>
+            ) : (
+              <span>Aucun sanitaire actif à simuler sur ce secteur.</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            {!simFinished && simNextSite && (
+              <button
+                type="button"
+                onClick={handleSimulateNext}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '6px 11px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  background: '#39A9DC',
+                  color: '#FFFFFF',
+                  fontSize: '11.5px',
+                  fontWeight: 900,
+                  cursor: 'pointer',
+                }}
+              >
+                <Check size={13} strokeWidth={3} /> Simuler passage suivant
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSimCounts({})}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '6px 10px',
+                borderRadius: '8px',
+                border: simFinished ? '1px solid #10B981' : '1px solid rgba(255,255,255,0.35)',
+                background: simFinished ? '#FFFFFF' : 'rgba(255,255,255,0.14)',
+                color: simFinished ? '#065F46' : '#FFFFFF',
+                fontSize: '11.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <RotateCcw size={12} /> Recommencer
+            </button>
+          </div>
+        </div>
+      )}
 
       {isMarketDay && marketNote && (
         <div
@@ -517,7 +811,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
             const x2 = isCompact ? getMobileNodeX(idx + 1) : getNodeX(idx + 1);
             const y2 = isCompact ? getMobileNodeY(idx + 1) : getNodeY(idx + 1);
             const { d, mx, my, angleDeg } = buildSegmentBezier(x1, y1, x2, y2);
-            const segDone = variant === 'live' && isSiteDoneLive(site);
+            const segDone = (variant === 'live' || isSim) && isSiteDoneLive(site);
 
             return (
               <g key={`${site.id}-seg`}>
@@ -572,9 +866,11 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
           const isPaused = s.statut !== 'Actif';
           const passes = (passagesByCode && passagesByCode.get(s.code)) || [];
           const reqPasses = Math.max(1, s.passagesJour || 1);
-          const isDone = variant === 'live' && passes.length >= reqPasses;
-          const isPartial = variant === 'live' && passes.length > 0 && passes.length < reqPasses;
-          const isNext = variant === 'live' && nextLiveCode === s.code;
+          const simCount = simCounts[s.code] || 0;
+          const effectiveCount = isSim ? simCount : passes.length;
+          const isDone = (variant === 'live' || isSim) && !isPaused && effectiveCount >= reqPasses;
+          const isPartial = (variant === 'live' || isSim) && !isPaused && effectiveCount > 0 && effectiveCount < reqPasses;
+          const isNext = (variant === 'live' || isSim) && nextLiveCode === s.code;
           const openAnoms = (openAnomaliesByCode && openAnomaliesByCode.get(s.code)) || 0;
           const lastPass = passes[passes.length - 1];
 
@@ -582,10 +878,10 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
             ? '#E2E8F0'
             : isDone
               ? 'linear-gradient(135deg, #10B981, #059669)'
-              : isFirst || isCustomStart
-                ? 'linear-gradient(135deg, #F7AC37, #D66927)'
-                : isNext
-                  ? 'linear-gradient(135deg, #39A9DC, #1B4565)'
+              : isNext
+                ? 'linear-gradient(135deg, #39A9DC, #1B4565)'
+                : isFirst || isCustomStart
+                  ? 'linear-gradient(135deg, #F7AC37, #D66927)'
                   : openAnoms > 0
                     ? 'linear-gradient(135deg, #F97316, #DC2626)'
                     : 'linear-gradient(135deg, #1B4565, #3989B7)';
@@ -598,18 +894,26 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
               <button
                 type="button"
                 className={`gf-route-node-btn${isNext ? ' gf-node-next-pulse' : ''}`}
-                disabled={variant !== 'config' || !onSelectStartCode}
+                disabled={isSim ? isPaused : variant !== 'config' || !onSelectStartCode}
                 onClick={() => {
+                  if (isSim) {
+                    handleSimulateSiteClick(s);
+                    return;
+                  }
                   if (variant === 'config' && onSelectStartCode) {
                     onSelectStartCode(isCustomStart ? '' : s.code);
                   }
                 }}
                 title={
-                  variant === 'config'
-                    ? isCustomStart
-                      ? 'Départ personnalisé (cliquer pour réinitialiser)'
-                      : `Définir « ${s.name} » comme point de départ (${dayLabel || 'jour'})`
-                    : `${idx + 1}. ${s.name}`
+                  isSim
+                    ? isPaused
+                      ? 'Sanitaire en pause / travaux'
+                      : `Cliquer pour simuler un passage sur « ${s.name} »`
+                    : variant === 'config'
+                      ? isCustomStart
+                        ? 'Départ personnalisé (cliquer pour réinitialiser)'
+                        : `Définir « ${s.name} » comme point de départ (${dayLabel || 'jour'})`
+                      : `${idx + 1}. ${s.name}`
                 }
                 style={{
                   position: 'absolute',
@@ -628,7 +932,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                   justifyContent: 'center',
                   fontWeight: 900,
                   fontSize: isCompact ? '13px' : '14px',
-                  cursor: variant === 'config' && onSelectStartCode ? 'pointer' : 'default',
+                  cursor: (isSim && !isPaused) || (variant === 'config' && onSelectStartCode) ? 'pointer' : 'default',
                   boxShadow: isFirst
                     ? '0 6px 18px rgba(214, 105, 39, 0.35)'
                     : isDone
@@ -745,14 +1049,37 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                   </div>
                   <div style={{ fontSize: '11px', color: '#64748B', marginTop: '2px', fontWeight: 600 }}>
                     {s.code} · {s.passagesJourLabel}/j
+                    {isSim && isDone ? ` · ✓ Simulé (${simCount}/${reqPasses})` : ''}
+                    {isSim && isPartial ? ` · ⏳ Passage ${simCount}/${reqPasses}` : ''}
                     {variant === 'live' && isDone && lastPass ? ` · ✓ ${lastPass.heure} (${lastPass.salarie})` : ''}
                     {variant === 'live' && isPartial && lastPass ? ` · ⏳ ${passes.length}/${reqPasses} (${lastPass.heure})` : ''}
-                    {variant === 'config' && s.consigne ? ` · 📌 ${s.consigne.slice(0, 38)}` : ''}
+                    {variant === 'config' && !isSim && s.consigne ? ` · 📌 ${s.consigne.slice(0, 38)}` : ''}
                   </div>
                 </div>
 
                 {/* Actions rapides à droite de la carte */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                  {isSim && !isPaused && (
+                    <button
+                      type="button"
+                      onClick={() => handleSimulateSiteClick(s)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        padding: '5px 8px',
+                        borderRadius: '8px',
+                        border: 'none',
+                        background: isDone ? '#DCFCE7' : isNext ? '#39A9DC' : '#EBF6FC',
+                        color: isDone ? '#047857' : isNext ? '#FFFFFF' : '#1B4565',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {isDone ? '✓ Fait' : 'Simuler'}
+                    </button>
+                  )}
                   {variant === 'live' && (
                     <a
                       href={s.qrUrl}
@@ -774,7 +1101,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                       <Smartphone size={12} /> QR
                     </a>
                   )}
-                  {variant === 'config' && onMoveSite && (
+                  {variant === 'config' && !isSim && onMoveSite && (
                     <>
                       <button
                         type="button"

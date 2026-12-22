@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowUp,
   Calendar,
   CheckCircle2,
   ClipboardList,
@@ -218,9 +216,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [newSectorInput, setNewSectorInput] = useState('');
   const [showAddSectorBox, setShowAddSectorBox] = useState(false);
   const [toursSelectedSector, setToursSelectedSector] = useState<string>('Saint-Nazaire');
-  const [toursSubTab, setToursSubTab] = useState<'planning' | 'ordre' | 'demarrage'>('planning');
+  const [toursSubTab, setToursSubTab] = useState<'planning' | 'demarrage'>('planning');
   const [toursPreviewDay, setToursPreviewDay] = useState<DayKey>('lun');
-  const [showBulkDaysTable, setShowBulkDaysTable] = useState<boolean>(false);
   const [draftCustomSectors, setDraftCustomSectors] = useState<string[]>([]);
   const [draftOrderMode, setDraftOrderMode] = useState<Record<string, TourOrderMode>>({});
   const [draftDayDirs, setDraftDayDirs] = useState<Record<string, Partial<Record<DayKey, TourDirection>>>>({});
@@ -381,7 +378,6 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     setToursSelectedSector(firstSec);
     setToursSubTab('planning');
     setToursPreviewDay(todayDayInfo.dayKey || 'lun');
-    setShowBulkDaysTable(false);
     setShowAddSectorBox(false);
     setNewSectorInput('');
     setToursModalOpen(true);
@@ -585,18 +581,6 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     setToursSelectedSector(clean);
     setShowAddSectorBox(false);
     setNewSectorInput('');
-  };
-
-  const setSectorAllDaysDir = (sec: string, mode: 'normal' | 'alternate') => {
-    const nextMap: Partial<Record<DayKey, TourDirection>> = {};
-    DAY_KEYS_ORDER.forEach((d, idx) => {
-      nextMap[d.key] = mode === 'alternate' && idx % 2 === 1 ? 'inverse' : 'normal';
-    });
-    setDraftDayDirs((prev) => ({ ...prev, [sec]: nextMap }));
-  };
-
-  const resetSectorDayStarts = (sec: string) => {
-    setDraftDayStarts((prev) => ({ ...prev, [sec]: {} }));
   };
 
   const handleRemoveCustomSectorDraft = (sec: string) => {
@@ -1817,6 +1801,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             dayLabel={todayDayInfo.dayLabel}
                             isMarketDay={secMarketToday}
                             marketNote={marketCfg?.note || ''}
+                            mobileTestUrl={`${SANITAIRE_BRIDGE_BASE}/sanitaire?secteur=${encodeURIComponent(sec)}`}
                             passagesByCode={todayPassagesByCode}
                             openAnomaliesByCode={openAnomaliesByCode}
                           />
@@ -3808,7 +3793,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
 
                   {/* Sous-onglets pour la tournée sélectionnée */}
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '12px', borderBottom: '1px solid #E2E8F0', paddingBottom: '10px' }}>
-                    <div style={{ display: 'flex', gap: '6px' }}>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         onClick={() => setToursSubTab('planning')}
@@ -3823,23 +3808,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                           cursor: 'pointer',
                         }}
                       >
-                        🗺️ Mode de parcours (Libre / Guidé)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setToursSubTab('ordre')}
-                        style={{
-                          padding: '7px 12px',
-                          borderRadius: '9px',
-                          border: toursSubTab === 'ordre' ? '1.5px solid #0097D7' : '1px solid #E2E8F0',
-                          background: toursSubTab === 'ordre' ? '#EBF6FC' : '#FFFFFF',
-                          color: toursSubTab === 'ordre' ? '#0B2D48' : '#64748B',
-                          fontSize: '12px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        ↕️ Ordre des sanitaires ({secSites.length})
+                        🗺️ Parcours &amp; ordre ({secSites.length})
                       </button>
                       <button
                         type="button"
@@ -3946,6 +3915,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                           dayLabel={DAY_KEYS_ORDER.find((d) => d.key === toursPreviewDay)?.label || todayDayInfo.dayLabel}
                           isMarketDay={(draftMarketDays[activeSec]?.days || []).includes(toursPreviewDay)}
                           marketNote={draftMarketDays[activeSec]?.note || ''}
+                          mobileTestUrl={`${SANITAIRE_BRIDGE_BASE}/sanitaire?secteur=${encodeURIComponent(activeSec)}`}
                         />
                       ) : (() => {
                         const prevDayInfo = DAY_KEYS_ORDER.find((d) => d.key === toursPreviewDay) || DAY_KEYS_ORDER[0];
@@ -3988,265 +3958,49 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             );
                           })}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setShowBulkDaysTable((v) => !v)}
-                          style={{
-                            padding: '5px 10px',
-                            borderRadius: '8px',
-                            border: '1px solid #CBD5E1',
-                            background: '#F8FAFC',
-                            color: '#1B4565',
-                            fontSize: '11.5px',
-                            fontWeight: 800,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {showBulkDaysTable ? 'Masquer tableau 7 jours ▴' : '📅 Tableau des 7 jours ▾'}
-                        </button>
+                        {prevStart && (
+                          <button
+                            type="button"
+                            onClick={() => setSectorDayStart(activeSec, toursPreviewDay, '')}
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid #FCD34D',
+                              background: '#FFFBEB',
+                              color: '#92400E',
+                              fontSize: '11px',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            ↺ Départ par défaut ({prevDayInfo.short})
+                          </button>
+                        )}
                       </div>
 
                       {/* PARCOURS VISUEL SINUEUX INTERACTIF */}
-                      <div style={{ marginBottom: showBulkDaysTable ? '12px' : '0' }}>
-                        <SanitaireRouteMap
-                          secteur={activeSec}
-                          sites={previewOrdered}
-                          orderMode="ordered"
-                          variant="config"
-                          direction={prevDir}
-                          startCode={prevStart}
-                          dayLabel={prevDayInfo.label}
-                          isMarketDay={isPrevMarket}
-                          marketNote={draftMarketDays[activeSec]?.note || ''}
-                          onToggleDirection={() => toggleSectorDayDir(activeSec, toursPreviewDay)}
-                          onSelectStartCode={(code) => setSectorDayStart(activeSec, toursPreviewDay, code)}
-                          onMoveSite={(idx, delta) => void handleMoveSiteOrder(previewOrdered, idx, delta)}
-                          reorderingId={reorderingId}
-                        />
-                      </div>
-
-                      {showBulkDaysTable && (
-                      <>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
-                        <div style={{ fontSize: '12px', color: '#475569' }}>
-                          Réglage rapide sur les 7 jours pour <strong>{activeSec}</strong> :
-                        </div>
-                        <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
-                          <button
-                            type="button"
-                            onClick={() => setSectorAllDaysDir(activeSec, 'normal')}
-                            style={{ padding: '4px 9px', borderRadius: '8px', border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#334155', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
-                          >
-                            Tout en Normal
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSectorAllDaysDir(activeSec, 'alternate')}
-                            style={{ padding: '4px 9px', borderRadius: '8px', border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#334155', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
-                          >
-                            Alterner 1 jour / 2
-                          </button>
-                          {secSites.length >= 2 && (
-                            <button
-                              type="button"
-                              onClick={() => resetSectorDayStarts(activeSec)}
-                              style={{ padding: '4px 9px', borderRadius: '8px', border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#64748B', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
-                            >
-                              Réinit. départs
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div style={{ border: '1px solid #E2E8F0', borderRadius: '13px', overflow: 'visible', background: '#FFFFFF' }}>
-                        {DAY_KEYS_ORDER.map((d, idx) => {
-                          const dir = draftDayDirs[activeSec]?.[d.key] || 'normal';
-                          const isInv = dir === 'inverse';
-                          const isToday = d.key === todayDayInfo.dayKey;
-                          return (
-                            <div
-                              key={d.key}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                flexWrap: 'wrap',
-                                gap: '10px',
-                                padding: '9px 12px',
-                                borderTop: idx === 0 ? 'none' : '1px solid #F1F5F9',
-                                background: isToday ? '#F0F9FF' : idx % 2 === 0 ? '#FFFFFF' : '#FAFBFD',
-                                borderRadius:
-                                  idx === 0
-                                    ? '12px 12px 0 0'
-                                    : idx === DAY_KEYS_ORDER.length - 1
-                                      ? '0 0 12px 12px'
-                                      : 0,
-                              }}
-                            >
-                              {/* Colonne 1 : Jour */}
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: '145px', flexWrap: 'wrap' }}>
-                                <span style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48' }}>{d.label}</span>
-                                {isToday && (
-                                  <span style={{ fontSize: '10px', fontWeight: 900, padding: '1px 6px', borderRadius: '999px', background: '#0097D7', color: '#FFFFFF' }}>
-                                    Aujourd’hui
-                                  </span>
-                                )}
-                                {(draftMarketDays[activeSec]?.days || []).includes(d.key) && (
-                                  <span style={{ fontSize: '10px', fontWeight: 900, padding: '1px 6px', borderRadius: '999px', background: '#FEF3C7', border: '1px solid #F59E0B', color: '#92400E' }}>
-                                    🛍️ Marché
-                                  </span>
-                                )}
-                              </div>
-
-                              {/* Colonne 2 : Toggle Sens clair */}
-                              <button
-                                type="button"
-                                onClick={() => toggleSectorDayDir(activeSec, d.key)}
-                                style={{
-                                  minWidth: '155px',
-                                  padding: '6px 11px',
-                                  borderRadius: '9px',
-                                  cursor: 'pointer',
-                                  border: isInv ? '1px solid #FCD34D' : '1px solid #A7F3D0',
-                                  background: isInv ? '#FFFBEB' : '#ECFDF5',
-                                  color: isInv ? '#92400E' : '#065F46',
-                                  fontSize: '12px',
-                                  fontWeight: 800,
-                                  textAlign: 'center',
-                                }}
-                              >
-                                {isInv ? '⬆️ Inversé (Fin ➔ 1)' : '⬇️ Normal (1 ➔ Fin)'}
-                              </button>
-
-                              {/* Colonne 3 : Départ optionnel aligné sur la même ligne */}
-                              <div style={{ flex: '1 1 210px', minWidth: '190px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', whiteSpace: 'nowrap' }}>
-                                  🏁 Départ :
-                                </span>
-                                <div style={{ flex: 1 }}>
-                                  {secSites.length >= 2 ? (
-                                    <FacilitySelect
-                                      value={draftDayStarts[activeSec]?.[d.key] || ''}
-                                      onChange={(val) => setSectorDayStart(activeSec, d.key, val)}
-                                      compact
-                                      usePortal
-                                      minWidth="100%"
-                                      options={[
-                                        { value: '', label: 'Par défaut (#1)' },
-                                        ...secSites.map((st) => ({
-                                          value: st.code,
-                                          label: `#${st.ordre} ${st.name}`,
-                                        })),
-                                      ]}
-                                    />
-                                  ) : (
-                                    <span style={{ fontSize: '11.5px', color: '#94A3B8' }}>—</span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      </>
-                      )}
+                      <SanitaireRouteMap
+                        secteur={activeSec}
+                        sites={previewOrdered}
+                        orderMode="ordered"
+                        variant="config"
+                        direction={prevDir}
+                        startCode={prevStart}
+                        dayLabel={prevDayInfo.label}
+                        isMarketDay={isPrevMarket}
+                        marketNote={draftMarketDays[activeSec]?.note || ''}
+                        mobileTestUrl={`${SANITAIRE_BRIDGE_BASE}/sanitaire?secteur=${encodeURIComponent(activeSec)}`}
+                        onToggleDirection={() => toggleSectorDayDir(activeSec, toursPreviewDay)}
+                        onSelectStartCode={(code) => setSectorDayStart(activeSec, toursPreviewDay, code)}
+                        onMoveSite={(idx, delta) => void handleMoveSiteOrder(previewOrdered, idx, delta)}
+                        reorderingId={reorderingId}
+                      />
                       </>
                         );
                       })()}
                     </div>
                     );
-                  })() : toursSubTab === 'ordre' ? (
-                    <div style={{ marginBottom: '16px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
-                      <div style={{ fontSize: '12px', color: '#475569', marginBottom: '10px' }}>
-                        Ordre de passage pour <strong>{activeSec}</strong> (chaque clic sur ▲ / ▼ enregistre directement dans Monday).
-                      </div>
-                      {secSites.length === 0 ? (
-                        <div style={{ fontSize: '12.5px', color: '#94A3B8', fontStyle: 'italic', padding: '14px 4px', textAlign: 'center' }}>
-                          Aucun sanitaire rattaché à « {activeSec} » pour le moment.
-                        </div>
-                      ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '300px', overflowY: 'auto' }}>
-                          {secSites.map((st, idx) => (
-                            <div
-                              key={st.id}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                gap: '10px',
-                                background: '#FFFFFF',
-                                border: '1px solid #E2E8F0',
-                                borderRadius: '10px',
-                                padding: '8px 11px',
-                              }}
-                            >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                                <span
-                                  style={{
-                                    width: '28px',
-                                    height: '26px',
-                                    borderRadius: '8px',
-                                    background: '#EBF6FC',
-                                    color: '#0B2D48',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    fontSize: '11.5px',
-                                    fontWeight: 900,
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  #{st.ordre}
-                                </span>
-                                <div style={{ minWidth: 0 }}>
-                                  <div style={{ fontSize: '13px', fontWeight: 800, color: '#0B2D48', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {st.name}
-                                  </div>
-                                  <div style={{ fontSize: '11px', color: '#64748B' }}>
-                                    {st.code} · {st.passagesJourLabel}/j · {st.statut}
-                                  </div>
-                                </div>
-                              </div>
-                              <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
-                                <button
-                                  type="button"
-                                  disabled={idx === 0 || reorderingId !== null}
-                                  onClick={() => void handleMoveSiteOrder(secSites, idx, -1)}
-                                  title="Monter dans la tournée"
-                                  style={{
-                                    padding: '6px 8px',
-                                    borderRadius: '8px',
-                                    border: '1px solid #CBD5E1',
-                                    background: idx === 0 ? '#F1F5F9' : '#FFFFFF',
-                                    color: idx === 0 ? '#94A3B8' : '#0B2D48',
-                                    cursor: idx === 0 ? 'not-allowed' : 'pointer',
-                                  }}
-                                >
-                                  <ArrowUp size={14} />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={idx === secSites.length - 1 || reorderingId !== null}
-                                  onClick={() => void handleMoveSiteOrder(secSites, idx, 1)}
-                                  title="Descendre dans la tournée"
-                                  style={{
-                                    padding: '6px 8px',
-                                    borderRadius: '8px',
-                                    border: '1px solid #CBD5E1',
-                                    background: idx === secSites.length - 1 ? '#F1F5F9' : '#FFFFFF',
-                                    color: idx === secSites.length - 1 ? '#94A3B8' : '#0B2D48',
-                                    cursor: idx === secSites.length - 1 ? 'not-allowed' : 'pointer',
-                                  }}
-                                >
-                                  <ArrowDown size={14} />
-                                </button>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ) : toursSubTab === 'demarrage' ? (
+                  })() : toursSubTab === 'demarrage' ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginBottom: '16px' }}>
                       {/* Bloc 1 : Jours de marché pour le secteur actif */}
                       <div style={{ background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '13px', padding: '13px' }}>
