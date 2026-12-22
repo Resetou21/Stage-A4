@@ -3,7 +3,6 @@ import { toast } from 'sonner';
 import {
   AlertTriangle,
   ArrowDown,
-  ArrowDownUp,
   ArrowUp,
   Calendar,
   CheckCircle2,
@@ -11,6 +10,7 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  Lock,
   Mail,
   MapPin,
   Pencil,
@@ -42,21 +42,23 @@ import {
   CRENEAU_OPTIONS,
   DAY_KEYS_ORDER,
   DEFAULT_FORM_CONFIG,
+  DEFAULT_RESPONSABLE_TEAMS,
   DayKey,
   NameDisplayFormat,
   PASSAGES_JOUR_OPTIONS,
+  ResponsableTeamConfig,
   SAISON_SITE_OPTIONS,
   SANITAIRE_BRIDGE_BASE,
   SECTEUR_OPTIONS,
   STATUT_SITE_OPTIONS,
   SanitaireAgentsConfig,
-  SanitaireAnomaly,
   SanitaireDashboardData,
   SanitaireFormConfig,
   SanitaireSite,
   SanitaireTourConfig,
   SectorMarketConfig,
   TourDirection,
+  TourOrderMode,
   buildFoCommu003Rows,
   createSanitaireSite,
   exportFoCommu003Excel,
@@ -64,17 +66,16 @@ import {
   fetchSanitaireDashboardData,
   fetchSanitaireTourConfig,
   generateQrDataUrl,
+  getSanitaireOrderModeForSector,
   getTodayParisIso,
   isSiteActiveOnDay,
   matchesSanitaireCreneau,
   parseJoursActifs,
-  printFoCommu003Pdf,
   printQrCodesSheet,
   saveSanitaireAgentsConfig,
   saveSanitaireTourConfig,
   sendSanitaireEndOfTourReport,
   serializeJoursActifs,
-  updateSanitaireAnomalyStatus,
   updateSanitaireSite,
 } from '../services/sanitaireService';
 
@@ -145,7 +146,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   // Filtres Pilotage du jour
   const [selectedSectors, setSelectedSectors] = useState<string[]>([]);
   const [saisonMode, setSaisonMode] = useState<'Hiver' | 'Été'>('Hiver');
-  const [directionMode, setDirectionMode] = useState<'normal' | 'inverse'>('normal');
+  const [savingSeason, setSavingSeason] = useState(false);
   const [creneauFilter, setCreneauFilter] = useState<'all' | 'Matin' | 'Après-midi'>('all');
   const [onlyScheduledToday, setOnlyScheduledToday] = useState<boolean>(true);
   const [sendingReport, setSendingReport] = useState(false);
@@ -178,19 +179,25 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [foSiteCode, setFoSiteCode] = useState<string>('');
   const [foMonth, setFoMonth] = useState<string>(todayIso.slice(0, 7));
 
-  // Onglet Anomalies
+  // Onglet Anomalies (consultation uniquement — pas de modification dans le Hub)
   const [anomTypeFilter, setAnomTypeFilter] = useState('ALL');
   const [anomStatusFilter, setAnomStatusFilter] = useState('ALL');
-  const [updatingAnomId, setUpdatingAnomId] = useState<string | null>(null);
   const [photoLightbox, setPhotoLightbox] = useState<{ url: string; title: string } | null>(null);
 
-  // Modale gestion des agents de la tournée (liste Prénoms du select QR mobile)
+  // Modale gestion des agents de la tournée (listes par Responsable de secteur : Équipe + Astreinte)
   const [agentsModalOpen, setAgentsModalOpen] = useState(false);
   const [agentsLoading, setAgentsLoading] = useState(false);
   const [agentsSaving, setAgentsSaving] = useState(false);
-  const [agentsMode, setAgentsMode] = useState<'custom' | 'all_active'>('all_active');
+  const [agentsMode, setAgentsMode] = useState<'teams' | 'custom' | 'all_active'>('teams');
   const [agentsNameFormat, setAgentsNameFormat] = useState<NameDisplayFormat>('first_initial');
   const [agentsList, setAgentsList] = useState<string[]>([]);
+  const [draftTeams, setDraftTeams] = useState<ResponsableTeamConfig[]>(() =>
+    DEFAULT_RESPONSABLE_TEAMS.map((t) => ({ ...t, sectors: [...t.sectors], agents: [...t.agents], astreinte: [...t.astreinte] }))
+  );
+  const [activeTeamId, setActiveTeamId] = useState<string>('emilie-tobie');
+  const [teamAddTarget, setTeamAddTarget] = useState<'agents' | 'astreinte'>('agents');
+  const [newRespName, setNewRespName] = useState('');
+  const [showAddRespBox, setShowAddRespBox] = useState(false);
   const [agentsAllowFreeText, setAgentsAllowFreeText] = useState(true);
   const [companyActiveAgents, setCompanyActiveAgents] = useState<string[]>([]);
   const [effectiveAgentsCount, setEffectiveAgentsCount] = useState<number | null>(null);
@@ -198,7 +205,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [customAgentInput, setCustomAgentInput] = useState('');
   const [agentsMetaInfo, setAgentsMetaInfo] = useState<SanitaireAgentsConfig | null>(null);
 
-  // Configuration des tournées, sens par jour (Lun..Dim) & Top 6 priorités par client
+  // Configuration des tournées, mode libre/guidé, marchés & démarrage
   const [tourConfig, setTourConfig] = useState<SanitaireTourConfig | null>(null);
   const [todayDayInfo, setTodayDayInfo] = useState<{ dayKey: DayKey; dayLabel: string }>({
     dayKey: 'lun',
@@ -208,9 +215,10 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [savingToursConfig, setSavingToursConfig] = useState(false);
   const [newSectorInput, setNewSectorInput] = useState('');
   const [showAddSectorBox, setShowAddSectorBox] = useState(false);
-  const [toursSelectedSector, setToursSelectedSector] = useState<string>('Pornichet');
+  const [toursSelectedSector, setToursSelectedSector] = useState<string>('Saint-Nazaire');
   const [toursSubTab, setToursSubTab] = useState<'planning' | 'ordre' | 'demarrage'>('planning');
   const [draftCustomSectors, setDraftCustomSectors] = useState<string[]>([]);
+  const [draftOrderMode, setDraftOrderMode] = useState<Record<string, TourOrderMode>>({});
   const [draftDayDirs, setDraftDayDirs] = useState<Record<string, Partial<Record<DayKey, TourDirection>>>>({});
   const [draftDayStarts, setDraftDayStarts] = useState<Record<string, Partial<Record<DayKey, string>>>>({});
   const [draftGeneralInstructions, setDraftGeneralInstructions] = useState<string>('');
@@ -280,6 +288,9 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       const payload = await fetchSanitaireTourConfig();
       setTourConfig(payload.config);
       setTodayDayInfo(payload.today);
+      if (payload.config.activeSeason === 'Été' || payload.config.activeSeason === 'Hiver') {
+        setSaisonMode(payload.config.activeSeason);
+      }
     } catch {
       // ignore if bridge momentarily unavailable
     }
@@ -295,9 +306,25 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     try {
       const payload = await fetchSanitaireAgentsConfig();
       setAgentsMetaInfo(payload.config);
-      setAgentsMode(payload.config.mode);
+      setAgentsMode(payload.config.mode || 'teams');
       setAgentsNameFormat(payload.config.nameFormat || 'first_initial');
       setAgentsList(payload.config.agents || []);
+      const loadedTeams =
+        Array.isArray(payload.config.teams) && payload.config.teams.length > 0
+          ? payload.config.teams.map((t) => ({
+              ...t,
+              sectors: [...(t.sectors || [])],
+              agents: [...(t.agents || [])],
+              astreinte: [...(t.astreinte || [])],
+            }))
+          : DEFAULT_RESPONSABLE_TEAMS.map((t) => ({
+              ...t,
+              sectors: [...t.sectors],
+              agents: [...t.agents],
+              astreinte: [...t.astreinte],
+            }));
+      setDraftTeams(loadedTeams);
+      setActiveTeamId((prev) => (loadedTeams.some((t) => t.id === prev) ? prev : loadedTeams[0]?.id || 'emilie-tobie'));
       setAgentsAllowFreeText(payload.config.allowFreeText !== false);
       setCompanyActiveAgents(payload.companyActiveAgents || []);
       setEffectiveAgentsCount(payload.effectiveAgents.length);
@@ -339,6 +366,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
 
   const openToursModal = () => {
     setDraftCustomSectors(tourConfig?.customSectors || []);
+    setDraftOrderMode(JSON.parse(JSON.stringify(tourConfig?.sectorOrderMode || {})));
     setDraftDayDirs(JSON.parse(JSON.stringify(tourConfig?.sectorDayDirections || {})));
     setDraftDayStarts(JSON.parse(JSON.stringify(tourConfig?.sectorDayStartCode || {})));
     setDraftGeneralInstructions(tourConfig?.generalInstructions || '');
@@ -605,11 +633,34 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     });
   };
 
+  const setSectorOrderModeDraft = (sec: string, mode: TourOrderMode) => {
+    setDraftOrderMode((prev) => ({ ...prev, [sec]: mode }));
+  };
+
+  const handleToggleSeasonAndSave = async () => {
+    const next: 'Hiver' | 'Été' = saisonMode === 'Hiver' ? 'Été' : 'Hiver';
+    setSaisonMode(next);
+    setSavingSeason(true);
+    try {
+      const saved = await saveSanitaireTourConfig({
+        activeSeason: next,
+        updatedBy: currentUserName || 'Responsable de secteur',
+      });
+      setTourConfig(saved);
+      showToast('ok', `Saison active passée en « ${next} »`, 'Appliquée automatiquement sur les téléphones des agents.');
+    } catch {
+      // Garde l'état local si erreur transitoire
+    } finally {
+      setSavingSeason(false);
+    }
+  };
+
   const handleSaveToursConfig = async () => {
     setSavingToursConfig(true);
     try {
       const saved = await saveSanitaireTourConfig({
         customSectors: draftCustomSectors,
+        sectorOrderMode: draftOrderMode,
         sectorDayDirections: draftDayDirs,
         sectorDayStartCode: draftDayStarts,
         generalInstructions: draftGeneralInstructions.trim(),
@@ -619,7 +670,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
         updatedBy: currentUserName || 'Responsable de secteur',
       });
       setTourConfig(saved);
-      showToast('ok', 'Tournées, sens, jours de marché & écran de démarrage enregistrés (actifs sur mobile).');
+      showToast('ok', 'Parcours (libre / guidé), marchés & écran de démarrage enregistrés.');
       setToursModalOpen(false);
     } catch (err: any) {
       showToast('err', err?.message || 'Impossible d’enregistrer la configuration des tournées.');
@@ -710,33 +761,120 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     }
   };
 
+  const activeTeam = useMemo(
+    () => draftTeams.find((t) => t.id === activeTeamId) || draftTeams[0] || null,
+    [draftTeams, activeTeamId]
+  );
+
+  const updateActiveTeam = (updater: (t: ResponsableTeamConfig) => ResponsableTeamConfig) => {
+    if (!activeTeam) return;
+    setDraftTeams((prev) => prev.map((t) => (t.id === activeTeam.id ? updater(t) : t)));
+  };
+
+  const handleAddResponsableTeam = () => {
+    const clean = newRespName.trim();
+    if (!clean) return;
+    const id =
+      clean
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || `resp-${Date.now()}`;
+    const uniqId = draftTeams.some((t) => t.id === id) ? `${id}-${Date.now().toString().slice(-3)}` : id;
+    const nextTeam: ResponsableTeamConfig = {
+      id: uniqId,
+      responsableName: clean,
+      sectors: [],
+      agents: [],
+      astreinte: [],
+    };
+    setDraftTeams((prev) => [...prev, nextTeam]);
+    setActiveTeamId(uniqId);
+    setNewRespName('');
+    setShowAddRespBox(false);
+    setAgentsMode('teams');
+  };
+
+  const handleRemoveResponsableTeam = (id: string) => {
+    if (draftTeams.length <= 1) return;
+    const next = draftTeams.filter((t) => t.id !== id);
+    setDraftTeams(next);
+    if (activeTeamId === id) setActiveTeamId(next[0]?.id || '');
+  };
+
+  const handleToggleTeamSector = (sec: string) => {
+    if (!activeTeam) return;
+    setDraftTeams((prev) =>
+      prev.map((t) => {
+        if (t.id === activeTeam.id) {
+          const has = t.sectors.includes(sec);
+          return { ...t, sectors: has ? t.sectors.filter((s) => s !== sec) : [...t.sectors, sec] };
+        }
+        // Un secteur appartient à une seule responsable : on le retire des autres si on l'assigne ici
+        if (!activeTeam.sectors.includes(sec)) {
+          return { ...t, sectors: t.sectors.filter((s) => s !== sec) };
+        }
+        return t;
+      })
+    );
+  };
+
+  const handleAddMemberToActiveTeam = (rawVal: string) => {
+    const val = rawVal.trim();
+    if (!val || !activeTeam) return;
+    updateActiveTeam((t) => {
+      if (teamAddTarget === 'astreinte') {
+        return {
+          ...t,
+          agents: t.agents.filter((x) => x !== val),
+          astreinte: Array.from(new Set([...t.astreinte, val])),
+        };
+      }
+      return {
+        ...t,
+        astreinte: t.astreinte.filter((x) => x !== val),
+        agents: Array.from(new Set([...t.agents, val])),
+      };
+    });
+  };
+
+  const handleRemoveMemberFromActiveTeam = (name: string, bucket: 'agents' | 'astreinte') => {
+    updateActiveTeam((t) => ({
+      ...t,
+      [bucket]: t[bucket].filter((x) => x !== name),
+    }));
+  };
+
   const handleAddAgentFromCompany = () => {
     const val = pickCompanyAgent.trim();
     if (!val) return;
-    setAgentsList((prev) =>
-      Array.from(new Set([...prev, val])).sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }))
-    );
+    if (agentsMode === 'teams') {
+      handleAddMemberToActiveTeam(val);
+    } else {
+      setAgentsList((prev) =>
+        Array.from(new Set([...prev, val])).sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }))
+      );
+    }
     setPickCompanyAgent('');
-    if (agentsMode === 'all_active') setAgentsMode('custom');
   };
 
   const handleAddCustomAgent = () => {
     const val = customAgentInput.trim();
     if (!val) return;
-    setAgentsList((prev) =>
-      Array.from(new Set([...prev, val])).sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }))
-    );
+    if (agentsMode === 'teams') {
+      handleAddMemberToActiveTeam(val);
+    } else {
+      setAgentsList((prev) =>
+        Array.from(new Set([...prev, val])).sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }))
+      );
+    }
     setCustomAgentInput('');
-    if (agentsMode === 'all_active') setAgentsMode('custom');
-  };
-
-  const handleRemoveAgent = (name: string) => {
-    setAgentsList((prev) => prev.filter((x) => x !== name));
   };
 
   const handleSaveAgents = async () => {
-    if (agentsMode === 'custom' && agentsList.length === 0) {
-      showToast('err', 'Ajoutez au moins un agent ou choisissez « Tous les salariés en poste ».');
+    if (agentsMode === 'teams' && draftTeams.every((t) => t.agents.length === 0 && t.astreinte.length === 0)) {
+      showToast('err', 'Ajoutez au moins un agent ou une personne d’astreinte dans une équipe.');
       return;
     }
     setAgentsSaving(true);
@@ -745,14 +883,16 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
         mode: agentsMode,
         nameFormat: agentsNameFormat,
         agents: agentsList,
+        teams: draftTeams,
         allowFreeText: agentsAllowFreeText,
-        updatedBy: currentUserName || 'Animatrice / Admin',
+        updatedBy: currentUserName || 'Responsable de secteur',
       });
       setAgentsMetaInfo(res.config);
       setEffectiveAgentsCount(res.effectiveAgents.length);
       showToast(
         'ok',
-        `Liste des agents QR mise à jour (${res.effectiveAgents.length} prénom(s) affiché(s) dans le select mobile).`
+        'Équipes par Responsable de secteur enregistrées',
+        `Chaque secteur n’affiche désormais que sa propre équipe + astreinte sur le QR mobile.`
       );
       setAgentsModalOpen(false);
     } catch (err: any) {
@@ -797,17 +937,21 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     }
     const ordered: SanitaireSite[] = [];
     for (const [sec, arr] of bySec.entries()) {
+      const secMode = getSanitaireOrderModeForSector(tourConfig?.sectorOrderMode, sec);
       let seq = [...arr].sort((a, b) => a.ordre - b.ordre || a.code.localeCompare(b.code));
-      if (directionMode === 'inverse') seq = seq.reverse();
-      const startCode = (tourConfig?.sectorDayStartCode?.[sec]?.[todayDayInfo.dayKey] || '').toUpperCase();
-      if (startCode) {
-        const idx = seq.findIndex((x) => x.code === startCode);
-        if (idx > 0) seq = [...seq.slice(idx), ...seq.slice(0, idx)];
+      if (secMode !== 'free') {
+        const todayDir = tourConfig?.sectorDayDirections?.[sec]?.[todayDayInfo.dayKey] || 'normal';
+        if (todayDir === 'inverse') seq = seq.reverse();
+        const startCode = (tourConfig?.sectorDayStartCode?.[sec]?.[todayDayInfo.dayKey] || '').toUpperCase();
+        if (startCode) {
+          const idx = seq.findIndex((x) => x.code === startCode);
+          if (idx > 0) seq = [...seq.slice(idx), ...seq.slice(0, idx)];
+        }
       }
       ordered.push(...seq);
     }
     return ordered;
-  }, [data, selectedSectors, saisonMode, directionMode, creneauFilter, onlyScheduledToday, todayDayInfo.dayKey, tourConfig]);
+  }, [data, selectedSectors, saisonMode, creneauFilter, onlyScheduledToday, todayDayInfo.dayKey, tourConfig]);
 
   const todayMarketAlerts = useMemo(() => {
     const map = tourConfig?.sectorMarketDays || {};
@@ -998,19 +1142,6 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       showToast('err', 'Erreur mise à jour statut', err?.message);
     } finally {
       setUpdatingStatutSiteId(null);
-    }
-  };
-
-  const handleAnomalyStatutChange = async (anom: SanitaireAnomaly, nextStatut: string) => {
-    setUpdatingAnomId(anom.id);
-    try {
-      await updateSanitaireAnomalyStatus(monday, anom.id, nextStatut);
-      showToast('ok', `Incident passé en « ${nextStatut} »`);
-      await loadData(true);
-    } catch (err: any) {
-      showToast('err', err?.message || 'Erreur mise à jour incident.');
-    } finally {
-      setUpdatingAnomId(null);
     }
   };
 
@@ -1375,7 +1506,9 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
 
                   <button
                     type="button"
-                    onClick={() => setSaisonMode((s) => (s === 'Hiver' ? 'Été' : 'Hiver'))}
+                    onClick={() => void handleToggleSeasonAndSave()}
+                    disabled={savingSeason}
+                    title="Définit la saison active (appliquée automatiquement sur mobile sans l’afficher aux agents)"
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -1384,7 +1517,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                       borderRadius: '10px',
                       fontSize: '12.5px',
                       fontWeight: 800,
-                      cursor: 'pointer',
+                      cursor: savingSeason ? 'wait' : 'pointer',
                       border: '1px solid #CBD5E1',
                       background: saisonMode === 'Été' ? '#FFFBEB' : '#F0F9FF',
                       color: saisonMode === 'Été' ? '#B45309' : '#0369A1',
@@ -1392,27 +1525,6 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                   >
                     {saisonMode === 'Été' ? <Sun size={14} /> : <Snowflake size={14} />}
                     Saison : {saisonMode}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setDirectionMode((d) => (d === 'normal' ? 'inverse' : 'normal'))}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '7px 12px',
-                      borderRadius: '10px',
-                      fontSize: '12.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      border: '1px solid #CBD5E1',
-                      background: '#F8FAFC',
-                      color: '#0B2D48',
-                    }}
-                  >
-                    <ArrowDownUp size={14} />
-                    Sens : {directionMode === 'normal' ? 'Normal (1 ➔ Fin)' : 'Inversé (Fin ➔ 1)'}
                   </button>
 
                   <FacilitySelect
@@ -2262,26 +2374,6 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                     <button
                       type="button"
-                      onClick={() => printFoCommu003Pdf(foSelectedSite, foMonth, foRows)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        padding: '8px 13px',
-                        borderRadius: '10px',
-                        border: 'none',
-                        background: '#F59E0B',
-                        color: '#0B2D48',
-                        fontSize: '12.5px',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <Printer size={15} />
-                      Imprimer / PDF FO-COMMU003
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => exportFoCommu003Excel(foSelectedSite, foMonth, foRows)}
                       style={{
                         display: 'inline-flex',
@@ -2441,14 +2533,32 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                     minWidth="170px"
                   />
                 </div>
-                <a
-                  href={`https://groupefacility.monday.com/boards/${BOARD_SANITAIRE_ANOMALIES_ID}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ fontSize: '12.5px', fontWeight: 700, color: '#0097D7', textDecoration: 'none' }}
-                >
-                  Ouvrir le tableau Monday Anomalies ↗
-                </a>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      fontSize: '11.5px',
+                      fontWeight: 800,
+                      color: '#64748B',
+                      background: '#F8FAFC',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '999px',
+                      padding: '4px 10px',
+                    }}
+                  >
+                    <Lock size={12} /> Consultation seule (suivi terrain)
+                  </span>
+                  <a
+                    href={`https://groupefacility.monday.com/boards/${BOARD_SANITAIRE_ANOMALIES_ID}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ fontSize: '12.5px', fontWeight: 700, color: '#0097D7', textDecoration: 'none' }}
+                  >
+                    Ouvrir le tableau Monday Anomalies ↗
+                  </a>
+                </div>
               </div>
 
               {filteredAnomalies.length === 0 ? (
@@ -2551,14 +2661,44 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             }}
                           />
                         )}
-                        <FacilitySelect
-                          value={a.statut}
-                          disabled={updatingAnomId === a.id}
-                          onChange={(val) => void handleAnomalyStatutChange(a, val)}
-                          options={ANOMALY_STATUT_OPTIONS.map((st) => ({ value: st, label: st }))}
-                          minWidth="150px"
-                          compact
-                        />
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '5px 11px',
+                            borderRadius: '999px',
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            background:
+                              a.statut === 'Résolu'
+                                ? '#ECFDF5'
+                                : a.statut === 'Client prévenu'
+                                  ? '#EFF6FF'
+                                  : a.statut === 'En cours'
+                                    ? '#FFFBEB'
+                                    : '#FEF2F2',
+                            border: `1px solid ${
+                              a.statut === 'Résolu'
+                                ? '#A7F3D0'
+                                : a.statut === 'Client prévenu'
+                                  ? '#BFDBFE'
+                                  : a.statut === 'En cours'
+                                    ? '#FDE68A'
+                                    : '#FECACA'
+                            }`,
+                            color:
+                              a.statut === 'Résolu'
+                                ? '#047857'
+                                : a.statut === 'Client prévenu'
+                                  ? '#1D4ED8'
+                                  : a.statut === 'En cours'
+                                    ? '#B45309'
+                                    : '#B91C1C',
+                          }}
+                        >
+                          {a.statut}
+                        </span>
                       </div>
                     </div>
                   ))}
@@ -2994,10 +3134,10 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 900, color: '#0B2D48' }}>
-                  👥 Agents affichés dans le QR Code mobile
+                  👥 Équipes &amp; Astreintes par Responsable de secteur
                 </h3>
                 <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
-                  QR Code en local technique : choisissez la liste de prénoms proposée au scan.
+                  Chaque responsable définit sa propre liste (Équipe + Astreinte) : seul son personnel apparaît au scan QR de ses secteurs.
                 </div>
               </div>
               <button
@@ -3015,227 +3155,339 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
               </div>
             ) : (
               <>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '14px' }}>
+                {/* Sélecteur de Responsable de secteur */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '12px', alignItems: 'center' }}>
+                  {draftTeams.map((team) => {
+                    const isAct = activeTeam?.id === team.id;
+                    return (
+                      <button
+                        key={team.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTeamId(team.id);
+                          setAgentsMode('teams');
+                        }}
+                        style={{
+                          padding: '7px 12px',
+                          borderRadius: '999px',
+                          border: isAct ? '2px solid #0B2D48' : '1px solid #CBD5E1',
+                          background: isAct ? '#0B2D48' : '#F8FAFC',
+                          color: isAct ? '#FFFFFF' : '#334155',
+                          fontSize: '12.5px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        👤 {team.responsableName} ({team.agents.length + team.astreinte.length})
+                      </button>
+                    );
+                  })}
                   <button
                     type="button"
-                    onClick={() => setAgentsMode('custom')}
+                    onClick={() => setShowAddRespBox((v) => !v)}
                     style={{
-                      textAlign: 'left',
-                      padding: '11px 12px',
-                      borderRadius: '12px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      padding: '6px 11px',
+                      borderRadius: '999px',
+                      border: '1.5px dashed #0097D7',
+                      background: showAddRespBox ? '#EBF6FC' : '#FFFFFF',
+                      color: '#0097D7',
+                      fontSize: '12px',
+                      fontWeight: 800,
                       cursor: 'pointer',
-                      border: agentsMode === 'custom' ? '2px solid #0097D7' : '1.5px solid #E2E8F0',
-                      background: agentsMode === 'custom' ? '#EBF6FC' : '#F8FAFC',
                     }}
                   >
-                    <div style={{ fontSize: '13px', fontWeight: 900, color: '#0B2D48' }}>
-                      🎯 Équipe tournée dédiée
-                    </div>
-                    <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
-                      Liste courte uniquement des agents sanitaires ({agentsList.length})
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAgentsMode('all_active')}
-                    style={{
-                      textAlign: 'left',
-                      padding: '11px 12px',
-                      borderRadius: '12px',
-                      cursor: 'pointer',
-                      border: agentsMode === 'all_active' ? '2px solid #0097D7' : '1.5px solid #E2E8F0',
-                      background: agentsMode === 'all_active' ? '#EBF6FC' : '#F8FAFC',
-                    }}
-                  >
-                    <div style={{ fontSize: '13px', fontWeight: 900, color: '#0B2D48' }}>
-                      🏢 Tous les salariés en poste
-                    </div>
-                    <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '2px' }}>
-                      Synchronisé avec Liste des Salariés ({companyActiveAgents.length})
-                    </div>
+                    <Plus size={13} /> Ajouter une responsable
                   </button>
                 </div>
 
-                {/* Format d'affichage RGPD dans le select mobile */}
-                <div style={{ marginBottom: '14px' }}>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '6px' }}>
-                    Format d’affichage dans le QR Code mobile
-                  </label>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '7px' }}>
-                    {(
-                      [
-                        { id: 'first_initial', title: '🔒 Prénom + Initiale', sub: 'Ex : Emilie T. (RGPD)' },
-                        { id: 'first_only', title: '✨ Prénom seul', sub: 'Ex : Emilie (init. si doublon)' },
-                        { id: 'full', title: '📋 Prénom + NOM', sub: 'Ex : Emilie TOBIE' },
-                      ] as const
-                    ).map((opt) => {
-                      const act = agentsNameFormat === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setAgentsNameFormat(opt.id)}
-                          style={{
-                            textAlign: 'left',
-                            padding: '8px 9px',
-                            borderRadius: '10px',
-                            cursor: 'pointer',
-                            border: act ? '2px solid #0097D7' : '1.5px solid #E2E8F0',
-                            background: act ? '#EBF6FC' : '#F8FAFC',
-                          }}
-                        >
-                          <div style={{ fontSize: '11.5px', fontWeight: 900, color: '#0B2D48' }}>{opt.title}</div>
-                          <div style={{ fontSize: '10.5px', color: '#64748B', marginTop: '2px' }}>{opt.sub}</div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Ajout depuis Liste des Salariés */}
-                <div style={{ marginBottom: '12px' }}>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '5px' }}>
-                    Ajouter depuis « 👥 Liste des Salariés » (En poste)
-                  </label>
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                    <div style={{ flex: 1 }}>
-                      <FacilitySelect
-                        value={pickCompanyAgent}
-                        onChange={setPickCompanyAgent}
-                        searchable
-                        placeholder="Rechercher un prénom..."
-                        options={companyActiveAgents
-                          .filter((n) => !agentsList.includes(n))
-                          .map((n) => ({ value: n, label: n }))}
-                        minWidth="100%"
+                {showAddRespBox && (
+                  <div style={{ marginBottom: '12px', background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: '12px', padding: '10px 12px' }}>
+                    <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
+                      Nom de la Responsable de secteur
+                    </label>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <input
+                        type="text"
+                        value={newRespName}
+                        onChange={(e) => setNewRespName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddResponsableTeam();
+                          }
+                        }}
+                        placeholder="Ex : Natacha THOMAS, Ketty PAULIN..."
+                        style={{ flex: 1, padding: '8px 11px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '13px', outline: 'none', background: '#FFFFFF' }}
                       />
+                      <button
+                        type="button"
+                        onClick={handleAddResponsableTeam}
+                        disabled={!newRespName.trim()}
+                        style={{
+                          padding: '8px 14px',
+                          borderRadius: '10px',
+                          border: 'none',
+                          background: newRespName.trim() ? '#0097D7' : '#CBD5E1',
+                          color: '#FFFFFF',
+                          fontSize: '12.5px',
+                          fontWeight: 800,
+                          cursor: newRespName.trim() ? 'pointer' : 'not-allowed',
+                        }}
+                      >
+                        Créer
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleAddAgentFromCompany}
-                      disabled={!pickCompanyAgent}
-                      style={{
-                        padding: '9px 14px',
-                        borderRadius: '10px',
-                        border: 'none',
-                        background: pickCompanyAgent ? '#0097D7' : '#CBD5E1',
-                        color: '#FFFFFF',
-                        fontSize: '12.5px',
-                        fontWeight: 800,
-                        cursor: pickCompanyAgent ? 'pointer' : 'not-allowed',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      + Ajouter
-                    </button>
                   </div>
-                </div>
+                )}
 
-                {/* Ajout libre (remplaçant / saisonnier) */}
-                <div style={{ marginBottom: '14px' }}>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#334155', marginBottom: '5px' }}>
-                    Ou ajouter manuellement (saisonnier, intérimaire, prénom court)
-                  </label>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <input
-                      type="text"
-                      value={customAgentInput}
-                      onChange={(e) => setCustomAgentInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddCustomAgent();
-                        }
-                      }}
-                      placeholder="Ex : Marie D. ou Prénom Nom"
-                      style={{
-                        flex: 1,
-                        padding: '8px 11px',
-                        borderRadius: '10px',
-                        border: '1px solid #CBD5E1',
-                        fontSize: '13px',
-                        outline: 'none',
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddCustomAgent}
-                      disabled={!customAgentInput.trim()}
-                      style={{
-                        padding: '8px 14px',
-                        borderRadius: '10px',
-                        border: '1px solid #CBD5E1',
-                        background: '#FFFFFF',
-                        color: '#0B2D48',
-                        fontSize: '12.5px',
-                        fontWeight: 800,
-                        cursor: customAgentInput.trim() ? 'pointer' : 'not-allowed',
-                      }}
-                    >
-                      + Ajouter
-                    </button>
-                  </div>
-                </div>
-
-                {/* Liste actuelle de l'équipe dédiée */}
-                <div
-                  style={{
-                    background: '#F8FAFC',
-                    border: '1px solid #E2E8F0',
-                    borderRadius: '12px',
-                    padding: '10px 12px',
-                    marginBottom: '12px',
-                  }}
-                >
-                  <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '8px' }}>
-                    {agentsMode === 'custom'
-                      ? `Agents sélectionnés pour le QR mobile (${agentsList.length})`
-                      : `Ajouts personnalisés en plus des ${companyActiveAgents.length} salariés actifs (${agentsList.length})`}
-                  </div>
-                  {agentsList.length === 0 ? (
-                    <div style={{ fontSize: '12px', color: '#94A3B8', fontStyle: 'italic' }}>
-                      {agentsMode === 'custom'
-                        ? 'Aucun agent ajouté : sélectionnez des prénoms ci-dessus.'
-                        : 'Aucun ajout manuel (tous les salariés en poste apparaissent déjà dans le select).'}
-                    </div>
-                  ) : (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                      {agentsList.map((name) => (
-                        <span
-                          key={name}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            padding: '4px 9px',
-                            borderRadius: '999px',
-                            background: '#FFFFFF',
-                            border: '1px solid #B7D8EA',
-                            color: '#0B2D48',
-                            fontSize: '12px',
-                            fontWeight: 700,
-                          }}
-                        >
-                          {name}
+                {activeTeam && (
+                  <>
+                    {/* Secteurs rattachés à cette responsable */}
+                    <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '10px 12px', marginBottom: '12px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '7px', gap: '8px' }}>
+                        <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#334155' }}>
+                          📍 Secteurs gérés par {activeTeam.responsableName}
+                        </span>
+                        {draftTeams.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => handleRemoveAgent(name)}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              color: '#DC2626',
-                              cursor: 'pointer',
-                              padding: 0,
-                              display: 'inline-flex',
-                            }}
+                            onClick={() => handleRemoveResponsableTeam(activeTeam.id)}
+                            style={{ fontSize: '11px', fontWeight: 800, color: '#DC2626', background: 'none', border: 'none', cursor: 'pointer' }}
                           >
-                            <X size={13} />
+                            Supprimer ce profil
                           </button>
-                        </span>
-                      ))}
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {allSectorOptions.map((sec) => {
+                          const assigned = activeTeam.sectors.includes(sec);
+                          return (
+                            <button
+                              key={sec}
+                              type="button"
+                              onClick={() => handleToggleTeamSector(sec)}
+                              style={{
+                                padding: '5px 10px',
+                                borderRadius: '999px',
+                                fontSize: '11.5px',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                                border: assigned ? '1.5px solid #0097D7' : '1px solid #CBD5E1',
+                                background: assigned ? '#EBF6FC' : '#FFFFFF',
+                                color: assigned ? '#0B2D48' : '#64748B',
+                              }}
+                            >
+                              {assigned ? '✓ ' : ''}{sec}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  )}
-                </div>
+
+                    {/* Choix de la cible d'ajout (Équipe vs Astreinte) */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '12px', fontWeight: 800, color: '#334155' }}>Ajouter dans :</span>
+                      <button
+                        type="button"
+                        onClick={() => setTeamAddTarget('agents')}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: '999px',
+                          border: teamAddTarget === 'agents' ? '1.5px solid #0B2D48' : '1px solid #CBD5E1',
+                          background: teamAddTarget === 'agents' ? '#0B2D48' : '#FFFFFF',
+                          color: teamAddTarget === 'agents' ? '#FFFFFF' : '#475569',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        👷 Équipe ({activeTeam.agents.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTeamAddTarget('astreinte')}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: '999px',
+                          border: teamAddTarget === 'astreinte' ? '1.5px solid #D97706' : '1px solid #CBD5E1',
+                          background: teamAddTarget === 'astreinte' ? '#F59E0B' : '#FFFFFF',
+                          color: teamAddTarget === 'astreinte' ? '#FFFFFF' : '#475569',
+                          fontSize: '12px',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        🔔 Astreinte ({activeTeam.astreinte.length})
+                      </button>
+                    </div>
+
+                    {/* Ajout depuis Liste des Salariés */}
+                    <div style={{ marginBottom: '10px' }}>
+                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '5px' }}>
+                        Choisir depuis « 👥 Liste des Salariés » (En poste)
+                      </label>
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <div style={{ flex: 1 }}>
+                          <FacilitySelect
+                            value={pickCompanyAgent}
+                            onChange={setPickCompanyAgent}
+                            searchable
+                            placeholder="Rechercher un prénom..."
+                            options={companyActiveAgents
+                              .filter((n) => !activeTeam.agents.includes(n) && !activeTeam.astreinte.includes(n))
+                              .map((n) => ({ value: n, label: n }))}
+                            minWidth="100%"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAddAgentFromCompany}
+                          disabled={!pickCompanyAgent}
+                          style={{
+                            padding: '9px 14px',
+                            borderRadius: '10px',
+                            border: 'none',
+                            background: pickCompanyAgent ? '#0097D7' : '#CBD5E1',
+                            color: '#FFFFFF',
+                            fontSize: '12.5px',
+                            fontWeight: 800,
+                            cursor: pickCompanyAgent ? 'pointer' : 'not-allowed',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          + Ajouter
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Ajout manuel */}
+                    <div style={{ marginBottom: '12px' }}>
+                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '5px' }}>
+                        Ou saisir un prénom manuellement (saisonnier, remplaçant…)
+                      </label>
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <input
+                          type="text"
+                          value={customAgentInput}
+                          onChange={(e) => setCustomAgentInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCustomAgent();
+                            }
+                          }}
+                          placeholder="Ex : Eddy, Mourad, Vania..."
+                          style={{
+                            flex: 1,
+                            padding: '8px 11px',
+                            borderRadius: '10px',
+                            border: '1px solid #CBD5E1',
+                            fontSize: '13px',
+                            outline: 'none',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCustomAgent}
+                          disabled={!customAgentInput.trim()}
+                          style={{
+                            padding: '8px 14px',
+                            borderRadius: '10px',
+                            border: '1px solid #CBD5E1',
+                            background: '#FFFFFF',
+                            color: '#0B2D48',
+                            fontSize: '12.5px',
+                            fontWeight: 800,
+                            cursor: customAgentInput.trim() ? 'pointer' : 'not-allowed',
+                          }}
+                        >
+                          + Ajouter
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Bloc Équipe titulaire */}
+                    <div style={{ background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: '12px', padding: '10px 12px', marginBottom: '10px' }}>
+                      <div style={{ fontSize: '11.5px', fontWeight: 900, color: '#0B2D48', marginBottom: '7px' }}>
+                        👷 Équipe titulaire — {activeTeam.responsableName} ({activeTeam.agents.length})
+                      </div>
+                      {activeTeam.agents.length === 0 ? (
+                        <div style={{ fontSize: '12px', color: '#64748B', fontStyle: 'italic' }}>Aucun agent dans l’équipe.</div>
+                      ) : (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {activeTeam.agents.map((name) => (
+                            <span
+                              key={name}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '4px 10px',
+                                borderRadius: '999px',
+                                background: '#FFFFFF',
+                                border: '1px solid #7DD3FC',
+                                color: '#0B2D48',
+                                fontSize: '12px',
+                                fontWeight: 800,
+                              }}
+                            >
+                              {name}
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveMemberFromActiveTeam(name, 'agents')}
+                                style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                              >
+                                <X size={13} />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Bloc Astreinte */}
+                    <div style={{ background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '12px', padding: '10px 12px', marginBottom: '12px' }}>
+                      <div style={{ fontSize: '11.5px', fontWeight: 900, color: '#92400E', marginBottom: '7px' }}>
+                        🔔 Astreinte — {activeTeam.responsableName} ({activeTeam.astreinte.length})
+                      </div>
+                      {activeTeam.astreinte.length === 0 ? (
+                        <div style={{ fontSize: '12px', color: '#78350F', fontStyle: 'italic' }}>Aucune personne en astreinte.</div>
+                      ) : (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {activeTeam.astreinte.map((name) => (
+                            <span
+                              key={name}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                padding: '4px 10px',
+                                borderRadius: '999px',
+                                background: '#FFFFFF',
+                                border: '1px solid #FCD34D',
+                                color: '#92400E',
+                                fontSize: '12px',
+                                fontWeight: 800,
+                              }}
+                            >
+                              {name}
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveMemberFromActiveTeam(name, 'astreinte')}
+                                style={{ background: 'none', border: 'none', color: '#DC2626', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                              >
+                                <X size={13} />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
 
                 {/* Option saisie libre remplaçant */}
                 <label
@@ -3476,7 +3728,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                           cursor: 'pointer',
                         }}
                       >
-                        📅 Sens &amp; départ (Lun ➔ Dim)
+                        🗺️ Mode de parcours (Libre / Guidé)
                       </button>
                       <button
                         type="button"
@@ -3531,11 +3783,75 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                     )}
                   </div>
 
-                  {toursSubTab === 'planning' ? (
+                  {toursSubTab === 'planning' ? (() => {
+                    const secOrderMode = getSanitaireOrderModeForSector(draftOrderMode, activeSec);
+                    return (
                     <div style={{ marginBottom: '16px' }}>
+                      {/* Choix ultra-visuel : Parcours libre (Saint-Nazaire) vs Parcours guidé (ordre défini) */}
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '10px', marginBottom: '14px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setSectorOrderModeDraft(activeSec, 'free')}
+                          style={{
+                            textAlign: 'left',
+                            padding: '13px 14px',
+                            borderRadius: '14px',
+                            cursor: 'pointer',
+                            border: secOrderMode === 'free' ? '2px solid #0097D7' : '1.5px solid #E2E8F0',
+                            background: secOrderMode === 'free' ? '#EBF6FC' : '#FFFFFF',
+                            boxShadow: secOrderMode === 'free' ? '0 4px 12px rgba(0,151,215,0.14)' : 'none',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                            <span style={{ fontSize: '14px', fontWeight: 900, color: '#0B2D48' }}>🔀 Parcours libre</span>
+                            {secOrderMode === 'free' && (
+                              <span style={{ fontSize: '10.5px', fontWeight: 900, padding: '2px 8px', borderRadius: '999px', background: '#0097D7', color: '#FFFFFF' }}>
+                                Actif
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: '12px', color: '#475569', marginTop: '5px', lineHeight: 1.4 }}>
+                            L’agent choisit lui-même l’ordre de passage (idéal <strong>Saint-Nazaire</strong>). Aucun sens imposé sur son téléphone.
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setSectorOrderModeDraft(activeSec, 'ordered')}
+                          style={{
+                            textAlign: 'left',
+                            padding: '13px 14px',
+                            borderRadius: '14px',
+                            cursor: 'pointer',
+                            border: secOrderMode === 'ordered' ? '2px solid #059669' : '1.5px solid #E2E8F0',
+                            background: secOrderMode === 'ordered' ? '#ECFDF5' : '#FFFFFF',
+                            boxShadow: secOrderMode === 'ordered' ? '0 4px 12px rgba(5,150,105,0.14)' : 'none',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                            <span style={{ fontSize: '14px', fontWeight: 900, color: '#0B2D48' }}>📍 Parcours guidé</span>
+                            {secOrderMode === 'ordered' && (
+                              <span style={{ fontSize: '10.5px', fontWeight: 900, padding: '2px 8px', borderRadius: '999px', background: '#059669', color: '#FFFFFF' }}>
+                                Actif
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: '12px', color: '#475569', marginTop: '5px', lineHeight: 1.4 }}>
+                            L’appli indique automatiquement le prochain sanitaire selon votre ordre <strong>#1 ➔ #2 ➔ #3</strong> (avec réglages par jour ci-dessous).
+                          </div>
+                        </button>
+                      </div>
+
+                      {secOrderMode === 'free' ? (
+                        <div style={{ background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: '13px', padding: '14px', color: '#0C4A6E', fontSize: '12.5px', lineHeight: 1.5 }}>
+                          <strong>🔀 Mode « Parcours libre » actif sur {activeSec} :</strong><br />
+                          Les agents voient simplement la liste des sanitaires restants du jour et scannent dans l’ordre qu’ils préfèrent. Vous pouvez repasser en <strong>Parcours guidé</strong> à tout moment en 1 clic ci-dessus.
+                        </div>
+                      ) : (
+                      <>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
                         <div style={{ fontSize: '12px', color: '#475569' }}>
-                          Pour <strong>{activeSec}</strong> : 1 ligne = 1 jour (sens de parcours + sanitaire de départ optionnel).
+                          Variations par jour pour <strong>{activeSec}</strong> (masquées à l’agent — appliquées automatiquement) :
                         </div>
                         <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                           <button
@@ -3654,8 +3970,11 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                           );
                         })}
                       </div>
+                      </>
+                      )}
                     </div>
-                  ) : toursSubTab === 'ordre' ? (
+                    );
+                  })() : toursSubTab === 'ordre' ? (
                     <div style={{ marginBottom: '16px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '12px' }}>
                       <div style={{ fontSize: '12px', color: '#475569', marginBottom: '10px' }}>
                         Ordre de passage pour <strong>{activeSec}</strong> (chaque clic sur ▲ / ▼ enregistre directement dans Monday).

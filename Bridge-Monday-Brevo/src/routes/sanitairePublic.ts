@@ -4,6 +4,7 @@ import { mondayGraphQL } from '../services/monday';
 import { sendCustomHtmlEmail } from '../services/brevo';
 import { getSecret } from '../config/secrets';
 import { logger } from '../utils/logger';
+import { translateBatchTexts } from './baseDocNotify';
 
 export const sanitairePublicRouter = Router();
 
@@ -22,6 +23,7 @@ const KEY_TOUR_CONFIG = 'sanitaire_tour_config_v1';
 
 export type NameDisplayFormat = 'first_initial' | 'first_only' | 'full';
 export type TourDirection = 'normal' | 'inverse';
+export type TourOrderMode = 'free' | 'ordered';
 export type DayKey = 'lun' | 'mar' | 'mer' | 'jeu' | 'ven' | 'sam' | 'dim';
 
 const SITE_COL = {
@@ -143,10 +145,36 @@ export interface SanitaireAnomalyDto {
   isToday: boolean;
 }
 
+export interface ResponsableTeamConfig {
+  id: string;
+  responsableName: string;
+  sectors: string[];
+  agents: string[];
+  astreinte: string[];
+}
+
+export const DEFAULT_RESPONSABLE_TEAMS: ResponsableTeamConfig[] = [
+  {
+    id: 'emilie-tobie',
+    responsableName: 'Émilie TOBIE',
+    sectors: [
+      'Saint-Nazaire',
+      'Pornichet',
+      'Trignac',
+      'La Baule',
+      'St-André-des-Eaux',
+      'St-Malo-de-Guersac',
+    ],
+    agents: ['Abdel kader', 'Adaeus', 'Mourad', 'Elienai', 'Eddy'],
+    astreinte: ['Vania', 'Soroia', 'Catherine', 'Aurélie'],
+  },
+];
+
 export interface SanitaireAgentsConfig {
-  mode: 'custom' | 'all_active';
+  mode: 'teams' | 'custom' | 'all_active';
   nameFormat: NameDisplayFormat;
   agents: string[];
+  teams: ResponsableTeamConfig[];
   allowFreeText: boolean;
   updatedAt: string;
   updatedBy?: string;
@@ -196,6 +224,8 @@ export interface SectorMarketConfig {
 
 export interface SanitaireTourConfig {
   customSectors: string[];
+  activeSeason: 'Hiver' | 'Été';
+  sectorOrderMode: Record<string, TourOrderMode>;
   sectorDayDirections: Record<string, Partial<Record<DayKey, TourDirection>>>;
   sectorDayStartCode: Record<string, Partial<Record<DayKey, string>>>;
   defaultTop6: string[];
@@ -212,9 +242,15 @@ export interface SanitaireTourConfig {
 }
 
 const DEFAULT_AGENTS_CONFIG: SanitaireAgentsConfig = {
-  mode: 'all_active',
+  mode: 'teams',
   nameFormat: 'first_initial',
   agents: [],
+  teams: DEFAULT_RESPONSABLE_TEAMS.map((t) => ({
+    ...t,
+    sectors: [...t.sectors],
+    agents: [...t.agents],
+    astreinte: [...t.astreinte],
+  })),
   allowFreeText: true,
   updatedAt: '',
 };
@@ -223,6 +259,10 @@ const DEFAULT_TRAINING_LABEL = '🎓 Accès formation & mémo qualité';
 
 const DEFAULT_TOUR_CONFIG: SanitaireTourConfig = {
   customSectors: [],
+  activeSeason: 'Hiver',
+  sectorOrderMode: {
+    'Saint-Nazaire': 'free',
+  },
   sectorDayDirections: {},
   sectorDayStartCode: {},
   defaultTop6: [...TOP_6_PRIORITIES],
@@ -255,6 +295,56 @@ function getStorage(): InstanceType<typeof SecureStorage> | null {
   }
 }
 
+function cloneDefaultTeams(): ResponsableTeamConfig[] {
+  return DEFAULT_RESPONSABLE_TEAMS.map((t) => ({
+    ...t,
+    sectors: [...t.sectors],
+    agents: [...t.agents],
+    astreinte: [...t.astreinte],
+  }));
+}
+
+function normalizeResponsableTeams(raw: unknown): ResponsableTeamConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ResponsableTeamConfig[] = [];
+  const seenIds = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const responsableName = String(obj.responsableName || '').trim().slice(0, 80);
+    if (!responsableName) continue;
+    const baseId =
+      String(obj.id || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '-') ||
+      responsableName
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') ||
+      `resp-${out.length + 1}`;
+    let id = baseId;
+    let n = 2;
+    while (seenIds.has(id)) {
+      id = `${baseId}-${n++}`;
+    }
+    seenIds.add(id);
+    const sectors = Array.isArray(obj.sectors)
+      ? Array.from(new Set(obj.sectors.map((s) => String(s || '').trim()).filter(Boolean)))
+      : [];
+    const agents = Array.isArray(obj.agents)
+      ? Array.from(new Set(obj.agents.map((s) => String(s || '').trim()).filter(Boolean)))
+      : [];
+    const astreinte = Array.isArray(obj.astreinte)
+      ? Array.from(new Set(obj.astreinte.map((s) => String(s || '').trim()).filter(Boolean)))
+      : [];
+    out.push({ id, responsableName, sectors, agents, astreinte });
+  }
+  return out;
+}
+
 async function loadAgentsConfig(): Promise<SanitaireAgentsConfig> {
   const st = getStorage();
   if (st) {
@@ -263,10 +353,19 @@ async function loadAgentsConfig(): Promise<SanitaireAgentsConfig> {
       if (raw && typeof raw === 'object') {
         const nf: NameDisplayFormat =
           raw.nameFormat === 'first_only' || raw.nameFormat === 'full' ? raw.nameFormat : 'first_initial';
+        const parsedTeams = normalizeResponsableTeams((raw as any).teams);
+        const teams = parsedTeams.length > 0 ? parsedTeams : cloneDefaultTeams();
+        const mode: 'teams' | 'custom' | 'all_active' =
+          raw.mode === 'custom'
+            ? 'custom'
+            : raw.mode === 'all_active'
+              ? 'all_active'
+              : 'teams';
         return {
-          mode: raw.mode === 'custom' ? 'custom' : 'all_active',
+          mode,
           nameFormat: nf,
           agents: Array.isArray(raw.agents) ? raw.agents.map((s) => String(s || '').trim()).filter(Boolean) : [],
+          teams,
           allowFreeText: raw.allowFreeText !== false,
           updatedAt: String(raw.updatedAt || ''),
           updatedBy: raw.updatedBy ? String(raw.updatedBy) : undefined,
@@ -277,7 +376,7 @@ async function loadAgentsConfig(): Promise<SanitaireAgentsConfig> {
     }
   }
   const mem = memoryKv.get(KEY_AGENTS_CONFIG) as SanitaireAgentsConfig | undefined;
-  return mem || { ...DEFAULT_AGENTS_CONFIG };
+  return mem || { ...DEFAULT_AGENTS_CONFIG, teams: cloneDefaultTeams() };
 }
 
 async function saveAgentsConfig(cfg: SanitaireAgentsConfig): Promise<void> {
@@ -380,6 +479,17 @@ function normalizeSectorMarketDays(raw: any): Record<string, SectorMarketConfig>
   return out;
 }
 
+function normalizeSectorOrderMode(raw: any): Record<string, TourOrderMode> {
+  const out: Record<string, TourOrderMode> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const cleanKey = String(k || '').trim();
+    if (!cleanKey) continue;
+    if (v === 'free' || v === 'ordered') out[cleanKey] = v;
+  }
+  return out;
+}
+
 async function loadTourConfig(): Promise<SanitaireTourConfig> {
   const st = getStorage();
   if (st) {
@@ -394,6 +504,8 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
           customSectors: Array.isArray(raw.customSectors)
             ? raw.customSectors.map((s) => String(s || '').trim()).filter(Boolean)
             : [],
+          activeSeason: (raw as any).activeSeason === 'Été' ? 'Été' : 'Hiver',
+          sectorOrderMode: normalizeSectorOrderMode((raw as any).sectorOrderMode),
           sectorDayDirections:
             raw.sectorDayDirections && typeof raw.sectorDayDirections === 'object' ? raw.sectorDayDirections : {},
           sectorDayStartCode:
@@ -419,6 +531,7 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
   return (
     mem || {
       ...DEFAULT_TOUR_CONFIG,
+      sectorOrderMode: { ...DEFAULT_TOUR_CONFIG.sectorOrderMode },
       defaultTop6: [...TOP_6_PRIORITIES],
       formConfig: normalizeFormConfig(null),
       sectorFormConfig: {},
@@ -588,32 +701,90 @@ async function fetchActiveCompanySalariesRaw(force = false): Promise<ParsedEmplo
   }
 }
 
-async function resolveAgentsForDropdown(includeCompanyList = false): Promise<{
-  config: SanitaireAgentsConfig;
+function normalizeSectorMatchKey(s: string): string {
+  return String(s || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function resolveAgentsForSector(
+  config: SanitaireAgentsConfig,
+  companyActiveFormatted: string[],
+  secteur?: string
+): {
+  responsableName: string;
+  agents: string[];
+  astreinte: string[];
   effectiveAgents: string[];
-  companyActiveAgents?: string[];
-}> {
-  const config = await loadAgentsConfig();
-  const parsedCompany = await fetchActiveCompanySalariesRaw();
-  const formattedCompany = formatEmployeesList(parsedCompany, config.nameFormat);
+} {
+  const teams = Array.isArray(config.teams) && config.teams.length > 0 ? config.teams : cloneDefaultTeams();
+  if (config.mode === 'teams' || (config.mode === 'all_active' && teams.length > 0 && !config.updatedAt)) {
+    const secNorm = normalizeSectorMatchKey(secteur || '');
+    const matched =
+      (secNorm
+        ? teams.find((t) => t.sectors.some((s) => normalizeSectorMatchKey(s) === secNorm))
+        : null) || teams[0];
+    if (matched) {
+      const agents = Array.from(new Set(matched.agents));
+      const astreinte = Array.from(new Set(matched.astreinte.filter((a) => !agents.includes(a))));
+      return {
+        responsableName: matched.responsableName,
+        agents,
+        astreinte,
+        effectiveAgents: [...agents, ...astreinte],
+      };
+    }
+  }
 
   if (config.mode === 'custom' && config.agents.length > 0) {
     const effective = Array.from(new Set(config.agents)).sort((a, b) =>
       a.localeCompare(b, 'fr', { sensitivity: 'base' })
     );
     return {
-      config,
+      responsableName: '',
+      agents: effective,
+      astreinte: [],
       effectiveAgents: effective,
-      companyActiveAgents: includeCompanyList ? formattedCompany : undefined,
     };
   }
 
-  const merged = Array.from(new Set([...formattedCompany, ...config.agents])).sort((a, b) =>
+  const merged = Array.from(new Set([...companyActiveFormatted, ...config.agents])).sort((a, b) =>
     a.localeCompare(b, 'fr', { sensitivity: 'base' })
   );
   return {
-    config,
+    responsableName: '',
+    agents: merged,
+    astreinte: [],
     effectiveAgents: merged,
+  };
+}
+
+async function resolveAgentsForDropdown(
+  includeCompanyList = false,
+  secteur?: string
+): Promise<{
+  config: SanitaireAgentsConfig;
+  responsableName: string;
+  agents: string[];
+  astreinte: string[];
+  effectiveAgents: string[];
+  companyActiveAgents?: string[];
+}> {
+  const config = await loadAgentsConfig();
+  const parsedCompany = await fetchActiveCompanySalariesRaw();
+  const formattedCompany = formatEmployeesList(parsedCompany, config.nameFormat);
+  const resolved = resolveAgentsForSector(config, formattedCompany, secteur);
+
+  return {
+    config,
+    responsableName: resolved.responsableName,
+    agents: resolved.agents,
+    astreinte: resolved.astreinte,
+    effectiveAgents: resolved.effectiveAgents,
     companyActiveAgents: includeCompanyList ? formattedCompany : undefined,
   };
 }
@@ -668,6 +839,21 @@ function getParisNow(): {
     dayKey,
     dayLabel: DAY_LABELS_FR[dayKey],
   };
+}
+
+export function getOrderModeForSector(
+  cfg: Pick<SanitaireTourConfig, 'sectorOrderMode'>,
+  secteur: string
+): TourOrderMode {
+  const explicit = cfg.sectorOrderMode?.[secteur];
+  if (explicit === 'free' || explicit === 'ordered') return explicit;
+  const norm = normalizeSectorMatchKey(secteur);
+  if (norm === 'saint nazaire' || norm === 'st nazaire') return 'free';
+  return 'ordered';
+}
+
+export function isCallWindowOpenFromMinutes(minutesOfDay: number): boolean {
+  return Number.isFinite(minutesOfDay) && minutesOfDay >= 8 * 60;
 }
 
 function getDirectionForSectorDay(cfg: SanitaireTourConfig, secteur: string, dayKey: DayKey): TourDirection {
@@ -979,12 +1165,14 @@ sanitairePublicRouter.post('/api/sanitaire/agents', async (req: Request, res: Re
     const body = req.body || {};
     const prev = await loadAgentsConfig();
 
-    const mode: 'custom' | 'all_active' =
-      body.mode === 'custom'
-        ? 'custom'
-        : body.mode === 'all_active'
-          ? 'all_active'
-          : prev.mode;
+    const mode: 'teams' | 'custom' | 'all_active' =
+      body.mode === 'teams'
+        ? 'teams'
+        : body.mode === 'custom'
+          ? 'custom'
+          : body.mode === 'all_active'
+            ? 'all_active'
+            : prev.mode;
 
     const rawAgents: string[] = Array.isArray(body.agents)
       ? body.agents.map((s: unknown) => String(s || '').trim()).filter(Boolean)
@@ -993,6 +1181,9 @@ sanitairePublicRouter.post('/api/sanitaire/agents', async (req: Request, res: Re
     const dedupAgents = Array.from(new Set(rawAgents)).sort((a, b) =>
       a.localeCompare(b, 'fr', { sensitivity: 'base' })
     );
+
+    const parsedTeams = Array.isArray(body.teams) ? normalizeResponsableTeams(body.teams) : prev.teams;
+    const teams = parsedTeams.length > 0 ? parsedTeams : cloneDefaultTeams();
 
     const nameFormat: NameDisplayFormat =
       body.nameFormat === 'first_only' || body.nameFormat === 'full' || body.nameFormat === 'first_initial'
@@ -1003,6 +1194,7 @@ sanitairePublicRouter.post('/api/sanitaire/agents', async (req: Request, res: Re
       mode,
       nameFormat,
       agents: dedupAgents,
+      teams,
       allowFreeText: body.allowFreeText !== undefined ? Boolean(body.allowFreeText) : prev.allowFreeText,
       updatedAt: new Date().toISOString(),
       updatedBy: body.updatedBy ? String(body.updatedBy).trim() : prev.updatedBy,
@@ -1106,8 +1298,22 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
         ? normalizeSectorMarketDays(body.sectorMarketDays)
         : prev.sectorMarketDays || {};
 
+    const activeSeason: 'Hiver' | 'Été' =
+      body.activeSeason === 'Été'
+        ? 'Été'
+        : body.activeSeason === 'Hiver'
+          ? 'Hiver'
+          : prev.activeSeason || 'Hiver';
+
+    const sectorOrderMode =
+      body.sectorOrderMode && typeof body.sectorOrderMode === 'object'
+        ? normalizeSectorOrderMode(body.sectorOrderMode)
+        : prev.sectorOrderMode || {};
+
     const nextCfg: SanitaireTourConfig = {
       customSectors,
+      activeSeason,
+      sectorOrderMode,
       sectorDayDirections,
       sectorDayStartCode,
       defaultTop6,
@@ -1131,13 +1337,69 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
   }
 });
 
+// Cache mémoire léger pour la traduction mobile (zéro appel externe sur les mêmes consignes)
+const mobileTranslateCache = new Map<string, string>();
+const ALLOWED_MOBILE_LANGS = new Set(['en', 'es', 'pt', 'ar', 'ro', 'pl', 'tr', 'uk', 'de', 'it']);
+
+sanitairePublicRouter.post('/api/sanitaire/translate', async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const targetLang = String(body.targetLang || '').trim().toLowerCase();
+    if (!ALLOWED_MOBILE_LANGS.has(targetLang)) {
+      return res.status(400).json({ ok: false, error: 'Langue non supportée.' });
+    }
+    const rawTexts: string[] = Array.isArray(body.texts)
+      ? body.texts.slice(0, 40).map((t: unknown) => String(t || '').trim().slice(0, 400))
+      : [];
+    if (rawTexts.length === 0) {
+      return res.status(200).json({ ok: true, translations: [] });
+    }
+
+    const results = new Array<string>(rawTexts.length);
+    const toTranslateIdx: number[] = [];
+    const toTranslateTexts: string[] = [];
+
+    rawTexts.forEach((txt, idx) => {
+      if (!txt) {
+        results[idx] = '';
+        return;
+      }
+      const cacheKey = `${targetLang}|${txt}`;
+      const hit = mobileTranslateCache.get(cacheKey);
+      if (hit !== undefined) {
+        results[idx] = hit;
+      } else {
+        toTranslateIdx.push(idx);
+        toTranslateTexts.push(txt);
+      }
+    });
+
+    if (toTranslateTexts.length > 0) {
+      const translated = await translateBatchTexts(toTranslateTexts, targetLang);
+      translated.forEach((tr, i) => {
+        const origIdx = toTranslateIdx[i];
+        const origTxt = toTranslateTexts[i];
+        const cleanTr = String(tr || origTxt);
+        results[origIdx] = cleanTr;
+        if (mobileTranslateCache.size > 2000) mobileTranslateCache.clear();
+        mobileTranslateCache.set(`${targetLang}|${origTxt}`, cleanTr);
+      });
+    }
+
+    return res.status(200).json({ ok: true, targetLang, translations: results });
+  } catch (err: any) {
+    logger.warn('Erreur POST /api/sanitaire/translate', { message: err?.message });
+    return res.status(500).json({ ok: false, error: 'Traduction temporairement indisponible.' });
+  }
+});
+
 // ============================================================================
-// API JSON PUBLIQUE (mobile QR + Hub Global TEST)
+// API JSON PUBLIQUE (mobile QR + Hub Global)
 // ============================================================================
 
 sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: Response) => {
   try {
-    const { isoDate, displayDate, hhmm, dayKey, dayLabel } = getParisNow();
+    const { isoDate, displayDate, hhmm, minutesOfDay, dayKey, dayLabel } = getParisNow();
     const yesterdayIso = getYesterdayIso(isoDate);
     const [sites, passages, anomalies, tourConfig] = await Promise.all([
       fetchAllSites(),
@@ -1155,10 +1417,12 @@ sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: 
     const allSectors = Array.from(new Set([...sites.map((s) => s.secteur), ...tourConfig.customSectors]));
     const todayDirectionsBySector: Record<string, TourDirection> = {};
     const todayStartCodesBySector: Record<string, string> = {};
+    const orderModeBySector: Record<string, TourOrderMode> = {};
     const todayMarketBySector: Record<string, { isMarketDay: boolean; note: string }> = {};
     for (const sec of allSectors) {
       todayDirectionsBySector[sec] = getDirectionForSectorDay(tourConfig, sec, dayKey);
       todayStartCodesBySector[sec] = getStartCodeForSectorDay(tourConfig, sec, dayKey);
+      orderModeBySector[sec] = getOrderModeForSector(tourConfig, sec);
       const mInfo = getMarketInfoForSectorDay(tourConfig, sec, dayKey);
       if (mInfo) todayMarketBySector[sec] = mInfo;
     }
@@ -1168,7 +1432,17 @@ sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: 
     }));
     return res.status(200).json({
       ok: true,
-      today: { isoDate, displayDate, hhmm, dayKey, dayLabel },
+      today: {
+        isoDate,
+        displayDate,
+        hhmm,
+        minutesOfDay,
+        callWindowOpen: isCallWindowOpenFromMinutes(minutesOfDay),
+        dayKey,
+        dayLabel,
+      },
+      activeSeason: tourConfig.activeSeason || 'Hiver',
+      orderModeBySector,
       sites: enrichedSites,
       todayPassages,
       openAnomaliesByCode,
@@ -1193,11 +1467,10 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
     const { isoDate, displayDate, hhmm, minutesOfDay, dayKey, dayLabel } = getParisNow();
     const yesterdayIso = getYesterdayIso(isoDate);
 
-    const [sites, passages, anomalies, resolvedAgents, tourConfig] = await Promise.all([
+    const [sites, passages, anomalies, tourConfig] = await Promise.all([
       fetchAllSites(),
       fetchRecentPassages(),
       fetchAllAnomalies(isoDate, yesterdayIso),
-      resolveAgentsForDropdown(false),
       loadTourConfig(),
     ]);
 
@@ -1205,6 +1478,10 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
     if (!site) {
       return res.status(404).json({ ok: false, error: `Sanitaire « ${cleanCode} » introuvable.` });
     }
+
+    const resolvedAgents = await resolveAgentsForDropdown(false, site.secteur);
+    const activeSeason = tourConfig.activeSeason || 'Hiver';
+    const orderMode = getOrderModeForSector(tourConfig, site.secteur);
 
     const todayPassages = passages.filter((p) => p.date === isoDate);
     const siteTodayPassages = todayPassages
@@ -1258,6 +1535,7 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
       (s) =>
         s.secteur === site.secteur &&
         s.statut === 'Actif' &&
+        (activeSeason === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement') &&
         (isSiteScheduledOnDay(s, dayKey) || s.code === site.code)
     );
     const orderedSectorSites = orderSectorSitesForDay(sectorActiveSites, todayDirection, todayStartCode);
@@ -1270,7 +1548,7 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
       curIdx >= 0
         ? [...orderedSectorSites.slice(curIdx + 1), ...orderedSectorSites.slice(0, curIdx)]
         : orderedSectorSites;
-    const nextInLoop = rotatedAfterCurrent.find((s) => !doneCodes.has(s.code)) || null;
+    const nextInLoop = orderMode === 'free' ? null : rotatedAfterCurrent.find((s) => !doneCodes.has(s.code)) || null;
 
     const siteTop6 = getTop6ForSector(tourConfig, site.secteur);
     const resolvedForm = resolveFormConfigForSite(tourConfig, site.secteur, site.code);
@@ -1278,17 +1556,30 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
 
     return res.status(200).json({
       ok: true,
-      today: { isoDate, displayDate, hhmm, yesterdayIso, dayKey, dayLabel },
+      today: {
+        isoDate,
+        displayDate,
+        hhmm,
+        minutesOfDay,
+        callWindowOpen: isCallWindowOpenFromMinutes(minutesOfDay),
+        yesterdayIso,
+        dayKey,
+        dayLabel,
+      },
       site,
       siteTodayPassages,
       openAnomalies,
       openTags,
       openOtherAnomalies,
       lastPassage,
-      agents: resolvedAgents.effectiveAgents,
+      agents: resolvedAgents.agents,
+      astreinteAgents: resolvedAgents.astreinte,
+      responsableName: resolvedAgents.responsableName,
       agentsMode: resolvedAgents.config.mode,
       agentsNameFormat: resolvedAgents.config.nameFormat,
       allowFreeTextAgent: resolvedAgents.config.allowFreeText,
+      activeSeason,
+      orderMode,
       todayDirection,
       todayStartCode,
       todayMarketInfo,
@@ -1305,6 +1596,7 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
       recentScanWarning,
       sectorProgress: {
         secteur: site.secteur,
+        orderMode,
         direction: todayDirection,
         doneCount,
         totalCount: orderedSectorSites.length,
@@ -1623,10 +1915,13 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
 
     const todayDirection = getDirectionForSectorDay(tourConfig, site.secteur, dayKey);
     const todayStartCode = getStartCodeForSectorDay(tourConfig, site.secteur, dayKey);
+    const orderMode = getOrderModeForSector(tourConfig, site.secteur);
+    const activeSeason = tourConfig.activeSeason || 'Hiver';
     const sectorActiveSites = sites.filter(
       (s) =>
         s.secteur === site.secteur &&
         s.statut === 'Actif' &&
+        (activeSeason === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement') &&
         (isSiteScheduledOnDay(s, dayKey) || s.code === site.code)
     );
     const orderedSectorSites = orderSectorSitesForDay(sectorActiveSites, todayDirection, todayStartCode);
@@ -1638,7 +1933,8 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
       curIdx >= 0
         ? [...orderedSectorSites.slice(curIdx + 1), ...orderedSectorSites.slice(0, curIdx)]
         : orderedSectorSites;
-    const nextInLoop = rotatedAfterCurrent.find((s) => !doneCodes.has(s.code)) || null;
+    const nextInLoop = orderMode === 'free' ? null : rotatedAfterCurrent.find((s) => !doneCodes.has(s.code)) || null;
+    const submitNow = getParisNow();
 
     return res.status(200).json({
       ok: true,
@@ -1649,11 +1945,13 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
       resultat,
       date: displayDate,
       heure: hhmm,
+      callWindowOpen: isCallWindowOpenFromMinutes(submitNow.minutesOfDay),
       photoUploaded,
       closureEmailSent,
       tel02: site.tel02,
       sectorProgress: {
         secteur: site.secteur,
+        orderMode,
         doneCount: sectorActiveSites.length - missingSites.length,
         totalCount: sectorActiveSites.length,
         missingCount: missingSites.length,
@@ -1676,7 +1974,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
         : [];
     const overrideEmail = String(body.toEmail || '').trim();
     const salarie = String(body.salarie || '').trim() || 'Équipe terrain';
-    const saison = String(body.saison || 'Hiver');
+    const rawSaison = String(body.saison || '').trim();
     const rawCreneau = String(body.creneau || '').trim();
     const creneau = rawCreneau === 'Matin' || rawCreneau === 'Après-midi' ? rawCreneau : '';
     const tourStartTime = /^\d{2}:\d{2}$/.test(String(body.tourStartTime || '').trim())
@@ -1689,6 +1987,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
       fetchRecentPassages(),
       loadTourConfig(),
     ]);
+    const saison = rawSaison === 'Été' || rawSaison === 'Hiver' ? rawSaison : tourConfig.activeSeason || 'Hiver';
     const todayPassages = passages.filter((p) => p.date === isoDate);
 
     const targetSecteurs = secteurs.length > 0 ? secteurs : Array.from(new Set(sites.map((s) => s.secteur)));
@@ -2365,6 +2664,43 @@ function renderSanitaireHtml(initialCode: string): string {
       background: #FFFFFF; color: #0F172A; border-radius: 11px; padding: 10px 12px;
       margin-bottom: 10px; font-size: 12.5px;
     }
+    .topbar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; position: relative; }
+    .lang-btn {
+      background: rgba(255,255,255,0.16); color: #fff; border: 1px solid rgba(255,255,255,0.32);
+      border-radius: 999px; padding: 6px 10px; font-size: 12px; font-weight: 800; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .lang-menu {
+      position: absolute; top: calc(100% + 6px); right: 0; z-index: 200;
+      background: #FFFFFF; border: 1.5px solid #B7D8EA; border-radius: 14px;
+      box-shadow: 0 14px 32px rgba(11,45,72,0.22); padding: 6px; min-width: 175px;
+      display: none; flex-direction: column; gap: 2px;
+    }
+    .lang-menu.open { display: flex; }
+    .lang-opt {
+      border: none; background: transparent; color: #0B2D48; font-size: 13px; font-weight: 700;
+      padding: 8px 10px; border-radius: 9px; text-align: left; cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .lang-opt:hover { background: #EBF6FC; }
+    .lang-opt.active { background: #EBF6FC; color: #0077B3; font-weight: 900; }
+    .lang-suggest {
+      background: #EBF6FC; border: 1.5px solid #7DD3FC; color: #0B2D48; border-radius: 13px;
+      padding: 10px 12px; margin-bottom: 10px; font-size: 12.5px; font-weight: 700;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .call-strip {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      margin-top: 10px; padding: 10px 12px; border-radius: 12px;
+      background: #F0F9FF; border: 1.5px solid #BAE6FD;
+    }
+    .call-strip.before8 { background: #FFFBEB; border-color: #FDE68A; }
+    .call-strip-btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px;
+      border-radius: 10px; background: #0B2D48; color: #FFFFFF;
+      font-size: 12.5px; font-weight: 800; text-decoration: none; white-space: nowrap;
+    }
+    .call-strip.before8 .call-strip-btn { background: #B45309; }
   </style>
 </head>
 <body>
@@ -2373,18 +2709,24 @@ function renderSanitaireHtml(initialCode: string): string {
       <div class="brand">
         <div class="brand-icon">🚾</div>
         <div>
-          <h1>Tournée Sanitaire</h1>
+          <h1 data-i18n="appTitle">Tournée Sanitaire</h1>
           <p id="topSub">Groupe Facility · Suivi terrain</p>
         </div>
       </div>
-      <a class="pill" id="btnMyTour" href="/sanitaire">📋 Ma tournée</a>
+      <div class="topbar-right">
+        <button type="button" id="btnLang" class="lang-btn" aria-label="Changer de langue">🌐 FR ▾</button>
+        <div id="langMenu" class="lang-menu"></div>
+        <a class="pill" id="btnMyTour" href="/sanitaire" data-i18n="myTour">📋 Ma tournée</a>
+      </div>
     </div>
   </div>
 
   <div class="container">
+    <div id="langSuggestBar" class="lang-suggest hidden"></div>
+
     <div id="loadingBox" class="card" style="text-align:center;">
       <div class="spinner"></div>
-      <div style="font-size:13px;font-weight:700;color:#64748B;">Chargement du sanitaire...</div>
+      <div style="font-size:13px;font-weight:700;color:#64748B;" data-i18n="loading">Chargement du sanitaire...</div>
     </div>
 
     <!-- VUE 1 : SÉLECTEUR MA TOURNÉE (sans code QR) -->
@@ -2401,10 +2743,10 @@ function renderSanitaireHtml(initialCode: string): string {
         <div id="tourGeneralBox" class="start-note hidden"></div>
         <div class="start-actions-row">
           <a id="tourTrainingLink" class="training-pill hidden" href="#" target="_blank" rel="noreferrer">🎓 Accès formation &amp; mémo qualité</a>
-          <button type="button" id="tourTop6Toggle" class="training-pill">⭐ Priorités client (Top 6) ▾</button>
+          <button type="button" id="tourTop6Toggle" class="training-pill" data-i18n="top6Btn">⭐ Priorités client (Top 6) ▾</button>
         </div>
         <div id="tourTop6Panel" class="start-top6-panel hidden">
-          <div style="font-weight:800;color:#0B2D48;margin-bottom:5px;">⭐ Les 6 points prioritaires client</div>
+          <div style="font-weight:800;color:#0B2D48;margin-bottom:5px;" data-i18n="top6Heading">⭐ Les 6 points prioritaires client</div>
           <ul id="tourTop6List" class="top6-list" style="margin-top:0;"></ul>
         </div>
         <a id="btnStartNextSite" class="btn-start" href="#">🚀 C’est parti !</a>
@@ -2412,30 +2754,15 @@ function renderSanitaireHtml(initialCode: string): string {
 
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <p class="sec-label" style="margin:0;">Ma tournée du jour</p>
+          <p class="sec-label" style="margin:0;" data-i18n="todayTour">Ma tournée du jour</p>
           <button type="button" id="btnToggleDayFilter" class="chip active" style="padding:4px 10px;font-size:11px;">📅 Aujourd’hui</button>
         </div>
-        <h2 class="site-title" style="margin-top:6px;">Choisissez vos secteurs</h2>
+        <h2 class="site-title" style="margin-top:6px;" data-i18n="chooseSectors">Choisissez vos secteurs</h2>
         <div id="sectorChips" class="chips" style="margin-top:10px;"></div>
-        <button type="button" id="btnToggleTourOpts" class="tour-opt-bar">
-          <span id="tourOptSummary">❄️ Hiver · ⬇️ Sens normal</span>
-          <span style="color:#0097D7;font-weight:800;white-space:nowrap;" id="tourOptArrow">⚙️ Options ▾</span>
-        </button>
-        <div id="tourOptsPanel" class="hidden" style="margin-top:10px;">
-          <div class="grid-2">
-            <div>
-              <label class="field-lbl">Saison</label>
-              <div id="seasonSelectMount"></div>
-            </div>
-            <div>
-              <label class="field-lbl">Sens de tournée</label>
-              <div id="dirSelectMount"></div>
-            </div>
-          </div>
-          <div style="margin-top:9px;">
-            <label class="field-lbl">Créneau de tournée / rapport</label>
-            <div id="creneauSelectMount"></div>
-          </div>
+        <div id="creneauPillRow" class="chips hidden" style="margin-top:9px;padding-top:9px;border-top:1px solid #F1F5F9;">
+          <button type="button" class="chip active" data-creneau="all" style="padding:5px 10px;font-size:11.5px;">🗓️ Journée</button>
+          <button type="button" class="chip" data-creneau="Matin" style="padding:5px 10px;font-size:11.5px;">🌅 Matin</button>
+          <button type="button" class="chip" data-creneau="Après-midi" style="padding:5px 10px;font-size:11.5px;">🌇 Après-midi</button>
         </div>
         <div class="progress-wrap">
           <div class="progress-head">
@@ -2451,13 +2778,13 @@ function renderSanitaireHtml(initialCode: string): string {
           <button type="button" id="btnFilterAll" class="chip active" style="padding:5px 11px;font-size:12px;">Tous</button>
           <button type="button" id="btnFilterTodo" class="chip" style="padding:5px 11px;font-size:12px;">À faire</button>
         </div>
-        <span style="font-size:11.5px;color:#64748B;font-weight:700;">Touchez un sanitaire pour ouvrir</span>
+        <span style="font-size:11.5px;color:#64748B;font-weight:700;" data-i18n="tapSite">Touchez un sanitaire pour ouvrir</span>
       </div>
 
       <div id="tourSitesList"></div>
 
       <div class="card">
-        <p class="sec-label">Fin de tournée &amp; Contrôle d'oubli</p>
+        <p class="sec-label" data-i18n="endTourTitle">Fin de tournée &amp; Contrôle d'oubli</p>
         <div id="missingSummaryBox" class="callout c-blue" style="margin-top:0;margin-bottom:12px;"></div>
         <button id="btnSendTourReport" class="btn btn-primary" type="button">📧 Clôturer &amp; Envoyer rapport client</button>
         <div id="tourReportFeedback" class="callout c-blue hidden"></div>
@@ -2479,6 +2806,7 @@ function renderSanitaireHtml(initialCode: string): string {
           </div>
           <div class="progress-bar"><div id="secProgFill" class="progress-fill" style="width:0%"></div></div>
         </div>
+        <div id="siteCallCard" class="call-strip hidden"></div>
         <div id="consigneBox" class="callout c-amber hidden"></div>
         <div id="marketBox" class="callout c-amber hidden"></div>
         <div id="lastPassBox" class="callout c-blue hidden"></div>
@@ -2523,7 +2851,7 @@ function renderSanitaireHtml(initialCode: string): string {
         </div>
 
         <div style="margin-bottom:14px;">
-          <label class="field-lbl">Votre Prénom *</label>
+          <label class="field-lbl" data-i18n="yourName">Votre Prénom *</label>
           <div id="salarieSelectMount"></div>
           <div id="customSalarieWrap" class="hidden" style="margin-top:8px;">
             <input
@@ -2538,7 +2866,7 @@ function renderSanitaireHtml(initialCode: string): string {
         </div>
 
         <div style="margin-bottom:14px;">
-          <label class="field-lbl">Nouvelles anomalies constatées (laisser vide si RAS)</label>
+          <label class="field-lbl" data-i18n="anomaliesLbl">Nouvelles anomalies constatées (laisser vide si RAS)</label>
           <div class="chips" id="anomChips">
             <button type="button" class="chip" data-anom="Porte">🚪 Porte</button>
             <button type="button" class="chip" data-anom="Lumière">💡 Lumière</button>
@@ -2551,21 +2879,21 @@ function renderSanitaireHtml(initialCode: string): string {
 
         <div class="toggle-row" id="rowSdf">
           <div>
-            <div class="toggle-title">👤 Présence SDF constatée</div>
-            <div class="toggle-sub">À signaler dans le suivi terrain</div>
+            <div class="toggle-title" data-i18n="sdfTitle">👤 Présence SDF constatée</div>
+            <div class="toggle-sub" data-i18n="sdfSub">À signaler dans le suivi terrain</div>
           </div>
           <div class="switch" id="swSdf"></div>
         </div>
 
         <!-- SECTION TAG / GRAFFITI 4 ÉTATS + SUIVI TAG DE LA VEILLE -->
         <div class="tag-box" id="tagBox">
-          <div class="toggle-title">🎨 Tag / Graffiti</div>
+          <div class="toggle-title" data-i18n="tagTitle">🎨 Tag / Graffiti</div>
           <div id="tagVeilleBanner" class="callout c-purple hidden" style="margin-top:6px;margin-bottom:4px;"></div>
           <div class="tag-grid" id="tagStatusGrid">
-            <button type="button" class="tag-opt-btn" data-tag-status="none">😀 Pas de tag</button>
-            <button type="button" class="tag-opt-btn" data-tag-status="still_present">🤔 Tag toujours présent</button>
-            <button type="button" class="tag-opt-btn" data-tag-status="new_tag">⚠️ Nouveau tag</button>
-            <button type="button" class="tag-opt-btn" data-tag-status="removed">✅ Tag enlevé</button>
+            <button type="button" class="tag-opt-btn" data-tag-status="none" data-i18n="tagNone">😀 Pas de tag</button>
+            <button type="button" class="tag-opt-btn" data-tag-status="still_present" data-i18n="tagStill">🤔 Tag toujours présent</button>
+            <button type="button" class="tag-opt-btn" data-tag-status="new_tag" data-i18n="tagNew">⚠️ Nouveau tag</button>
+            <button type="button" class="tag-opt-btn" data-tag-status="removed" data-i18n="tagRemoved">✅ Tag enlevé</button>
           </div>
           <div id="tagStatusHint" style="font-size:11.5px;color:#64748B;margin-top:7px;"></div>
         </div>
@@ -2573,11 +2901,11 @@ function renderSanitaireHtml(initialCode: string): string {
         <div class="sub-panel" id="panelTag">
           <div class="grid-2" style="margin-bottom:8px;">
             <div>
-              <label class="field-lbl">Taille du tag</label>
+              <label class="field-lbl" data-i18n="tagSize">Taille du tag</label>
               <div id="tagTailleMount"></div>
             </div>
             <div>
-              <label class="field-lbl">Emplacement</label>
+              <label class="field-lbl" data-i18n="tagPlace">Emplacement</label>
               <div id="tagEmplacementMount"></div>
             </div>
           </div>
@@ -2586,39 +2914,40 @@ function renderSanitaireHtml(initialCode: string): string {
 
         <div class="toggle-row" id="rowFerme">
           <div>
-            <div class="toggle-title">🚨 Fermeture du sanitaire</div>
-            <div class="toggle-sub">Prévient le client à l'instant T + appel 02</div>
+            <div class="toggle-title" data-i18n="closureTitle">🚨 Fermeture du sanitaire</div>
+            <div class="toggle-sub" data-i18n="closureSub">E-mail instant T + appel obligatoire dès 08h00</div>
           </div>
           <div class="switch" id="swFerme"></div>
         </div>
         <div class="sub-panel" id="panelFerme">
-          <label class="field-lbl">Motif de fermeture *</label>
+          <label class="field-lbl" data-i18n="closureReason">Motif de fermeture *</label>
           <div id="fermetureMotifMount"></div>
+          <div id="fermeCallBox" class="callout c-red hidden" style="margin-top:10px;"></div>
         </div>
 
         <div style="margin:12px 0;">
-          <label class="field-lbl" for="inputComment">Remarque pour l'équipe suivante / Émilie</label>
+          <label class="field-lbl" for="inputComment" data-i18n="commentLbl">Remarque pour l'équipe suivante / Émilie</label>
           <textarea id="inputComment" rows="2" placeholder="Optionnel : infos consommables, accès, remarque..."></textarea>
         </div>
 
         <div id="photoBlock" style="margin-bottom:16px;">
-          <label class="field-lbl">Photo justificative (optionnel — recommandé si anomalie/tag/fermeture)</label>
+          <label class="field-lbl" data-i18n="photoLbl">Photo justificative (optionnel — recommandé si anomalie/tag/fermeture)</label>
           <div class="photo-box">
             <input type="file" id="inputPhotoCam" accept="image/*" capture="environment" style="display:none;" />
             <input type="file" id="inputPhotoGallery" accept="image/*" style="display:none;" />
             <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;">
-              <button type="button" id="btnPickCamera" class="btn btn-outline btn-sm">📷 Prendre une photo</button>
-              <button type="button" id="btnPickGallery" class="btn btn-outline btn-sm">🖼️ Depuis la galerie</button>
+              <button type="button" id="btnPickCamera" class="btn btn-outline btn-sm" data-i18n="takePhoto">📷 Prendre une photo</button>
+              <button type="button" id="btnPickGallery" class="btn btn-outline btn-sm" data-i18n="fromGallery">🖼️ Depuis la galerie</button>
             </div>
-            <div id="photoStatus" style="font-size:12px;color:#64748B;margin-top:8px;">Aucune photo jointe</div>
+            <div id="photoStatus" style="font-size:12px;color:#64748B;margin-top:8px;" data-i18n="noPhoto">Aucune photo jointe</div>
             <img id="photoPreview" class="photo-preview" alt="Aperçu" />
             <div id="photoClearWrap" class="hidden" style="margin-top:8px;">
-              <button type="button" id="btnClearPhoto" class="btn btn-outline btn-sm" style="color:#DC2626;border-color:#FECACA;background:#FEF2F2;">✕ Retirer la photo</button>
+              <button type="button" id="btnClearPhoto" class="btn btn-outline btn-sm" style="color:#DC2626;border-color:#FECACA;background:#FEF2F2;" data-i18n="removePhoto">✕ Retirer la photo</button>
             </div>
           </div>
         </div>
 
-        <button type="submit" id="btnSubmit" class="btn btn-primary">✅ Valider mon passage</button>
+        <button type="submit" id="btnSubmit" class="btn btn-primary" data-i18n="submitBtn">✅ Valider mon passage</button>
       </form>
 
       <!-- VUE 3 : CONFIRMATION APRÈS VALIDATION -->
@@ -2666,8 +2995,14 @@ function renderSanitaireHtml(initialCode: string): string {
       selectedSectors: new Set(),
       onlyScheduledToday: true,
       tourListFilter: 'all',
+      creneauFilter: 'all',
+      activeSeason: 'Hiver',
+      orderMode: 'ordered',
+      callWindowOpen: true,
       allowFreeTextAgent: true,
       todayIso: '',
+      lang: 'fr',
+      lastSitePayload: null,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -2881,34 +3216,309 @@ function renderSanitaireHtml(initialCode: string): string {
       return inst;
     }
 
-    // Initialisation des 6 selects custom FacilitySelect
-    const seasonSelect = createFacilitySelect($('seasonSelectMount'), {
-      value: 'Hiver',
-      options: [
-        { value: 'Hiver', label: '❄️ Hiver' },
-        { value: 'Été', label: '☀️ Été' },
-      ],
-      onChange: () => renderTourView(),
-    });
+    // ========================================================================
+    // TRADUCTION MANUELLE (BOUTON TOPBAR 🌐) + SUGGESTION AUTO DOUCE
+    // ========================================================================
+    const MOBILE_LANGS = [
+      { code: 'fr', flag: '🇫🇷', short: 'FR', label: 'Français' },
+      { code: 'en', flag: '🇬🇧', short: 'EN', label: 'English' },
+      { code: 'es', flag: '🇪🇸', short: 'ES', label: 'Español' },
+      { code: 'pt', flag: '🇵🇹', short: 'PT', label: 'Português' },
+      { code: 'ar', flag: '🇲🇦', short: 'AR', label: 'العربية', rtl: true },
+      { code: 'ro', flag: '🇷🇴', short: 'RO', label: 'Română' },
+      { code: 'pl', flag: '🇵🇱', short: 'PL', label: 'Polski' },
+      { code: 'tr', flag: '🇹🇷', short: 'TR', label: 'Türkçe' },
+      { code: 'uk', flag: '🇺🇦', short: 'UK', label: 'Українська' },
+    ];
 
-    const dirSelect = createFacilitySelect($('dirSelectMount'), {
-      value: 'normal',
-      options: [
-        { value: 'normal', label: '⬇️ Normal (1 ➔ fin)' },
-        { value: 'inverse', label: '⬆️ Inversé (fin ➔ 1)' },
-      ],
-      onChange: () => renderTourView(),
-    });
+    const UI_I18N = {
+      fr: {
+        appTitle: 'Tournée Sanitaire', myTour: '📋 Ma tournée', loading: 'Chargement du sanitaire...',
+        todayTour: 'Ma tournée du jour', chooseSectors: 'Choisissez vos secteurs', tapSite: 'Touchez un sanitaire pour ouvrir',
+        endTourTitle: 'Fin de tournée & Contrôle d’oubli', top6Btn: '⭐ Priorités client (Top 6) ▾',
+        top6Heading: '⭐ Les 6 points prioritaires client', yourName: 'Votre Prénom *',
+        anomaliesLbl: 'Nouvelles anomalies constatées (laisser vide si RAS)',
+        sdfTitle: '👤 Présence SDF constatée', sdfSub: 'À signaler dans le suivi terrain',
+        tagTitle: '🎨 Tag / Graffiti', tagNone: '😀 Pas de tag', tagStill: '🤔 Tag toujours présent',
+        tagNew: '⚠️ Nouveau tag', tagRemoved: '✅ Tag enlevé', tagSize: 'Taille du tag', tagPlace: 'Emplacement',
+        closureTitle: '🚨 Fermeture du sanitaire', closureSub: 'E-mail instant T + appel obligatoire dès 08h00',
+        closureReason: 'Motif de fermeture *', commentLbl: 'Remarque pour l’équipe suivante / Émilie',
+        photoLbl: 'Photo justificative (optionnel — recommandé si anomalie/tag/fermeture)',
+        takePhoto: '📷 Prendre une photo', fromGallery: '🖼️ Depuis la galerie', noPhoto: 'Aucune photo jointe',
+        removePhoto: '✕ Retirer la photo', submitBtn: '✅ Valider mon passage',
+      },
+      en: {
+        appTitle: 'Restroom Tour', myTour: '📋 My tour', loading: 'Loading restroom...',
+        todayTour: 'Today’s tour', chooseSectors: 'Choose your sectors', tapSite: 'Tap a site to open',
+        endTourTitle: 'End of tour & Check', top6Btn: '⭐ Client priorities (Top 6) ▾',
+        top6Heading: '⭐ Top 6 client priorities', yourName: 'Your First Name *',
+        anomaliesLbl: 'New issues found (leave empty if OK)',
+        sdfTitle: '👤 Homeless person present', sdfSub: 'Report for field follow-up',
+        tagTitle: '🎨 Graffiti / Tag', tagNone: '😀 No graffiti', tagStill: '🤔 Still present',
+        tagNew: '⚠️ New graffiti', tagRemoved: '✅ Removed', tagSize: 'Tag size', tagPlace: 'Location',
+        closureTitle: '🚨 Restroom closure', closureSub: 'Instant email + mandatory call from 08:00',
+        closureReason: 'Reason for closure *', commentLbl: 'Note for next team / supervisor',
+        photoLbl: 'Photo proof (optional — recommended if issue/closure)',
+        takePhoto: '📷 Take photo', fromGallery: '🖼️ From gallery', noPhoto: 'No photo attached',
+        removePhoto: '✕ Remove photo', submitBtn: '✅ Confirm visit',
+      },
+      es: {
+        appTitle: 'Ruta Sanitaria', myTour: '📋 Mi ruta', loading: 'Cargando sanitario...',
+        todayTour: 'Mi ruta de hoy', chooseSectors: 'Elige tus sectores', tapSite: 'Toca un sanitario para abrir',
+        endTourTitle: 'Fin de ruta y control', top6Btn: '⭐ Prioridades cliente (Top 6) ▾',
+        top6Heading: '⭐ Las 6 prioridades del cliente', yourName: 'Tu Nombre *',
+        anomaliesLbl: 'Nuevas anomalías detectadas (vacío si todo bien)',
+        sdfTitle: '👤 Presencia de persona sin hogar', sdfSub: 'Señalar para seguimiento',
+        tagTitle: '🎨 Grafiti / Pintada', tagNone: '😀 Sin grafiti', tagStill: '🤔 Sigue presente',
+        tagNew: '⚠️ Nuevo grafiti', tagRemoved: '✅ Eliminado', tagSize: 'Tamaño', tagPlace: 'Ubicación',
+        closureTitle: '🚨 Cierre del sanitario', closureSub: 'Email inmediato + llamada obligatoria desde las 08:00',
+        closureReason: 'Motivo del cierre *', commentLbl: 'Nota para el equipo / responsable',
+        photoLbl: 'Foto justificativa (opcional — recomendada si hay anomalía)',
+        takePhoto: '📷 Hacer foto', fromGallery: '🖼️ Desde galería', noPhoto: 'Sin foto adjunta',
+        removePhoto: '✕ Quitar foto', submitBtn: '✅ Validar mi paso',
+      },
+      pt: {
+        appTitle: 'Rota Sanitária', myTour: '📋 Minha rota', loading: 'Carregando sanitário...',
+        todayTour: 'Minha rota de hoje', chooseSectors: 'Escolha os setores', tapSite: 'Toque num sanitário para abrir',
+        endTourTitle: 'Fim de rota e controlo', top6Btn: '⭐ Prioridades cliente (Top 6) ▾',
+        top6Heading: '⭐ Os 6 pontos prioritários', yourName: 'Seu Nome *',
+        anomaliesLbl: 'Novas anomalias encontradas (deixe vazio se OK)',
+        sdfTitle: '👤 Presença de sem-abrigo', sdfSub: 'Assinalar para acompanhamento',
+        tagTitle: '🎨 Graffiti / Pichação', tagNone: '😀 Sem graffiti', tagStill: '🤔 Ainda presente',
+        tagNew: '⚠️ Novo graffiti', tagRemoved: '✅ Removido', tagSize: 'Tamanho', tagPlace: 'Localização',
+        closureTitle: '🚨 Encerramento do sanitário', closureSub: 'Email imediato + chamada obrigatória a partir das 08h00',
+        closureReason: 'Motivo do encerramento *', commentLbl: 'Nota para a equipa seguinte',
+        photoLbl: 'Foto comprovativa (opcional — recomendada se anomalia/fecho)',
+        takePhoto: '📷 Tirar foto', fromGallery: '🖼️ Da galeria', noPhoto: 'Nenhuma foto anexada',
+        removePhoto: '✕ Remover foto', submitBtn: '✅ Validar passagem',
+      },
+      ar: {
+        appTitle: 'جولة المرافق الصحية', myTour: '📋 جولتي', loading: 'جارٍ التحميل...',
+        todayTour: 'جولة اليوم', chooseSectors: 'اختر القطاعات', tapSite: 'اضغط على موقع للفتح',
+        endTourTitle: 'نهاية الجولة والمراجعة', top6Btn: '⭐ أولويات العميل (6 نقاط) ▾',
+        top6Heading: '⭐ أهم 6 أولويات للعميل', yourName: 'اسمك *',
+        anomaliesLbl: 'مشاكل جديدة (اتركه فارغاً إذا كان كل شيء سليماً)',
+        sdfTitle: '👤 وجود شخص بلا مأوى', sdfSub: 'للمتابعة الميدانية',
+        tagTitle: '🎨 كتابات على الجدران', tagNone: '😀 لا توجد كتابات', tagStill: '🤔 ما زالت موجودة',
+        tagNew: '⚠️ كتابة جديدة', tagRemoved: '✅ تمت الإزالة', tagSize: 'الحجم', tagPlace: 'المكان',
+        closureTitle: '🚨 إغلاق المرفق الصحي', closureSub: 'بريد فوري + اتصال إلزامي ابتداءً من 08:00',
+        closureReason: 'سبب الإغلاق *', commentLbl: 'ملاحظة للفريق التالي / المشرفة',
+        photoLbl: 'صورة توثيقية (اختياري — يُنصح بها عند وجود عطل أو إغلاق)',
+        takePhoto: '📷 التقاط صورة', fromGallery: '🖼️ من المعرض', noPhoto: 'لا توجد صورة',
+        removePhoto: '✕ حذف الصورة', submitBtn: '✅ تأكيد المرور',
+      },
+      ro: {
+        appTitle: 'Tură Sanitare', myTour: '📋 Tura mea', loading: 'Se încarcă...',
+        todayTour: 'Tura de azi', chooseSectors: 'Alege sectoarele', tapSite: 'Atinge un sanitar',
+        endTourTitle: 'Sfârșit tură & verificare', top6Btn: '⭐ Priorități client (Top 6) ▾',
+        top6Heading: '⭐ Cele 6 priorități ale clientului', yourName: 'Prenumele tău *',
+        anomaliesLbl: 'Probleme noi constatate (lasă gol dacă e OK)',
+        sdfTitle: '👤 Prezență persoană fără adăpost', sdfSub: 'De semnalat echipei',
+        tagTitle: '🎨 Graffiti / Tag', tagNone: '😀 Fără graffiti', tagStill: '🤔 Încă prezent',
+        tagNew: '⚠️ Graffiti nou', tagRemoved: '✅ Îndepărtat', tagSize: 'Dimensiune', tagPlace: 'Locație',
+        closureTitle: '🚨 Închidere sanitar', closureSub: 'Email instant + apel obligatoriu de la 08:00',
+        closureReason: 'Motivul închiderii *', commentLbl: 'Observații pentru echipa următoare',
+        photoLbl: 'Fotografie justificativă (opțional)', takePhoto: '📷 Fă o poză',
+        fromGallery: '🖼️ Din galerie', noPhoto: 'Nicio poză atașată', removePhoto: '✕ Șterge poza',
+        submitBtn: '✅ Confirmă trecerea',
+      },
+      pl: {
+        appTitle: 'Objazd Sanitarny', myTour: '📋 Mój objazd', loading: 'Ładowanie...',
+        todayTour: 'Dzisiejszy objazd', chooseSectors: 'Wybierz sektory', tapSite: 'Dotknij obiektu',
+        endTourTitle: 'Koniec objazdu', top6Btn: '⭐ Priorytety klienta (Top 6) ▾',
+        top6Heading: '⭐ 6 priorytetów klienta', yourName: 'Twoje imię *',
+        anomaliesLbl: 'Nowe usterki (zostaw puste jeśli OK)',
+        sdfTitle: '👤 Obecność osoby bezdomnej', sdfSub: 'Zgłoś do obserwacji',
+        tagTitle: '🎨 Graffiti', tagNone: '😀 Brak graffiti', tagStill: '🤔 Nadal obecne',
+        tagNew: '⚠️ Nowe graffiti', tagRemoved: '✅ Usunięte', tagSize: 'Rozmiar', tagPlace: 'Miejsce',
+        closureTitle: '🚨 Zamknięcie toalety', closureSub: 'Natychmiastowy e-mail + obowiązkowy telefon od 08:00',
+        closureReason: 'Powód zamknięcia *', commentLbl: 'Uwagi dla kolejnej zmiany',
+        photoLbl: 'Zdjęcie (opcjonalnie)', takePhoto: '📷 Zrób zdjęcie',
+        fromGallery: '🖼️ Z galerii', noPhoto: 'Brak zdjęcia', removePhoto: '✕ Usuń zdjęcie',
+        submitBtn: '✅ Zatwierdź przejście',
+      },
+      tr: {
+        appTitle: 'Temizlik Turu', myTour: '📋 Turum', loading: 'Yükleniyor...',
+        todayTour: 'Bugünkü turum', chooseSectors: 'Bölgeleri seçin', tapSite: 'Açmak için dokunun',
+        endTourTitle: 'Tur sonu kontrolü', top6Btn: '⭐ Müşteri öncelikleri (Top 6) ▾',
+        top6Heading: '⭐ 6 Müşteri önceliği', yourName: 'Adınız *',
+        anomaliesLbl: 'Yeni arızalar (sorun yoksa boş bırakın)',
+        sdfTitle: '👤 Evsiz kişi mevcut', sdfSub: 'Saha takibi için bildir',
+        tagTitle: '🎨 Duvar yazısı / Grafiti', tagNone: '😀 Yazı yok', tagStill: '🤔 Hâlâ mevcut',
+        tagNew: '⚠️ Yeni yazı', tagRemoved: '✅ Temizlendi', tagSize: 'Boyut', tagPlace: 'Konum',
+        closureTitle: '🚨 Tuvalet kapatma', closureSub: 'Anında e-posta + 08:00’den itibaren zorunlu arama',
+        closureReason: 'Kapatma nedeni *', commentLbl: 'Sonraki ekip için not',
+        photoLbl: 'Fotoğraf (isteğe bağlı)', takePhoto: '📷 Fotoğraf çek',
+        fromGallery: '🖼️ Galeriden seç', noPhoto: 'Fotoğraf yok', removePhoto: '✕ Fotoğrafı kaldır',
+        submitBtn: '✅ Kontrolü onayla',
+      },
+      uk: {
+        appTitle: 'Санітарний обхід', myTour: '📋 Мій обхід', loading: 'Завантаження...',
+        todayTour: 'Сьогоднішній обхід', chooseSectors: 'Оберіть сектори', tapSite: 'Натисніть, щоб відкрити',
+        endTourTitle: 'Завершення обходу', top6Btn: '⭐ Пріоритети клієнта (Top 6) ▾',
+        top6Heading: '⭐ 6 головних пріоритетів', yourName: 'Ваше ім’я *',
+        anomaliesLbl: 'Нові несправності (залиште порожнім, якщо все ОК)',
+        sdfTitle: '👤 Присутність бездомної особи', sdfSub: 'Повідомити для контролю',
+        tagTitle: '🎨 Графіті / Напис', tagNone: '😀 Немає графіті', tagStill: '🤔 Досі є',
+        tagNew: '⚠️ Нове графіті', tagRemoved: '✅ Прибрано', tagSize: 'Розмір', tagPlace: 'Місце',
+        closureTitle: '🚨 Закриття санвузла', closureSub: 'Миттєвий лист + обов’язковий дзвінок з 08:00',
+        closureReason: 'Причина закриття *', commentLbl: 'Примітка для наступної зміни',
+        photoLbl: 'Фото (необов’язково)', takePhoto: '📷 Зробити фото',
+        fromGallery: '🖼️ З галереї', noPhoto: 'Фото не додано', removePhoto: '✕ Видалити фото',
+        submitBtn: '✅ Підтвердити прохід',
+      },
+    };
 
-    const creneauSelect = createFacilitySelect($('creneauSelectMount'), {
-      value: 'all',
-      options: [
-        { value: 'all', label: '🗓️ Toute la journée' },
-        { value: 'Matin', label: '🌅 Matin uniquement' },
-        { value: 'Après-midi', label: '🌇 Après-midi uniquement' },
-      ],
-      onChange: () => renderTourView(),
-    });
+    const dynamicOriginals = new Map();
+    const clientTranslateCache = new Map();
+
+    function setLangMenuOpen(open) {
+      if ($('langMenu')) $('langMenu').classList.toggle('open', open);
+    }
+
+    function renderLangMenu() {
+      const menu = $('langMenu');
+      const btn = $('btnLang');
+      if (!menu || !btn) return;
+      const cur = MOBILE_LANGS.find((l) => l.code === state.lang) || MOBILE_LANGS[0];
+      btn.textContent = cur.flag + ' ' + cur.short + ' ▾';
+      menu.innerHTML = MOBILE_LANGS.map((l) =>
+        '<button type="button" class="lang-opt' + (l.code === state.lang ? ' active' : '') + '" data-lang="' + l.code + '">' +
+          '<span>' + l.flag + ' ' + esc(l.label) + '</span>' +
+          (l.code === state.lang ? '<span>✓</span>' : '') +
+        '</button>'
+      ).join('');
+      menu.querySelectorAll('[data-lang]').forEach((b) => {
+        b.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const next = b.dataset.lang;
+          setLangMenuOpen(false);
+          if ($('langSuggestBar')) $('langSuggestBar').classList.add('hidden');
+          try { localStorage.setItem('gf_sanitaire_lang', next); } catch {}
+          void applyMobileLanguage(next);
+        });
+      });
+    }
+
+    async function translateDynamicElements(lang) {
+      const targets = [
+        $('consigneBox'),
+        $('marketBox'),
+        $('tourMarketBox'),
+        $('tourGeneralBox'),
+        ...Array.from(document.querySelectorAll('#top6List li')),
+        ...Array.from(document.querySelectorAll('#tourTop6List li')),
+        ...Array.from(document.querySelectorAll('#anomChips .chip')),
+      ].filter((el) => el && !el.classList.contains('hidden') && el.textContent && el.textContent.trim().length > 1);
+
+      if (lang === 'fr') {
+        for (const el of targets) {
+          if (dynamicOriginals.has(el)) {
+            el.innerHTML = dynamicOriginals.get(el);
+          }
+        }
+        return;
+      }
+
+      const toFetch = [];
+      const toFetchEls = [];
+      for (const el of targets) {
+        if (!dynamicOriginals.has(el)) {
+          dynamicOriginals.set(el, el.innerHTML);
+        }
+        const origHtml = dynamicOriginals.get(el);
+        const tmp = document.createElement('div');
+        tmp.innerHTML = origHtml;
+        const plain = (tmp.textContent || '').trim();
+        if (!plain) continue;
+        const ck = lang + '|' + plain;
+        if (clientTranslateCache.has(ck)) {
+          el.textContent = clientTranslateCache.get(ck);
+        } else {
+          toFetch.push(plain);
+          toFetchEls.push({ el, plain });
+        }
+      }
+      if (toFetch.length === 0) return;
+
+      try {
+        const resp = await fetch('/api/sanitaire/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ targetLang: lang, texts: toFetch }),
+        });
+        const j = await resp.json();
+        if (j && j.ok && Array.isArray(j.translations)) {
+          j.translations.forEach((tr, i) => {
+            const item = toFetchEls[i];
+            if (!item || !tr) return;
+            clientTranslateCache.set(lang + '|' + item.plain, tr);
+            if (state.lang === lang) item.el.textContent = tr;
+          });
+        }
+      } catch {
+        // Garde le texte français si hors-ligne
+      }
+    }
+
+    async function applyMobileLanguage(lang) {
+      const found = MOBILE_LANGS.find((l) => l.code === lang) || MOBILE_LANGS[0];
+      state.lang = found.code;
+      document.documentElement.lang = found.code;
+      document.documentElement.dir = found.rtl ? 'rtl' : 'ltr';
+      renderLangMenu();
+
+      const dict = UI_I18N[found.code] || UI_I18N.fr;
+      document.querySelectorAll('[data-i18n]').forEach((el) => {
+        const key = el.getAttribute('data-i18n');
+        if (key && dict[key]) el.textContent = dict[key];
+      });
+      await translateDynamicElements(found.code);
+    }
+
+    function initLanguageSwitcher() {
+      let saved = '';
+      try { saved = localStorage.getItem('gf_sanitaire_lang') || ''; } catch {}
+      if (saved && MOBILE_LANGS.some((l) => l.code === saved)) {
+        state.lang = saved;
+      }
+      renderLangMenu();
+      if ($('btnLang')) {
+        $('btnLang').addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const isOpen = $('langMenu') && $('langMenu').classList.contains('open');
+          setLangMenuOpen(!isOpen);
+        });
+      }
+      document.addEventListener('click', () => setLangMenuOpen(false));
+
+      // Suggestion douce 1-clic uniquement si téléphone non francophone et aucun choix mémorisé
+      if (!saved && navigator.language) {
+        const navCode = String(navigator.language).slice(0, 2).toLowerCase();
+        const match = MOBILE_LANGS.find((l) => l.code === navCode && l.code !== 'fr');
+        if (match && $('langSuggestBar')) {
+          $('langSuggestBar').innerHTML =
+            '<span>' + match.flag + ' Traduire cette page en <strong>' + esc(match.label) + '</strong> ?</span>' +
+            '<span style="display:flex;gap:6px;">' +
+              '<button type="button" id="btnAcceptLang" style="border:none;background:#0077B3;color:#fff;border-radius:8px;padding:5px 10px;font-size:12px;font-weight:800;cursor:pointer;">Oui</button>' +
+              '<button type="button" id="btnDismissLang" style="border:1px solid #94A3B8;background:#fff;color:#334155;border-radius:8px;padding:5px 9px;font-size:12px;font-weight:700;cursor:pointer;">FR</button>' +
+            '</span>';
+          $('langSuggestBar').classList.remove('hidden');
+          $('btnAcceptLang').onclick = () => {
+            $('langSuggestBar').classList.add('hidden');
+            try { localStorage.setItem('gf_sanitaire_lang', match.code); } catch {}
+            void applyMobileLanguage(match.code);
+          };
+          $('btnDismissLang').onclick = () => {
+            $('langSuggestBar').classList.add('hidden');
+            try { localStorage.setItem('gf_sanitaire_lang', 'fr'); } catch {}
+          };
+        }
+      }
+      if (state.lang !== 'fr') {
+        void applyMobileLanguage(state.lang);
+      }
+    }
 
     function matchesCreneauClient(siteCreneau, selCreneau) {
       const sel = String(selCreneau || '').trim().toLowerCase();
@@ -2939,6 +3549,46 @@ function renderSanitaireHtml(initialCode: string): string {
         localStorage.setItem('gf_sanitaire_tour_start_' + isoDate, val);
       } catch {}
       return val;
+    }
+
+    function renderCallBlocksForSite(site, callWindowOpen) {
+      const tel = site && site.tel02 ? String(site.tel02).trim() : '';
+      const cleanTel = tel.replace(/[^0-9+]/g, '');
+      const card = $('siteCallCard');
+      if (card) {
+        if (tel) {
+          card.classList.toggle('before8', !callWindowOpen);
+          card.innerHTML =
+            '<div style="min-width:0;flex:1;">' +
+              '<div style="font-size:12px;font-weight:900;color:#0B2D48;">📞 Contact client : ' + esc(tel) + '</div>' +
+              '<div style="font-size:11px;color:' + (callWindowOpen ? '#0369A1' : '#92400E') + ';font-weight:700;margin-top:2px;">' +
+                (callWindowOpen
+                  ? 'En cas de fermeture ou urgence : appel direct depuis votre téléphone'
+                  : '⏰ Appels clients ouverts à partir de 08h00 (en cas de fermeture avant 8h, rappelez dès 08h00)') +
+              '</div>' +
+            '</div>' +
+            '<a class="call-strip-btn" href="tel:' + esc(cleanTel) + '">' +
+              (callWindowOpen ? '📞 Appeler' : '⏰ ' + esc(tel)) +
+            '</a>';
+          card.classList.remove('hidden');
+        } else {
+          card.classList.add('hidden');
+        }
+      }
+      const fermeBox = $('fermeCallBox');
+      if (fermeBox) {
+        if (tel) {
+          fermeBox.className = callWindowOpen ? 'callout c-red' : 'callout c-amber';
+          fermeBox.innerHTML = callWindowOpen
+            ? '<strong>📞 APPEL OBLIGATOIRE (dès 08h00) :</strong> prévenez immédiatement le client de la fermeture au <strong>' + esc(tel) + '</strong>.' +
+              '<a href="tel:' + esc(cleanTel) + '" class="btn btn-danger" style="margin-top:9px;padding:11px 14px;font-size:14px;">📞 Appeler le ' + esc(tel) + ' maintenant</a>'
+            : '<strong>⏰ Il est moins de 08h00 :</strong> l’e-mail d’alerte instant T partira dès validation. <strong>Appel obligatoire au ' + esc(tel) + ' à partir de 08h00.</strong>' +
+              '<a href="tel:' + esc(cleanTel) + '" class="btn btn-outline" style="margin-top:9px;padding:10px 14px;font-size:13.5px;border-color:#F59E0B;color:#92400E;">📞 ' + esc(tel) + ' (appeler dès 08h00)</a>';
+          fermeBox.classList.remove('hidden');
+        } else {
+          fermeBox.classList.add('hidden');
+        }
+      }
     }
 
     const salarieSelect = createFacilitySelect($('salarieSelectMount'), {
@@ -3397,14 +4047,18 @@ function renderSanitaireHtml(initialCode: string): string {
 
         const badges = [
           '<span class="badge b-blue">📍 ' + esc(s.secteur) + '</span>',
-          '<span class="badge ' + (s.statut === 'Actif' ? 'b-green' : 'b-orange') + '">' + esc(s.statut) + '</span>',
-          '<span class="badge b-purple">' + esc(s.passagesJourLabel) + '/jour · ' + esc(s.creneau) + '</span>',
-          '<span class="badge b-orange">' + esc(data.nextPassageLabel) + '</span>',
-          data.todayDirection === 'inverse'
-            ? '<span class="badge b-blue">⬆️ Sens inversé (' + esc(data.today.dayLabel || '') + ')</span>'
+          s.statut !== 'Actif'
+            ? '<span class="badge b-orange">' + esc(s.statut) + '</span>'
             : '',
+          '<span class="badge b-purple">' + esc(s.passagesJourLabel) + '/jour</span>',
+          '<span class="badge b-orange">' + esc(data.nextPassageLabel) + '</span>',
         ].filter(Boolean);
         $('siteBadges').innerHTML = badges.join('');
+
+        state.callWindowOpen = data.today && data.today.callWindowOpen !== false;
+        state.orderMode = data.orderMode || 'ordered';
+        state.activeSeason = data.activeSeason || 'Hiver';
+        renderCallBlocksForSite(s, state.callWindowOpen);
 
         const sp = data.sectorProgress;
         const pct = sp.totalCount > 0 ? Math.round((sp.doneCount / sp.totalCount) * 100) : 0;
@@ -3452,8 +4106,14 @@ function renderSanitaireHtml(initialCode: string): string {
           $('antiDoubleBox').classList.remove('hidden');
         }
 
-        // Alimentation du FacilitySelect Prénom / Nom des agents concernés
-        const agentOpts = (data.agents || []).map((name) => ({ value: name, label: name }));
+        // Alimentation du FacilitySelect Prénom : Équipe du Responsable de secteur + Astreinte
+        const equipeArr = Array.isArray(data.agents) ? data.agents : [];
+        const astreinteArr = Array.isArray(data.astreinteAgents) ? data.astreinteAgents : [];
+        const hasAstreinte = astreinteArr.length > 0;
+        const agentOpts = [
+          ...equipeArr.map((name) => ({ value: name, label: name, badge: hasAstreinte ? 'Équipe' : '' })),
+          ...astreinteArr.map((name) => ({ value: name, label: name, badge: 'Astreinte' })),
+        ];
         if (state.allowFreeTextAgent) {
           agentOpts.push({
             value: CUSTOM_AGENT_SENTINEL,
@@ -3507,6 +4167,7 @@ function renderSanitaireHtml(initialCode: string): string {
           $('siteTrainingWrap').classList.remove('hidden');
         }
         state.siteData = s;
+        state.lastSitePayload = data;
         state.todayIso = data.today.isoDate || '';
         state.siteTodayPassages = data.siteTodayPassages || [];
         state.expectedPassages = Math.min(3, Math.max(1, Number(data.expectedPassages || s.passagesJour || 1)));
@@ -3514,6 +4175,9 @@ function renderSanitaireHtml(initialCode: string): string {
         state.passNum = Number(data.nextPassageNum || 1);
         renderPassSelector();
         $('siteView').classList.remove('hidden');
+        if (state.lang && state.lang !== 'fr') {
+          void translateDynamicElements(state.lang);
+        }
       } catch (e) {
         $('loadingBox').innerHTML = '<div style="color:#B91C1C;font-weight:800;">Erreur réseau. Vérifiez votre connexion.</div>';
       }
@@ -3585,10 +4249,15 @@ function renderSanitaireHtml(initialCode: string): string {
           ' · Cahier FO-COMMU003 mis à jour.';
 
         if (state.ferme && data.tel02) {
-          $('closureCallBox').classList.remove('hidden');
+          const isOpenCall = data.callWindowOpen !== false;
           const cleanTel = data.tel02.replace(/[^0-9+]/g, '');
-          $('btnCall02').href = 'tel:' + cleanTel;
-          $('btnCall02').textContent = '📞 Appeler l’astreinte client (' + data.tel02 + ')';
+          $('closureCallBox').className = isOpenCall ? 'callout c-red' : 'callout c-amber';
+          $('closureCallBox').innerHTML = isOpenCall
+            ? '<strong>🚨 Fermeture signalée — APPEL OBLIGATOIRE (dès 08h00) :</strong> l’e-mail instant T est parti. Appelez maintenant l’astreinte client au <strong>' + esc(data.tel02) + '</strong>.' +
+              '<a id="btnCall02" href="tel:' + esc(cleanTel) + '" class="btn btn-danger" style="margin-top:10px;">📞 Appeler le ' + esc(data.tel02) + '</a>'
+            : '<strong>🚨 Fermeture signalée — ⏰ Appel obligatoire à partir de 08h00 :</strong> l’e-mail instant T est déjà parti. Pensez à appeler le client au <strong>' + esc(data.tel02) + '</strong> dès 08h00.' +
+              '<a id="btnCall02" href="tel:' + esc(cleanTel) + '" class="btn btn-outline" style="margin-top:10px;border-color:#F59E0B;color:#92400E;">📞 ' + esc(data.tel02) + ' (appeler dès 08h00)</a>';
+          $('closureCallBox').classList.remove('hidden');
         }
 
         const sp = data.sectorProgress;
@@ -3613,7 +4282,7 @@ function renderSanitaireHtml(initialCode: string): string {
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
                     secteurs: [sp.secteur],
-                    saison: 'Hiver',
+                    saison: state.activeSeason || 'Hiver',
                     salarie,
                     tourStartTime: state.todayIso ? getSavedTourStartTime(state.todayIso) : '',
                   }),
@@ -3637,6 +4306,12 @@ function renderSanitaireHtml(initialCode: string): string {
                 closeBtn.textContent = '📧 Clôturer & Envoyer le rapport ' + sp.secteur;
               }
             };
+          } else if (sp.orderMode === 'free' || !sp.nextSite) {
+            $('nextSiteBox').className = 'callout c-blue';
+            $('nextSiteBox').innerHTML =
+              '<strong>📋 ' + sp.missingCount + ' sanitaire' + (sp.missingCount > 1 ? 's' : '') + ' restant' + (sp.missingCount > 1 ? 's' : '') + ' sur ' + esc(sp.secteur) + ' :</strong><br/>' +
+              'Scannez le prochain sanitaire de votre choix ou ouvrez votre liste.';
+            $('nextSiteBox').classList.remove('hidden');
           } else if (sp.nextSite) {
             $('nextSiteBox').innerHTML =
               '<strong>➡️ Prochain sanitaire (' + sp.missingCount + ' restant' + (sp.missingCount > 1 ? 's' : '') + ') :</strong><br/>' +
@@ -3667,21 +4342,16 @@ function renderSanitaireHtml(initialCode: string): string {
     });
 
     // ========================================================================
-    // VUE MA TOURNÉE (/sanitaire)
+    // VUE MA TOURNÉE (/sanitaire) — Épurée : zéro saison / sens affichés à l'agent
     // ========================================================================
     function renderTourView() {
       const ov = state.overview;
       if (!ov) return;
-      const saison = seasonSelect.getValue();
-      const dir = dirSelect.getValue();
-      const creneau = creneauSelect.getValue();
-      if ($('tourOptSummary')) {
-        $('tourOptSummary').textContent =
-          (saison === 'Été' ? '☀️ Été' : '❄️ Hiver') +
-          ' · ' +
-          (dir === 'inverse' ? '⬆️ Sens inversé' : '⬇️ Sens normal') +
-          (creneau && creneau !== 'all' ? ' · ' + (creneau === 'Matin' ? '🌅 Matin' : '🌇 Après-midi') : '');
-      }
+      const saison = ov.activeSeason || 'Hiver';
+      const creneau = state.creneauFilter || 'all';
+      const dirsBySec = ov.todayDirectionsBySector || {};
+      const orderModeBySec = ov.orderModeBySector || {};
+
       const doneMap = new Map();
       for (const p of ov.todayPassages || []) {
         const arr = doneMap.get(p.code) || [];
@@ -3689,6 +4359,17 @@ function renderSanitaireHtml(initialCode: string): string {
         doneMap.set(p.code, arr);
       }
       const openByCode = ov.openAnomaliesByCode || {};
+
+      // Afficher la barre discrète Matin / Après-midi uniquement si les secteurs cochés ont aussi des sites Après-midi
+      const hasAfternoonInSelection = (ov.sites || []).some(
+        (s) =>
+          state.selectedSectors.has(s.secteur) &&
+          s.statut === 'Actif' &&
+          String(s.creneau || '').toLowerCase().includes('apr')
+      );
+      if ($('creneauPillRow')) {
+        $('creneauPillRow').classList.toggle('hidden', !hasAfternoonInSelection);
+      }
 
       // Mettre à jour les compteurs sur chaque pilule secteur (ex: Pornichet 2/2)
       document.querySelectorAll('#sectorChips .chip').forEach((btn) => {
@@ -3714,7 +4395,7 @@ function renderSanitaireHtml(initialCode: string): string {
       }
       filtered = filtered.filter((s) => matchesCreneauClient(s.creneau, creneau));
 
-      // Réordonner par secteur selon le sens + point de départ configuré pour aujourd'hui
+      // Appliquer silencieusement le mode (libre vs guidé + sens/départ du jour défini par Émilie)
       const startMap = ov.todayStartCodesBySector || {};
       const bySec = new Map();
       for (const s of filtered) {
@@ -3724,12 +4405,15 @@ function renderSanitaireHtml(initialCode: string): string {
       }
       const ordered = [];
       for (const [sec, list] of bySec.entries()) {
+        const secMode = orderModeBySec[sec] || 'ordered';
         let arr = [...list].sort((a, b) => a.ordre - b.ordre || a.code.localeCompare(b.code));
-        if (dir === 'inverse') arr = arr.reverse();
-        const stCode = (startMap[sec] || '').toUpperCase();
-        if (stCode) {
-          const idx = arr.findIndex((x) => x.code === stCode);
-          if (idx > 0) arr = [...arr.slice(idx), ...arr.slice(0, idx)];
+        if (secMode !== 'free') {
+          if (dirsBySec[sec] === 'inverse') arr = arr.reverse();
+          const stCode = (startMap[sec] || '').toUpperCase();
+          if (stCode) {
+            const idx = arr.findIndex((x) => x.code === stCode);
+            if (idx > 0) arr = [...arr.slice(idx), ...arr.slice(0, idx)];
+          }
         }
         ordered.push(...arr);
       }
@@ -3757,6 +4441,8 @@ function renderSanitaireHtml(initialCode: string): string {
             : 'Prêt au départ';
       }
       const selSecNames = Array.from(state.selectedSectors);
+      const allSelectedFree =
+        selSecNames.length > 0 && selSecNames.every((sec) => (orderModeBySec[sec] || 'ordered') === 'free');
       if ($('tourStartTitle')) {
         $('tourStartTitle').textContent =
           active.length +
@@ -3823,10 +4509,17 @@ function renderSanitaireHtml(initialCode: string): string {
         $('tourTop6List').innerHTML = secTop6.map((t) => '<li>' + esc(t) + '</li>').join('');
       }
 
-      // Bouton CTA "C'est parti ! Prochain sanitaire : ..."
+      // Bouton CTA "C'est parti !" (adapté Parcours libre vs Parcours guidé)
       const startBtn = $('btnStartNextSite');
       if (startBtn) {
-        if (nextTodoSite) {
+        if (nextTodoSite && allSelectedFree) {
+          startBtn.classList.remove('done-state');
+          startBtn.href = '#tourSitesList';
+          startBtn.textContent = '🚀 C’est parti ! Choisir un sanitaire (' + missingActive.length + ' restant' + (missingActive.length > 1 ? 's' : '') + ')';
+          startBtn.onclick = () => {
+            if (isoToday) recordTourStartTimeIfNeeded(isoToday, ov.today && ov.today.hhmm);
+          };
+        } else if (nextTodoSite) {
           startBtn.classList.remove('done-state');
           startBtn.href = '/sanitaire/' + encodeURIComponent(nextTodoSite.code);
           const prefix = doneActive.length === 0 ? '🚀 C’est parti ! 1er sanitaire : ' : '➡️ Prochain sanitaire : ';
@@ -3870,7 +4563,8 @@ function renderSanitaireHtml(initialCode: string): string {
           const isPartial = passes.length > 0 && passes.length < reqPasses;
           const isPaused = s.statut !== 'Actif';
           const openCnt = openByCode[s.code] || 0;
-          const isStartToday = (startMap[s.secteur] || '').toUpperCase() === s.code;
+          const secIsFree = (orderModeBySec[s.secteur] || 'ordered') === 'free';
+          const isStartToday = !secIsFree && (startMap[s.secteur] || '').toUpperCase() === s.code;
           const cls = isPaused
             ? 'site-list-item paused'
             : isFullyDone
@@ -3928,6 +4622,9 @@ function renderSanitaireHtml(initialCode: string): string {
       } else {
         $('missingSummaryBox').innerHTML = 'Sélectionnez au moins un secteur ci-dessus.';
       }
+      if (state.lang && state.lang !== 'fr') {
+        void translateDynamicElements(state.lang);
+      }
     }
 
     async function loadTour() {
@@ -3960,11 +4657,7 @@ function renderSanitaireHtml(initialCode: string): string {
         }
         if (initialSectors.length === 0) initialSectors = sectors;
         initialSectors.forEach((s) => state.selectedSectors.add(s));
-
-        // Appliquer par défaut le sens configuré pour aujourd'hui pour le 1er secteur actif
-        const dirs = data.todayDirectionsBySector || {};
-        const firstDir = initialSectors.length > 0 ? dirs[initialSectors[0]] : 'normal';
-        if (firstDir === 'inverse') dirSelect.setValue('inverse');
+        state.activeSeason = data.activeSeason || 'Hiver';
 
         if ($('tourTop6Toggle') && $('tourTop6Panel')) {
           $('tourTop6Toggle').addEventListener('click', () => {
@@ -3974,11 +4667,14 @@ function renderSanitaireHtml(initialCode: string): string {
           });
         }
 
-        $('btnToggleTourOpts').addEventListener('click', () => {
-          const panel = $('tourOptsPanel');
-          const open = panel.classList.contains('hidden');
-          panel.classList.toggle('hidden', !open);
-          $('tourOptArrow').textContent = open ? 'Masquer ▴' : '⚙️ Options ▾';
+        document.querySelectorAll('#creneauPillRow [data-creneau]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.creneauFilter = btn.dataset.creneau || 'all';
+            document.querySelectorAll('#creneauPillRow [data-creneau]').forEach((b) => {
+              b.classList.toggle('active', b.dataset.creneau === state.creneauFilter);
+            });
+            renderTourView();
+          });
         });
 
         $('btnFilterAll').addEventListener('click', () => {
@@ -4034,14 +4730,14 @@ function renderSanitaireHtml(initialCode: string): string {
           try {
             let sal = 'Équipe terrain';
             try { sal = localStorage.getItem('gf_sanitaire_salarie') || sal; } catch {}
-            const selCreneau = creneauSelect.getValue();
+            const selCreneau = state.creneauFilter || 'all';
             const isoToday = (state.overview && state.overview.today && state.overview.today.isoDate) || '';
             const r = await fetch('/api/sanitaire/tour/report', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 secteurs: Array.from(state.selectedSectors),
-                saison: seasonSelect.getValue(),
+                saison: (state.overview && state.overview.activeSeason) || 'Hiver',
                 creneau: selCreneau === 'all' ? '' : selCreneau,
                 tourStartTime: isoToday ? getSavedTourStartTime(isoToday) : '',
                 salarie: sal,
@@ -4164,6 +4860,7 @@ function renderSanitaireHtml(initialCode: string): string {
     window.addEventListener('online', () => { void gfFlushOfflineSanitaireQueue(); });
     void gfFlushOfflineSanitaireQueue();
 
+    initLanguageSwitcher();
     if (INITIAL_CODE) loadSite(INITIAL_CODE);
     else loadTour();
   </script>

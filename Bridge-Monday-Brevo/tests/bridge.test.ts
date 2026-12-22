@@ -7,7 +7,14 @@ import path from 'node:path';
 import { createApp } from '../src/index';
 import { buildPlanActionRecapHtml } from '../src/routes/planActionRecap';
 import { isNonTranslatableSegment, translateBatchTexts } from '../src/routes/baseDocNotify';
-import { getMarketInfoForSectorDay, matchesSiteCreneau } from '../src/routes/sanitairePublic';
+import {
+  DEFAULT_RESPONSABLE_TEAMS,
+  getMarketInfoForSectorDay,
+  getOrderModeForSector,
+  isCallWindowOpenFromMinutes,
+  matchesSiteCreneau,
+  resolveAgentsForSector,
+} from '../src/routes/sanitairePublic';
 import { clearSecretCacheForTests } from '../src/config/secrets';
 import { isAllowedFacilityOrigin, createRateLimiter } from '../src/middleware/security';
 import { analyzeEmailTags } from '../src/routes/chantiersEmailSanitizer';
@@ -179,7 +186,11 @@ test('HTTP security middleware & offline QR pages integration test', async () =>
     assert.ok(sanHtml.includes('id="btnStartNextSite"'));
     assert.ok(sanHtml.includes('id="tourMarketBox"'));
     assert.ok(sanHtml.includes('id="marketBox"'));
-    assert.ok(sanHtml.includes('id="creneauSelectMount"'));
+    assert.ok(sanHtml.includes('id="btnLang"'));
+    assert.ok(sanHtml.includes('id="siteCallCard"'));
+    assert.ok(sanHtml.includes('id="fermeCallBox"'));
+    assert.ok(!sanHtml.includes('id="seasonSelectMount"'), 'Mobile must NOT show Hiver/Été select');
+    assert.ok(!sanHtml.includes('id="dirSelectMount"'), 'Mobile must NOT show direction select');
     assert.ok(!sanHtml.includes('Mode TEST'), 'Mobile topbar must not display Mode TEST');
     assert.ok(!sanHtml.includes('rapport client (TEST)'), 'Mobile report button must not display (TEST)');
 
@@ -643,6 +654,35 @@ test('Sanitaire V2 helpers match market days and Matin / Après-midi creneaux ac
   assert.equal(matchesSiteCreneau('Matin', 'Après-midi'), false);
   assert.equal(matchesSiteCreneau('Matin', 'all'), true);
   assert.equal(matchesSiteCreneau('Après-midi', ''), true);
+
+  // Parcours libre par défaut sur Saint-Nazaire, guidé sur les autres secteurs (avec surcharge possible)
+  assert.equal(getOrderModeForSector({ sectorOrderMode: {} }, 'Saint-Nazaire'), 'free');
+  assert.equal(getOrderModeForSector({ sectorOrderMode: {} }, 'Pornichet'), 'ordered');
+  assert.equal(getOrderModeForSector({ sectorOrderMode: { Pornichet: 'free' } }, 'Pornichet'), 'free');
+  assert.equal(getOrderModeForSector({ sectorOrderMode: { 'Saint-Nazaire': 'ordered' } }, 'Saint-Nazaire'), 'ordered');
+
+  // Règle d'appel obligatoire à partir de 08h00 (480 min)
+  assert.equal(isCallWindowOpenFromMinutes(7 * 60 + 59), false);
+  assert.equal(isCallWindowOpenFromMinutes(8 * 60), true);
+  assert.equal(isCallWindowOpenFromMinutes(14 * 60 + 30), true);
+
+  // Listes par Responsable de secteur (Émilie pré-configurée avec Équipe + Astreinte)
+  const teamRes = resolveAgentsForSector(
+    {
+      mode: 'teams',
+      nameFormat: 'first_initial',
+      agents: [],
+      teams: DEFAULT_RESPONSABLE_TEAMS,
+      allowFreeText: true,
+      updatedAt: '',
+    },
+    ['Autre Salarié'],
+    'Saint-Nazaire'
+  );
+  assert.equal(teamRes.responsableName, 'Émilie TOBIE');
+  assert.deepEqual(teamRes.agents, ['Abdel kader', 'Adaeus', 'Mourad', 'Elienai', 'Eddy']);
+  assert.deepEqual(teamRes.astreinte, ['Vania', 'Soroia', 'Catherine', 'Aurélie']);
+  assert.equal(teamRes.effectiveAgents.includes('Autre Salarié'), false);
 });
 
 test('WhatsApp webhook validates GET hub.challenge and POST HMAC-SHA256 on exact rawBody bytes', async () => {

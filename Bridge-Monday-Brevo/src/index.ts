@@ -82,6 +82,7 @@ export function createApp() {
   app.use('/api', generalApiLimiter);
   app.post('/api/sanitaire/site/:code/submit', publicQrWriteLimiter);
   app.post('/api/sanitaire/tour/report', tourReportLimiter);
+  app.post('/api/sanitaire/translate', publicQrWriteLimiter);
   app.post('/api/trousse/:numero/action', publicQrWriteLimiter);
   app.post('/send-email', messagingSendLimiter);
   app.post('/whatsapp/send', messagingSendLimiter);

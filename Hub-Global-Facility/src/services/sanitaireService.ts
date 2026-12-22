@@ -466,7 +466,50 @@ export async function sendSanitaireEndOfTourReport(params: {
 
 export type NameDisplayFormat = 'first_initial' | 'first_only' | 'full';
 export type TourDirection = 'normal' | 'inverse';
+export type TourOrderMode = 'free' | 'ordered';
 export type DayKey = 'lun' | 'mar' | 'mer' | 'jeu' | 'ven' | 'sam' | 'dim';
+
+export interface ResponsableTeamConfig {
+  id: string;
+  responsableName: string;
+  sectors: string[];
+  agents: string[];
+  astreinte: string[];
+}
+
+export const DEFAULT_RESPONSABLE_TEAMS: ResponsableTeamConfig[] = [
+  {
+    id: 'emilie-tobie',
+    responsableName: 'Émilie TOBIE',
+    sectors: [
+      'Saint-Nazaire',
+      'Pornichet',
+      'Trignac',
+      'La Baule',
+      'St-André-des-Eaux',
+      'St-Malo-de-Guersac',
+    ],
+    agents: ['Abdel kader', 'Adaeus', 'Mourad', 'Elienai', 'Eddy'],
+    astreinte: ['Vania', 'Soroia', 'Catherine', 'Aurélie'],
+  },
+];
+
+export function getSanitaireOrderModeForSector(
+  sectorOrderMode: Record<string, TourOrderMode> | undefined,
+  secteur: string
+): TourOrderMode {
+  const explicit = sectorOrderMode?.[secteur];
+  if (explicit === 'free' || explicit === 'ordered') return explicit;
+  const norm = String(secteur || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (norm === 'saint nazaire' || norm === 'st nazaire') return 'free';
+  return 'ordered';
+}
 
 export const DAY_KEYS_ORDER: Array<{ key: DayKey; short: string; letter: string; label: string }> = [
   { key: 'lun', short: 'Lun', letter: 'L', label: 'Lundi' },
@@ -521,9 +564,10 @@ export const DEFAULT_FORM_CONFIG: SanitaireFormConfig = {
 };
 
 export interface SanitaireAgentsConfig {
-  mode: 'custom' | 'all_active';
+  mode: 'teams' | 'custom' | 'all_active';
   nameFormat: NameDisplayFormat;
   agents: string[];
+  teams?: ResponsableTeamConfig[];
   allowFreeText: boolean;
   updatedAt: string;
   updatedBy?: string;
@@ -542,6 +586,8 @@ export interface SectorMarketConfig {
 
 export interface SanitaireTourConfig {
   customSectors: string[];
+  activeSeason?: 'Hiver' | 'Été';
+  sectorOrderMode?: Record<string, TourOrderMode>;
   sectorDayDirections: Record<string, Partial<Record<DayKey, TourDirection>>>;
   sectorDayStartCode: Record<string, Partial<Record<DayKey, string>>>;
   defaultTop6: string[];
@@ -579,9 +625,10 @@ export async function fetchSanitaireAgentsConfig(): Promise<SanitaireAgentsPaylo
 }
 
 export async function saveSanitaireAgentsConfig(patch: {
-  mode?: 'custom' | 'all_active';
+  mode?: 'teams' | 'custom' | 'all_active';
   nameFormat?: NameDisplayFormat;
   agents?: string[];
+  teams?: ResponsableTeamConfig[];
   allowFreeText?: boolean;
   updatedBy?: string;
 }): Promise<SanitaireAgentsPayload> {
@@ -618,6 +665,8 @@ export async function fetchSanitaireTourConfig(): Promise<{
 
 export async function saveSanitaireTourConfig(patch: {
   customSectors?: string[];
+  activeSeason?: 'Hiver' | 'Été';
+  sectorOrderMode?: Record<string, TourOrderMode>;
   sectorDayDirections?: Record<string, Partial<Record<DayKey, TourDirection>>>;
   sectorDayStartCode?: Record<string, Partial<Record<DayKey, string>>>;
   defaultTop6?: string[];

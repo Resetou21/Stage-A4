@@ -1189,7 +1189,6 @@ export default function App() {
         image: './images/hub-secteurs.jpg',
         accentColor: '#0097D7',
         bgLight: '#EBF6FC',
-        badge: '🚧 En travaux',
         menuLabel: 'Tournée Sanitaire',
         defaultView: 'tournee_sanitaire',
         icon: QrCode,
@@ -1197,7 +1196,7 @@ export default function App() {
           {
             id: 'tournee_sanitaire',
             title: 'Hub Tournée Sanitaire',
-            description: 'Pilotage du jour, QR Codes scannables, FO-COMMU003 PDF & Anomalies',
+            description: 'Pilotage du jour, QR Codes scannables, FO-COMMU003 Excel & Anomalies',
             icon: QrCode,
           },
         ],
