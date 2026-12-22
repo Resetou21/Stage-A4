@@ -178,7 +178,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
   // MODE 1 : PARCOURS LIBRE (Constellation de bulles interactives, sans ordre imposé)
   // =========================================================================
   if (orderMode === 'free') {
-    const isSim = variant === 'config' && simActive;
+    const isSim = (variant === 'config' || isInlineEditing) && simActive;
     const doneCount = isSim
       ? simDoneSites
       : variant === 'live' && passagesByCode
@@ -236,7 +236,12 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
             {canLiveEdit && (
               <button
                 type="button"
-                onClick={() => setLiveEditMode((v) => !v)}
+                onClick={() => {
+                  setLiveEditMode((v) => {
+                    if (v) setSimActive(false);
+                    return !v;
+                  });
+                }}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -255,7 +260,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                 {isInlineEditing ? 'Terminer' : 'Ajuster'}
               </button>
             )}
-            {variant === 'config' && (
+            {(variant === 'config' || isInlineEditing) && (
               <button
                 type="button"
                 onClick={toggleSimulation}
@@ -584,7 +589,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
   // MODE 2 : PARCOURS GUIDÉ — ROUTE SINUEUSE SVG (S-CURVE) ULTRA VISUELLE
   // (Quinconce gauche/droite sur PC/tablette, onde verticale gauche + cartes pleine largeur sur mobile)
   // =========================================================================
-  const isSim = variant === 'config' && simActive;
+  const isSim = (variant === 'config' || isInlineEditing) && simActive;
   const totalH = isCompact
     ? PAD_Y_MOBILE * 2 + Math.max(0, sites.length - 1) * STEP_H_MOBILE
     : PAD_Y * 2 + Math.max(0, sites.length - 1) * STEP_H;
@@ -705,7 +710,12 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
           {canLiveEdit && (
             <button
               type="button"
-              onClick={() => setLiveEditMode((v) => !v)}
+              onClick={() => {
+                setLiveEditMode((v) => {
+                  if (v) setSimActive(false);
+                  return !v;
+                });
+              }}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -742,7 +752,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
               ⇅ Inverser le sens ({dayLabel || 'jour'})
             </button>
           )}
-          {variant === 'config' && (
+          {(variant === 'config' || isInlineEditing) && (
             <button
               type="button"
               onClick={toggleSimulation}
