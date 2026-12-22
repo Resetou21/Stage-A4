@@ -1,0 +1,19 @@
+# Dependencies & build
+node_modules/
+dist/
+dist.zip
+*.tsbuildinfo
+
+# Secrets & environment (ne jamais versionner)
+.env
+.env.*
+!.env.example
+.mappsrc
+*.pem
+*.key
+local-secure-storage.db.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+*.log
