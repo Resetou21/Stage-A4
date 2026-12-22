@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, Flag, Pause, Play, RotateCcw, Shuffle, Smartphone, Sparkles, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Flag, Pause, Pencil, Play, RotateCcw, Shuffle, Smartphone, Sparkles, X } from 'lucide-react';
 import { SanitairePassage, SanitaireSite, TourDirection, TourOrderMode } from '../services/sanitaireService';
 
 interface SanitaireRouteMapProps {
@@ -13,11 +13,13 @@ interface SanitaireRouteMapProps {
   isMarketDay?: boolean;
   marketNote?: string;
   mobileTestUrl?: string;
-  // Config callbacks
+  // Config & Live inline-edit callbacks
+  onToggleOrderMode?: (nextMode: TourOrderMode) => void;
   onSelectStartCode?: (code: string) => void;
   onToggleDirection?: () => void;
   onMoveSite?: (index: number, delta: -1 | 1) => void;
   reorderingId?: string | null;
+  savingLiveConfig?: boolean;
   // Live mode data
   passagesByCode?: Map<string, SanitairePassage[]>;
   openAnomaliesByCode?: Map<string, number>;
@@ -77,10 +79,12 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
   isMarketDay = false,
   marketNote = '',
   mobileTestUrl = '',
+  onToggleOrderMode,
   onSelectStartCode,
   onToggleDirection,
   onMoveSite,
   reorderingId = null,
+  savingLiveConfig = false,
   passagesByCode,
   openAnomaliesByCode,
 }) => {
@@ -90,6 +94,11 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
   );
   const [simActive, setSimActive] = useState<boolean>(false);
   const [simCounts, setSimCounts] = useState<Record<string, number>>({});
+  const [liveEditMode, setLiveEditMode] = useState<boolean>(false);
+
+  const canLiveEdit =
+    variant === 'live' && Boolean(onToggleOrderMode || onToggleDirection || onSelectStartCode || onMoveSite);
+  const isInlineEditing = canLiveEdit && liveEditMode;
 
   useEffect(() => {
     setSimCounts({});
@@ -224,6 +233,28 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            {canLiveEdit && (
+              <button
+                type="button"
+                onClick={() => setLiveEditMode((v) => !v)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '6px 11px',
+                  borderRadius: '9px',
+                  border: isInlineEditing ? '1.5px solid #059669' : '1px solid #CBD5E1',
+                  background: isInlineEditing ? '#059669' : '#FFFFFF',
+                  color: isInlineEditing ? '#FFFFFF' : '#1B4565',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {isInlineEditing ? <Check size={13} strokeWidth={3} /> : <Pencil size={12} />}
+                {isInlineEditing ? 'Terminer' : 'Ajuster'}
+              </button>
+            )}
             {variant === 'config' && (
               <button
                 type="button"
@@ -270,6 +301,64 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
             )}
           </div>
         </div>
+
+        {isInlineEditing && onToggleOrderMode && (
+          <div
+            style={{
+              marginBottom: '12px',
+              padding: '9px 12px',
+              borderRadius: '12px',
+              background: '#FFFFFF',
+              border: '1.5px solid #39A9DC',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#1B4565' }}>Mode :</span>
+              <button
+                type="button"
+                disabled={savingLiveConfig}
+                onClick={() => onToggleOrderMode('free')}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  background: '#1B4565',
+                  color: '#FFFFFF',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: savingLiveConfig ? 'wait' : 'pointer',
+                }}
+              >
+                🔀 Parcours libre
+              </button>
+              <button
+                type="button"
+                disabled={savingLiveConfig}
+                onClick={() => onToggleOrderMode('ordered')}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: '8px',
+                  border: '1px solid #CBD5E1',
+                  background: '#F8FAFC',
+                  color: '#334155',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: savingLiveConfig ? 'wait' : 'pointer',
+                }}
+              >
+                📍 Passer en Parcours guidé
+              </button>
+            </div>
+            <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>
+              {savingLiveConfig ? 'Enregistrement...' : 'Modification enregistrée en direct'}
+            </span>
+          </div>
+        )}
 
         {isSim && (
           <div
@@ -613,6 +702,28 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+          {canLiveEdit && (
+            <button
+              type="button"
+              onClick={() => setLiveEditMode((v) => !v)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '6px 11px',
+                borderRadius: '9px',
+                border: isInlineEditing ? '1.5px solid #059669' : '1px solid #CBD5E1',
+                background: isInlineEditing ? '#059669' : '#FFFFFF',
+                color: isInlineEditing ? '#FFFFFF' : '#1B4565',
+                fontSize: '11.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              {isInlineEditing ? <Check size={13} strokeWidth={3} /> : <Pencil size={12} />}
+              {isInlineEditing ? 'Terminer' : 'Ajuster'}
+            </button>
+          )}
           {variant === 'config' && onToggleDirection && (
             <button
               type="button"
@@ -677,6 +788,107 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
           )}
         </div>
       </div>
+
+      {isInlineEditing && (
+        <div
+          style={{
+            marginBottom: '12px',
+            padding: '9px 12px',
+            borderRadius: '12px',
+            background: '#FFFFFF',
+            border: '1.5px solid #39A9DC',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            {onToggleOrderMode && (
+              <div style={{ display: 'inline-flex', padding: '2px', borderRadius: '9px', background: '#F1F5F9', border: '1px solid #E2E8F0', gap: '2px' }}>
+                <button
+                  type="button"
+                  disabled={savingLiveConfig}
+                  onClick={() => onToggleOrderMode('free')}
+                  style={{
+                    padding: '4px 9px',
+                    borderRadius: '7px',
+                    border: 'none',
+                    background: 'transparent',
+                    color: '#475569',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: savingLiveConfig ? 'wait' : 'pointer',
+                  }}
+                >
+                  🔀 Libre
+                </button>
+                <button
+                  type="button"
+                  disabled={savingLiveConfig}
+                  onClick={() => onToggleOrderMode('ordered')}
+                  style={{
+                    padding: '4px 9px',
+                    borderRadius: '7px',
+                    border: 'none',
+                    background: '#059669',
+                    color: '#FFFFFF',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    cursor: savingLiveConfig ? 'wait' : 'pointer',
+                  }}
+                >
+                  📍 Guidé
+                </button>
+              </div>
+            )}
+            {onToggleDirection && (
+              <button
+                type="button"
+                disabled={savingLiveConfig}
+                onClick={onToggleDirection}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: '8px',
+                  border: '1.5px solid #39A9DC',
+                  background: '#EBF6FC',
+                  color: '#1B4565',
+                  fontSize: '11.5px',
+                  fontWeight: 800,
+                  cursor: savingLiveConfig ? 'wait' : 'pointer',
+                }}
+              >
+                ⇅ Inverser ({dayLabel || 'jour'})
+              </button>
+            )}
+            {startCode && onSelectStartCode && (
+              <button
+                type="button"
+                disabled={savingLiveConfig}
+                onClick={() => onSelectStartCode('')}
+                style={{
+                  padding: '5px 9px',
+                  borderRadius: '8px',
+                  border: '1px solid #FCD34D',
+                  background: '#FFFBEB',
+                  color: '#92400E',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  cursor: savingLiveConfig ? 'wait' : 'pointer',
+                }}
+              >
+                ↺ Départ #1
+              </button>
+            )}
+          </div>
+          <span style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>
+            {savingLiveConfig
+              ? 'Enregistrement...'
+              : 'Cercle = 🏁 départ · ↑ / ↓ = ordre (enregistré en direct)'}
+          </span>
+        </div>
+      )}
 
       {isSim && (
         <div
@@ -894,13 +1106,17 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
               <button
                 type="button"
                 className={`gf-route-node-btn${isNext ? ' gf-node-next-pulse' : ''}`}
-                disabled={isSim ? isPaused : variant !== 'config' || !onSelectStartCode}
+                disabled={
+                  isSim
+                    ? isPaused
+                    : !((variant === 'config' || isInlineEditing) && onSelectStartCode)
+                }
                 onClick={() => {
                   if (isSim) {
                     handleSimulateSiteClick(s);
                     return;
                   }
-                  if (variant === 'config' && onSelectStartCode) {
+                  if ((variant === 'config' || isInlineEditing) && onSelectStartCode) {
                     onSelectStartCode(isCustomStart ? '' : s.code);
                   }
                 }}
@@ -909,7 +1125,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                     ? isPaused
                       ? 'Sanitaire en pause'
                       : `Cliquer pour simuler un passage sur « ${s.name} »`
-                    : variant === 'config'
+                    : (variant === 'config' || isInlineEditing) && onSelectStartCode
                       ? isCustomStart
                         ? 'Départ personnalisé (cliquer pour réinitialiser)'
                         : `Définir « ${s.name} » comme point de départ (${dayLabel || 'jour'})`
@@ -932,7 +1148,10 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                   justifyContent: 'center',
                   fontWeight: 900,
                   fontSize: isCompact ? '13px' : '14px',
-                  cursor: (isSim && !isPaused) || (variant === 'config' && onSelectStartCode) ? 'pointer' : 'default',
+                  cursor:
+                    (isSim && !isPaused) || ((variant === 'config' || isInlineEditing) && onSelectStartCode)
+                      ? 'pointer'
+                      : 'default',
                   boxShadow: isFirst
                     ? '0 6px 18px rgba(214, 105, 39, 0.35)'
                     : isDone
@@ -1095,7 +1314,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                       {isDone ? '✓ Fait' : 'Simuler'}
                     </button>
                   )}
-                  {variant === 'live' && (
+                  {variant === 'live' && !isInlineEditing && (
                     <a
                       href={s.qrUrl}
                       target="_blank"
@@ -1116,7 +1335,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                       <Smartphone size={12} /> QR
                     </a>
                   )}
-                  {variant === 'config' && !isSim && onMoveSite && (
+                  {((variant === 'config' && !isSim) || isInlineEditing) && onMoveSite && (
                     <>
                       <button
                         type="button"

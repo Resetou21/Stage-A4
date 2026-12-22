@@ -24,8 +24,6 @@ import {
   Smartphone,
   Sparkles,
   Star,
-  Sun,
-  Snowflake,
   Trash2,
   Users,
   Wrench,
@@ -42,6 +40,8 @@ import {
   DAY_KEYS_ORDER,
   DEFAULT_FORM_CONFIG,
   DEFAULT_RESPONSABLE_TEAMS,
+  DEFAULT_SUMMER_END_MMDD,
+  DEFAULT_SUMMER_START_MMDD,
   DayKey,
   NameDisplayFormat,
   PASSAGES_JOUR_OPTIONS,
@@ -50,6 +50,7 @@ import {
   SANITAIRE_BRIDGE_BASE,
   SECTEUR_OPTIONS,
   STATUT_SITE_OPTIONS,
+  SeasonMode,
   SanitaireAgentsConfig,
   SanitaireDashboardData,
   SanitaireFormConfig,
@@ -72,6 +73,7 @@ import {
   matchesSanitaireCreneau,
   parseJoursActifs,
   printQrCodesSheet,
+  resolveSanitaireEffectiveSeason,
   saveSanitaireAgentsConfig,
   saveSanitaireTourConfig,
   sendSanitaireEndOfTourReport,
@@ -146,11 +148,9 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   // Filtres Pilotage du jour
   const [selectedSectors, setSelectedSectors] = useState<string[]>([]);
   const [pilotageViewMode, setPilotageViewMode] = useState<'parcours' | 'liste'>('parcours');
-  const [saisonMode, setSaisonMode] = useState<'Hiver' | 'Été'>('Hiver');
-  const [savingSeason, setSavingSeason] = useState(false);
   const [creneauFilter, setCreneauFilter] = useState<'all' | 'Matin' | 'Après-midi'>('all');
-  const [onlyScheduledToday, setOnlyScheduledToday] = useState<boolean>(true);
   const [sendingReport, setSendingReport] = useState(false);
+  const [savingLiveRouteSec, setSavingLiveRouteSec] = useState<string | null>(null);
 
   // Filtres Sanitaires & QR
   const [siteSearch, setSiteSearch] = useState('');
@@ -227,6 +227,9 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   const [draftTrainingUrl, setDraftTrainingUrl] = useState<string>('');
   const [draftTrainingLabel, setDraftTrainingLabel] = useState<string>('🎓 Accès formation & mémo qualité');
   const [draftInternalReportEmails, setDraftInternalReportEmails] = useState<string>('');
+  const [draftSeasonMode, setDraftSeasonMode] = useState<SeasonMode>('auto');
+  const [draftSummerStart, setDraftSummerStart] = useState<string>(DEFAULT_SUMMER_START_MMDD);
+  const [draftSummerEnd, setDraftSummerEnd] = useState<string>(DEFAULT_SUMMER_END_MMDD);
   const [draftMarketDays, setDraftMarketDays] = useState<Record<string, SectorMarketConfig>>({});
   const [reorderingId, setReorderingId] = useState<string | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
@@ -292,9 +295,6 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       const payload = await fetchSanitaireTourConfig();
       setTourConfig(payload.config);
       setTodayDayInfo(payload.today);
-      if (payload.config.activeSeason === 'Été' || payload.config.activeSeason === 'Hiver') {
-        setSaisonMode(payload.config.activeSeason);
-      }
     } catch {
       // ignore if bridge momentarily unavailable
     }
@@ -377,6 +377,9 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     setDraftTrainingUrl(tourConfig?.trainingUrl || '');
     setDraftTrainingLabel(tourConfig?.trainingLabel || '🎓 Accès formation & mémo qualité');
     setDraftInternalReportEmails(tourConfig?.internalReportEmails || '');
+    setDraftSeasonMode(tourConfig?.seasonMode || 'auto');
+    setDraftSummerStart(tourConfig?.summerStartMmDd || DEFAULT_SUMMER_START_MMDD);
+    setDraftSummerEnd(tourConfig?.summerEndMmDd || DEFAULT_SUMMER_END_MMDD);
     setDraftMarketDays(JSON.parse(JSON.stringify(tourConfig?.sectorMarketDays || {})));
     const firstSec = allSectors[0] || 'Saint-Nazaire';
     setToursSelectedSector(firstSec);
@@ -631,22 +634,77 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     setDraftOrderMode((prev) => ({ ...prev, [sec]: mode }));
   };
 
-  const handleToggleSeasonAndSave = async () => {
-    const next: 'Hiver' | 'Été' = saisonMode === 'Hiver' ? 'Été' : 'Hiver';
-    setSaisonMode(next);
-    setSavingSeason(true);
+  const handleLiveRouteConfigPatch = async (
+    sec: string,
+    patch: {
+      sectorOrderMode?: Record<string, TourOrderMode>;
+      sectorDayDirections?: Record<string, Partial<Record<DayKey, TourDirection>>>;
+      sectorDayStartCode?: Record<string, Partial<Record<DayKey, string>>>;
+    },
+    successMsg: string
+  ) => {
+    setSavingLiveRouteSec(sec);
     try {
       const saved = await saveSanitaireTourConfig({
-        activeSeason: next,
+        ...patch,
         updatedBy: currentUserName || 'Responsable de secteur',
       });
       setTourConfig(saved);
-      showToast('ok', `Saison active passée en « ${next} »`, 'Appliquée automatiquement sur les téléphones des agents.');
-    } catch {
-      // Garde l'état local si erreur transitoire
+      showToast('ok', successMsg);
+    } catch (err: any) {
+      showToast('err', err?.message || 'Impossible de mettre à jour ce parcours.');
     } finally {
-      setSavingSeason(false);
+      setSavingLiveRouteSec(null);
     }
+  };
+
+  const handleLiveToggleOrderMode = (sec: string, nextMode: TourOrderMode) => {
+    const nextMap: Record<string, TourOrderMode> = {
+      ...(tourConfig?.sectorOrderMode || {}),
+      [sec]: nextMode,
+    };
+    void handleLiveRouteConfigPatch(
+      sec,
+      { sectorOrderMode: nextMap },
+      `${sec} passé en ${nextMode === 'free' ? 'Parcours libre' : 'Parcours guidé'}.`
+    );
+  };
+
+  const handleLiveToggleTodayDirection = (sec: string) => {
+    const dayKey = todayDayInfo.dayKey;
+    const cur = tourConfig?.sectorDayDirections?.[sec]?.[dayKey] || 'normal';
+    const nextDir: TourDirection = cur === 'normal' ? 'inverse' : 'normal';
+    const nextDirs = {
+      ...(tourConfig?.sectorDayDirections || {}),
+      [sec]: {
+        ...(tourConfig?.sectorDayDirections?.[sec] || {}),
+        [dayKey]: nextDir,
+      },
+    };
+    void handleLiveRouteConfigPatch(
+      sec,
+      { sectorDayDirections: nextDirs },
+      `${sec} (${todayDayInfo.dayLabel}) : ${nextDir === 'inverse' ? 'Sens inversé' : 'Sens normal'}.`
+    );
+  };
+
+  const handleLiveSelectTodayStartCode = (sec: string, code: string) => {
+    const dayKey = todayDayInfo.dayKey;
+    const clean = String(code || '').trim().toUpperCase();
+    const nextStarts = {
+      ...(tourConfig?.sectorDayStartCode || {}),
+      [sec]: {
+        ...(tourConfig?.sectorDayStartCode?.[sec] || {}),
+        [dayKey]: clean,
+      },
+    };
+    void handleLiveRouteConfigPatch(
+      sec,
+      { sectorDayStartCode: nextStarts },
+      clean
+        ? `${sec} (${todayDayInfo.dayLabel}) : départ défini sur ${clean}.`
+        : `${sec} (${todayDayInfo.dayLabel}) : départ remis par défaut (#1).`
+    );
   };
 
   const handleSaveToursConfig = async () => {
@@ -654,6 +712,9 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     try {
       const saved = await saveSanitaireTourConfig({
         customSectors: draftCustomSectors,
+        seasonMode: draftSeasonMode,
+        summerStartMmDd: draftSummerStart,
+        summerEndMmDd: draftSummerEnd,
         sectorOrderMode: draftOrderMode,
         sectorDayDirections: draftDayDirs,
         sectorDayStartCode: draftDayStarts,
@@ -665,7 +726,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
         updatedBy: currentUserName || 'Responsable de secteur',
       });
       setTourConfig(saved);
-      showToast('ok', 'Parcours (libre / guidé), marchés & écran de démarrage enregistrés.');
+      showToast('ok', 'Parcours, saison, marchés & écran de démarrage enregistrés.');
       setToursModalOpen(false);
     } catch (err: any) {
       showToast('err', err?.message || 'Impossible d’enregistrer la configuration des tournées.');
@@ -912,16 +973,19 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     return map;
   }, [todayPassages]);
 
-  // Sites de la tournée du jour filtrés par secteurs + saison + jours actifs + sens & point de départ du jour
+  const effectiveSeason = useMemo<'Hiver' | 'Été'>(
+    () => resolveSanitaireEffectiveSeason(tourConfig, todayIso),
+    [tourConfig, todayIso]
+  );
+
+  // Sites de la tournée du jour filtrés automatiquement par secteurs + saison auto + prévus aujourd'hui + sens & départ du jour
   const tourSites = useMemo(() => {
     if (!data) return [];
     let list = data.sites.filter((s) => selectedSectors.includes(s.secteur));
     list = list.filter((s) =>
-      saisonMode === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement'
+      effectiveSeason === 'Été' ? s.saison !== 'Hiver uniquement' : s.saison !== 'Été uniquement'
     );
-    if (onlyScheduledToday) {
-      list = list.filter((s) => isSiteActiveOnDay(s, todayDayInfo.dayKey));
-    }
+    list = list.filter((s) => isSiteActiveOnDay(s, todayDayInfo.dayKey));
     list = list.filter((s) => matchesSanitaireCreneau(s.creneau, creneauFilter));
 
     const bySec = new Map<string, SanitaireSite[]>();
@@ -946,7 +1010,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       ordered.push(...seq);
     }
     return ordered;
-  }, [data, selectedSectors, saisonMode, creneauFilter, onlyScheduledToday, todayDayInfo.dayKey, tourConfig]);
+  }, [data, selectedSectors, effectiveSeason, creneauFilter, todayDayInfo.dayKey, tourConfig]);
 
   const todayMarketAlerts = useMemo(() => {
     const map = tourConfig?.sectorMarketDays || {};
@@ -994,7 +1058,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     try {
       const res = await sendSanitaireEndOfTourReport({
         secteurs: selectedSectors,
-        saison: saisonMode,
+        saison: effectiveSeason,
         creneau: creneauFilter === 'all' ? '' : creneauFilter,
         salarie: currentUserName || 'Responsable de secteur',
       });
@@ -1029,7 +1093,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       for (const sec of selectedSectors) {
         const fname = await downloadSanitaireClientReportPdf({
           secteur: sec,
-          saison: saisonMode,
+          saison: effectiveSeason,
           creneau: creneauFilter === 'all' ? '' : creneauFilter,
           salarie: currentUserName || 'Responsable de secteur',
         });
@@ -1511,50 +1575,6 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setOnlyScheduledToday((v) => !v)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '7px 12px',
-                      borderRadius: '10px',
-                      fontSize: '12.5px',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      border: onlyScheduledToday ? '1.5px solid #0097D7' : '1px solid #CBD5E1',
-                      background: onlyScheduledToday ? '#EBF6FC' : '#F8FAFC',
-                      color: '#0B2D48',
-                    }}
-                  >
-                    <Calendar size={14} />
-                    {onlyScheduledToday ? `Prévus ${todayDayInfo.dayLabel}` : 'Toute la semaine'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleSeasonAndSave()}
-                    disabled={savingSeason}
-                    title="Définit la saison active (appliquée automatiquement sur mobile sans l’afficher aux agents)"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '7px 12px',
-                      borderRadius: '10px',
-                      fontSize: '12.5px',
-                      fontWeight: 800,
-                      cursor: savingSeason ? 'wait' : 'pointer',
-                      border: '1px solid #CBD5E1',
-                      background: saisonMode === 'Été' ? '#FFFBEB' : '#F0F9FF',
-                      color: saisonMode === 'Été' ? '#B45309' : '#0369A1',
-                    }}
-                  >
-                    {saisonMode === 'Été' ? <Sun size={14} /> : <Snowflake size={14} />}
-                    Saison : {saisonMode}
-                  </button>
-
                   <FacilitySelect
                     value={creneauFilter}
                     onChange={(v) => setCreneauFilter(v as 'all' | 'Matin' | 'Après-midi')}
@@ -1784,7 +1804,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                       Feuille de route — {todayDayInfo.dayLabel} ({tourSites.length} sanitaire{tourSites.length > 1 ? 's' : ''})
                     </div>
                     <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
-                      Suivi en temps réel — cliquez sur « QR » pour ouvrir le formulaire mobile exact de l’agent
+                      Suivi en temps réel · Période <strong>{effectiveSeason}</strong>
+                      {(!tourConfig?.seasonMode || tourConfig.seasonMode === 'auto') ? ' (auto)' : ' (forcée)'} · cliquez sur « Ajuster » pour modifier l’ordre ou le sens sur place
                     </div>
                   </div>
                   <div
@@ -1868,6 +1889,12 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             isMarketDay={secMarketToday}
                             marketNote={marketCfg?.note || ''}
                             mobileTestUrl={`${SANITAIRE_BRIDGE_BASE}/sanitaire?secteur=${encodeURIComponent(sec)}`}
+                            onToggleOrderMode={(nextMode) => handleLiveToggleOrderMode(sec, nextMode)}
+                            onToggleDirection={() => handleLiveToggleTodayDirection(sec)}
+                            onSelectStartCode={(code) => handleLiveSelectTodayStartCode(sec, code)}
+                            onMoveSite={(idx, delta) => void handleMoveSiteOrder(secList, idx, delta)}
+                            reorderingId={reorderingId}
+                            savingLiveConfig={savingLiveRouteSec === sec}
                             passagesByCode={todayPassagesByCode}
                             openAnomaliesByCode={openAnomaliesByCode}
                           />
@@ -4265,6 +4292,95 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             boxSizing: 'border-box',
                           }}
                         />
+                      </div>
+
+                      {/* Bloc 4 : Période Été / Hiver automatique selon calendrier */}
+                      <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '13px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
+                          <div style={{ fontSize: '13px', fontWeight: 900, color: '#0B2D48' }}>
+                            🗓️ Saison Été / Hiver (calcul automatique)
+                          </div>
+                          <span style={{ fontSize: '11px', fontWeight: 800, padding: '2px 9px', borderRadius: '999px', background: '#EBF6FC', color: '#1B4565' }}>
+                            Actuelle : {resolveSanitaireEffectiveSeason({ seasonMode: draftSeasonMode, summerStartMmDd: draftSummerStart, summerEndMmDd: draftSummerEnd }, todayIso)}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#475569', marginBottom: '10px' }}>
+                          Active automatiquement les sanitaires « Été uniquement » (plages, estivaux…) aux dates choisies, sans aucun bouton à cliquer au quotidien.
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: draftSeasonMode === 'auto' ? '10px' : '0' }}>
+                          {(
+                            [
+                              { id: 'auto', label: '✨ Automatique (calendrier)' },
+                              { id: 'Été', label: '☀️ Forcer Été' },
+                              { id: 'Hiver', label: '❄️ Forcer Hiver' },
+                            ] as Array<{ id: SeasonMode; label: string }>
+                          ).map((opt) => {
+                            const act = draftSeasonMode === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setDraftSeasonMode(opt.id)}
+                                style={{
+                                  padding: '6px 11px',
+                                  borderRadius: '9px',
+                                  border: act ? '1.5px solid #0097D7' : '1px solid #CBD5E1',
+                                  background: act ? '#EBF6FC' : '#FFFFFF',
+                                  color: act ? '#0B2D48' : '#475569',
+                                  fontSize: '12px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {draftSeasonMode === 'auto' && (
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
+                                Début période Été (MM-JJ)
+                              </label>
+                              <input
+                                type="text"
+                                value={draftSummerStart}
+                                onChange={(e) => setDraftSummerStart(e.target.value)}
+                                placeholder="04-01 (1er avril)"
+                                style={{
+                                  width: '100%',
+                                  padding: '7px 10px',
+                                  borderRadius: '9px',
+                                  border: '1px solid #CBD5E1',
+                                  background: '#FFFFFF',
+                                  fontSize: '12.5px',
+                                  boxSizing: 'border-box',
+                                }}
+                              />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
+                                Fin période Été (MM-JJ)
+                              </label>
+                              <input
+                                type="text"
+                                value={draftSummerEnd}
+                                onChange={(e) => setDraftSummerEnd(e.target.value)}
+                                placeholder="09-30 (30 sept.)"
+                                style={{
+                                  width: '100%',
+                                  padding: '7px 10px',
+                                  borderRadius: '9px',
+                                  border: '1px solid #CBD5E1',
+                                  background: '#FFFFFF',
+                                  fontSize: '12.5px',
+                                  boxSizing: 'border-box',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   ) : null}

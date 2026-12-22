@@ -552,7 +552,33 @@ export async function downloadSanitaireClientReportPdf(params: {
 export type NameDisplayFormat = 'first_initial' | 'first_only' | 'full';
 export type TourDirection = 'normal' | 'inverse';
 export type TourOrderMode = 'free' | 'ordered';
+export type SeasonMode = 'auto' | 'Hiver' | 'Été';
 export type DayKey = 'lun' | 'mar' | 'mer' | 'jeu' | 'ven' | 'sam' | 'dim';
+
+export const DEFAULT_SUMMER_START_MMDD = '04-01';
+export const DEFAULT_SUMMER_END_MMDD = '09-30';
+
+export function resolveSanitaireEffectiveSeason(
+  cfg?: Pick<SanitaireTourConfig, 'seasonMode' | 'summerStartMmDd' | 'summerEndMmDd' | 'activeSeason'> | null,
+  isoDate?: string
+): 'Hiver' | 'Été' {
+  if (cfg?.seasonMode === 'Été') return 'Été';
+  if (cfg?.seasonMode === 'Hiver') return 'Hiver';
+  const refIso = isoDate && /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? isoDate : getTodayParisIso();
+  const mmdd = refIso.slice(5, 10);
+  const start =
+    cfg?.summerStartMmDd && /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(cfg.summerStartMmDd)
+      ? cfg.summerStartMmDd
+      : DEFAULT_SUMMER_START_MMDD;
+  const end =
+    cfg?.summerEndMmDd && /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(cfg.summerEndMmDd)
+      ? cfg.summerEndMmDd
+      : DEFAULT_SUMMER_END_MMDD;
+  if (start <= end) {
+    return mmdd >= start && mmdd <= end ? 'Été' : 'Hiver';
+  }
+  return mmdd >= start || mmdd <= end ? 'Été' : 'Hiver';
+}
 
 export interface ResponsableTeamConfig {
   id: string;
@@ -671,6 +697,9 @@ export interface SectorMarketConfig {
 
 export interface SanitaireTourConfig {
   customSectors: string[];
+  seasonMode?: SeasonMode;
+  summerStartMmDd?: string;
+  summerEndMmDd?: string;
   activeSeason?: 'Hiver' | 'Été';
   sectorOrderMode?: Record<string, TourOrderMode>;
   sectorDayDirections: Record<string, Partial<Record<DayKey, TourDirection>>>;
@@ -751,6 +780,9 @@ export async function fetchSanitaireTourConfig(): Promise<{
 
 export async function saveSanitaireTourConfig(patch: {
   customSectors?: string[];
+  seasonMode?: SeasonMode;
+  summerStartMmDd?: string;
+  summerEndMmDd?: string;
   activeSeason?: 'Hiver' | 'Été';
   sectorOrderMode?: Record<string, TourOrderMode>;
   sectorDayDirections?: Record<string, Partial<Record<DayKey, TourDirection>>>;

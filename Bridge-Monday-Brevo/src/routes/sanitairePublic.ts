@@ -25,6 +25,7 @@ const KEY_TOUR_CONFIG = 'sanitaire_tour_config_v1';
 export type NameDisplayFormat = 'first_initial' | 'first_only' | 'full';
 export type TourDirection = 'normal' | 'inverse';
 export type TourOrderMode = 'free' | 'ordered';
+export type SeasonMode = 'auto' | 'Hiver' | 'Été';
 export type DayKey = 'lun' | 'mar' | 'mer' | 'jeu' | 'ven' | 'sam' | 'dim';
 
 const SITE_COL = {
@@ -228,6 +229,9 @@ export interface SectorMarketConfig {
 
 export interface SanitaireTourConfig {
   customSectors: string[];
+  seasonMode: SeasonMode;
+  summerStartMmDd: string; // MM-DD (défaut '04-01' = 1er avril)
+  summerEndMmDd: string;   // MM-DD (défaut '09-30' = 30 septembre)
   activeSeason: 'Hiver' | 'Été';
   sectorOrderMode: Record<string, TourOrderMode>;
   sectorDayDirections: Record<string, Partial<Record<DayKey, TourDirection>>>;
@@ -262,8 +266,36 @@ const DEFAULT_AGENTS_CONFIG: SanitaireAgentsConfig = {
 
 const DEFAULT_TRAINING_LABEL = '🎓 Accès formation & mémo qualité';
 
+const DEFAULT_SUMMER_START_MMDD = '04-01';
+const DEFAULT_SUMMER_END_MMDD = '09-30';
+
+function normalizeMmDd(raw: unknown, fallback: string): string {
+  const s = String(raw || '').trim();
+  if (/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s)) return s;
+  return fallback;
+}
+
+export function resolveEffectiveSeason(
+  cfg: Pick<SanitaireTourConfig, 'seasonMode' | 'summerStartMmDd' | 'summerEndMmDd' | 'activeSeason'>,
+  isoDate?: string
+): 'Hiver' | 'Été' {
+  if (cfg.seasonMode === 'Été') return 'Été';
+  if (cfg.seasonMode === 'Hiver') return 'Hiver';
+  const refIso = isoDate && /^\d{4}-\d{2}-\d{2}$/.test(isoDate) ? isoDate : getParisNow().isoDate;
+  const mmdd = refIso.slice(5, 10);
+  const start = normalizeMmDd(cfg.summerStartMmDd, DEFAULT_SUMMER_START_MMDD);
+  const end = normalizeMmDd(cfg.summerEndMmDd, DEFAULT_SUMMER_END_MMDD);
+  if (start <= end) {
+    return mmdd >= start && mmdd <= end ? 'Été' : 'Hiver';
+  }
+  return mmdd >= start || mmdd <= end ? 'Été' : 'Hiver';
+}
+
 const DEFAULT_TOUR_CONFIG: SanitaireTourConfig = {
   customSectors: [],
+  seasonMode: 'auto',
+  summerStartMmDd: DEFAULT_SUMMER_START_MMDD,
+  summerEndMmDd: DEFAULT_SUMMER_END_MMDD,
   activeSeason: 'Hiver',
   sectorOrderMode: {
     'Saint-Nazaire': 'free',
@@ -506,11 +538,28 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
           Array.isArray(raw.defaultTop6) && raw.defaultTop6.length > 0
             ? raw.defaultTop6.map((s) => String(s || '').trim()).filter(Boolean)
             : [...TOP_6_PRIORITIES];
+        const seasonMode: SeasonMode =
+          (raw as any).seasonMode === 'Été'
+            ? 'Été'
+            : (raw as any).seasonMode === 'Hiver'
+              ? 'Hiver'
+              : 'auto';
+        const summerStartMmDd = normalizeMmDd((raw as any).summerStartMmDd, DEFAULT_SUMMER_START_MMDD);
+        const summerEndMmDd = normalizeMmDd((raw as any).summerEndMmDd, DEFAULT_SUMMER_END_MMDD);
+        const computedActiveSeason = resolveEffectiveSeason({
+          seasonMode,
+          summerStartMmDd,
+          summerEndMmDd,
+          activeSeason: (raw as any).activeSeason === 'Été' ? 'Été' : 'Hiver',
+        });
         return {
           customSectors: Array.isArray(raw.customSectors)
             ? raw.customSectors.map((s) => String(s || '').trim()).filter(Boolean)
             : [],
-          activeSeason: (raw as any).activeSeason === 'Été' ? 'Été' : 'Hiver',
+          seasonMode,
+          summerStartMmDd,
+          summerEndMmDd,
+          activeSeason: computedActiveSeason,
           sectorOrderMode: normalizeSectorOrderMode((raw as any).sectorOrderMode),
           sectorDayDirections:
             raw.sectorDayDirections && typeof raw.sectorDayDirections === 'object' ? raw.sectorDayDirections : {},
@@ -535,7 +584,7 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
     }
   }
   const mem = memoryKv.get(KEY_TOUR_CONFIG) as SanitaireTourConfig | undefined;
-  return (
+  const fallbackCfg: SanitaireTourConfig =
     mem || {
       ...DEFAULT_TOUR_CONFIG,
       sectorOrderMode: { ...DEFAULT_TOUR_CONFIG.sectorOrderMode },
@@ -544,8 +593,11 @@ async function loadTourConfig(): Promise<SanitaireTourConfig> {
       sectorFormConfig: {},
       siteFormConfig: {},
       sectorMarketDays: {},
-    }
-  );
+    };
+  return {
+    ...fallbackCfg,
+    activeSeason: resolveEffectiveSeason(fallbackCfg),
+  };
 }
 
 async function saveTourConfig(cfg: SanitaireTourConfig): Promise<void> {
@@ -1312,12 +1364,31 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
         ? normalizeSectorMarketDays(body.sectorMarketDays)
         : prev.sectorMarketDays || {};
 
-    const activeSeason: 'Hiver' | 'Été' =
-      body.activeSeason === 'Été'
-        ? 'Été'
-        : body.activeSeason === 'Hiver'
-          ? 'Hiver'
-          : prev.activeSeason || 'Hiver';
+    const seasonMode: SeasonMode =
+      body.seasonMode === 'auto' || body.seasonMode === 'Été' || body.seasonMode === 'Hiver'
+        ? body.seasonMode
+        : body.activeSeason === 'Été'
+          ? 'Été'
+          : body.activeSeason === 'Hiver'
+            ? 'Hiver'
+            : prev.seasonMode || 'auto';
+
+    const summerStartMmDd =
+      body.summerStartMmDd !== undefined
+        ? normalizeMmDd(body.summerStartMmDd, prev.summerStartMmDd || DEFAULT_SUMMER_START_MMDD)
+        : prev.summerStartMmDd || DEFAULT_SUMMER_START_MMDD;
+
+    const summerEndMmDd =
+      body.summerEndMmDd !== undefined
+        ? normalizeMmDd(body.summerEndMmDd, prev.summerEndMmDd || DEFAULT_SUMMER_END_MMDD)
+        : prev.summerEndMmDd || DEFAULT_SUMMER_END_MMDD;
+
+    const activeSeason = resolveEffectiveSeason({
+      seasonMode,
+      summerStartMmDd,
+      summerEndMmDd,
+      activeSeason: prev.activeSeason || 'Hiver',
+    });
 
     const sectorOrderMode =
       body.sectorOrderMode && typeof body.sectorOrderMode === 'object'
@@ -1326,6 +1397,9 @@ sanitairePublicRouter.post('/api/sanitaire/config', async (req: Request, res: Re
 
     const nextCfg: SanitaireTourConfig = {
       customSectors,
+      seasonMode,
+      summerStartMmDd,
+      summerEndMmDd,
       activeSeason,
       sectorOrderMode,
       sectorDayDirections,
@@ -1456,7 +1530,7 @@ sanitairePublicRouter.get('/api/sanitaire/overview', async (_req: Request, res: 
         dayKey,
         dayLabel,
       },
-      activeSeason: tourConfig.activeSeason || 'Hiver',
+      activeSeason: resolveEffectiveSeason(tourConfig, isoDate),
       orderModeBySector,
       sites: enrichedSites,
       todayPassages,
@@ -1495,7 +1569,7 @@ sanitairePublicRouter.get('/api/sanitaire/site/:code', async (req: Request, res:
     }
 
     const resolvedAgents = await resolveAgentsForDropdown(false, site.secteur);
-    const activeSeason = tourConfig.activeSeason || 'Hiver';
+    const activeSeason = resolveEffectiveSeason(tourConfig, isoDate);
     const orderMode = getOrderModeForSector(tourConfig, site.secteur);
 
     const todayPassages = passages.filter((p) => p.date === isoDate);
@@ -1931,7 +2005,7 @@ sanitairePublicRouter.post('/api/sanitaire/site/:code/submit', async (req: Reque
     const todayDirection = getDirectionForSectorDay(tourConfig, site.secteur, dayKey);
     const todayStartCode = getStartCodeForSectorDay(tourConfig, site.secteur, dayKey);
     const orderMode = getOrderModeForSector(tourConfig, site.secteur);
-    const activeSeason = tourConfig.activeSeason || 'Hiver';
+    const activeSeason = resolveEffectiveSeason(tourConfig, isoDate);
     const sectorActiveSites = sites.filter(
       (s) =>
         s.secteur === site.secteur &&
@@ -2025,7 +2099,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report-pdf', async (req: Request
       fetchAllAnomalies(requestedIso, requestedIso),
       loadTourConfig(),
     ]);
-    const saison = rawSaison === 'Été' || rawSaison === 'Hiver' ? rawSaison : tourConfig.activeSeason || 'Hiver';
+    const saison = rawSaison === 'Été' || rawSaison === 'Hiver' ? rawSaison : resolveEffectiveSeason(tourConfig, requestedIso);
 
     const secSites = sites.filter(
       (s) =>
@@ -2095,7 +2169,7 @@ sanitairePublicRouter.post('/api/sanitaire/tour/report', async (req: Request, re
       fetchAllAnomalies(isoDate, isoDate),
       loadTourConfig(),
     ]);
-    const saison = rawSaison === 'Été' || rawSaison === 'Hiver' ? rawSaison : tourConfig.activeSeason || 'Hiver';
+    const saison = rawSaison === 'Été' || rawSaison === 'Hiver' ? rawSaison : resolveEffectiveSeason(tourConfig, isoDate);
     const todayPassages = passages.filter((p) => p.date === isoDate);
     const ccList = parseInternalCcEmails(
       body.ccEmails !== undefined ? String(body.ccEmails) : tourConfig.internalReportEmails
