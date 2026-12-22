@@ -2,13 +2,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
 import {
+  AlertTriangle,
+  Ban,
   BookOpen,
   Camera,
   Check,
+  CheckCircle2,
   ChevronDown,
   Clock,
+  Copy,
   ExternalLink,
   FileSpreadsheet,
+  FileText,
   Globe,
   Link2,
   Loader2,
@@ -21,6 +26,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -50,6 +56,15 @@ import {
   translateFromFrench,
   updateSalarieFields,
 } from '@generated/server/accompagnement';
+import {
+  WHATSAPP_TEMPLATE_OPTIONS,
+  WhatsAppRecipientStatus,
+  WhatsAppSendResult,
+  fetchWhatsAppRecipientStatus,
+  formatRemainingWindowFr,
+  formatWhatsAppBridgeErrorFr,
+  sendWhatsAppViaBridge,
+} from '@generated/server/whatsappBridge';
 import { cn } from '@lib/utils';
 
 interface AccompagnementWhatsAppSpaceProps {
@@ -271,6 +286,18 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [sending, setSending] = useState<boolean>(false);
+
+  // Statut & envoi WhatsApp Cloud API (fenêtre 24h, STOP, liste blanche, template d'amorce)
+  const [waStatus, setWaStatus] = useState<WhatsAppRecipientStatus | null>(null);
+  const [waStatusLoading, setWaStatusLoading] = useState<boolean>(false);
+  const [waStatusError, setWaStatusError] = useState<{ title: string; detail: string; tone: 'danger' | 'warning' } | null>(null);
+  const [waTemplateId, setWaTemplateId] = useState<string>('hello_world__en_US');
+  const [waCustomTplName, setWaCustomTplName] = useState<string>('');
+  const [waCustomTplLang, setWaCustomTplLang] = useState<string>('fr');
+  const [sendingTemplate, setSendingTemplate] = useState<boolean>(false);
+  const [waApiError, setWaApiError] = useState<{ title: string; detail: string; tone: 'danger' | 'warning' } | null>(null);
+  const [waLastSuccess, setWaLastSuccess] = useState<WhatsAppSendResult | null>(null);
+  const [copiedWaId, setCopiedWaId] = useState<boolean>(false);
 
   // Création de modèle personnalisé partagé sur Monday
   const [showNewTplForm, setShowNewTplForm] = useState(false);
@@ -561,7 +588,212 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
     reader.readAsDataURL(file);
   };
 
-  // Enregistrement trace Monday + Ouverture WhatsApp directe (0 €)
+  const refreshWaStatus = async (rawPhone: string) => {
+    const digits = String(rawPhone || '').replace(/\D/g, '');
+    if (digits.length < 10) {
+      setWaStatus(null);
+      setWaStatusError(null);
+      setWaStatusLoading(false);
+      return;
+    }
+    setWaStatusLoading(true);
+    setWaStatusError(null);
+    try {
+      const st = await fetchWhatsAppRecipientStatus(rawPhone);
+      setWaStatus(st);
+    } catch (err) {
+      setWaStatus(null);
+      setWaStatusError(formatWhatsAppBridgeErrorFr(err));
+    } finally {
+      setWaStatusLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setWaApiError(null);
+    setWaLastSuccess(null);
+    const digits = String(editPhone || '').replace(/\D/g, '');
+    if (digits.length < 10) {
+      setWaStatus(null);
+      setWaStatusError(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refreshWaStatus(editPhone);
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [editPhone]);
+
+  const selectedWaTemplate = useMemo(
+    () => WHATSAPP_TEMPLATE_OPTIONS.find((t) => t.id === waTemplateId) || WHATSAPP_TEMPLATE_OPTIONS[0],
+    [waTemplateId]
+  );
+
+  // Envoi d'un modèle d'amorce (Template) via API Meta Cloud (pour ouvrir la fenêtre libre de 24 h)
+  const handleSendTemplateViaApi = async () => {
+    if (!selectedSalarie || !editPhone.trim()) {
+      toast.error('Sélectionnez un salarié avec un numéro de téléphone valide.');
+      return;
+    }
+    const tplName = selectedWaTemplate.isCustom ? waCustomTplName.trim() : selectedWaTemplate.name;
+    const tplLang = selectedWaTemplate.isCustom ? waCustomTplLang.trim() || 'fr' : selectedWaTemplate.languageCode;
+    if (!tplName) {
+      toast.error('Indiquez le nom exact du modèle Meta approuvé.');
+      return;
+    }
+
+    setSendingTemplate(true);
+    setWaApiError(null);
+    setWaLastSuccess(null);
+    try {
+      const res = await sendWhatsAppViaBridge({
+        to: editPhone.trim(),
+        type: 'template',
+        templateName: tplName,
+        languageCode: tplLang,
+        boardId: String(BOARD_ACCOMPAGNEMENTS_ID),
+      });
+      setWaLastSuccess(res);
+      toast.success(
+        res.dryRun
+          ? `Simulation DRY_RUN réussie (${res.messageId})`
+          : `Modèle « ${tplName} » envoyé sur WhatsApp (+${res.to}) !`
+      );
+    } catch (err) {
+      const formatted = formatWhatsAppBridgeErrorFr(err);
+      setWaApiError(formatted);
+      toast.error(formatted.title);
+      if ((err as any)?.statusCode === 409 || (err as any)?.statusCode === 422) {
+        void refreshWaStatus(editPhone);
+      }
+    } finally {
+      setSendingTemplate(false);
+    }
+  };
+
+  // Envoi direct en texte libre via API Meta Cloud (fenêtre 24h ouverte) + archivage automatique Monday
+  const handleSendWhatsAppApi = async () => {
+    if (!selectedSalarie) {
+      toast.error('Veuillez sélectionner un salarié.');
+      return;
+    }
+    if (!editPhone.trim()) {
+      toast.error('Numéro de téléphone manquant sur la fiche RH : cliquez sur « Modifier » pour le renseigner.');
+      setEditingContact(true);
+      return;
+    }
+    if (!syntheseFr.trim()) {
+      toast.error('Veuillez dicter ou saisir la synthèse de l’accompagnement.');
+      return;
+    }
+
+    setSending(true);
+    setWaApiError(null);
+    setWaLastSuccess(null);
+    try {
+      let effectiveTranslated = translatedText.trim();
+      if (editLangue !== 'Français' && !effectiveTranslated) {
+        try {
+          effectiveTranslated = await translateFromFrench(syntheseFr.trim(), editLangue);
+          setTranslatedText(effectiveTranslated);
+        } catch {
+          effectiveTranslated = syntheseFr.trim();
+        }
+      }
+
+      const msgParts: string[] = [];
+      const mainBody =
+        editLangue !== 'Français' && effectiveTranslated ? effectiveTranslated : syntheseFr.trim();
+      if (mainBody) msgParts.push(mainBody);
+      if (editLangue !== 'Français' && effectiveTranslated && includeBilingualFr && syntheseFr.trim()) {
+        msgParts.push(`\n— Version française —\n${syntheseFr.trim()}`);
+      }
+      if (resourceUrl.trim()) {
+        const cleanUrl = resourceUrl.trim().startsWith('http') ? resourceUrl.trim() : `https://${resourceUrl.trim()}`;
+        msgParts.push(`\nLien utile : ${cleanUrl}`);
+      }
+      msgParts.push(`\n— ${animatriceFull} • Groupe Facility`);
+      const fullText = msgParts.join('\n');
+
+      // 1. Envoi réel via Bridge Meta Cloud API AVANT de créer la ligne Monday (zéro trace orpheline si erreur)
+      const apiRes = await sendWhatsAppViaBridge({
+        to: editPhone.trim(),
+        type: 'text',
+        text: fullText,
+        boardId: String(BOARD_ACCOMPAGNEMENTS_ID),
+      });
+      setWaLastSuccess(apiRes);
+
+      if (editPhone.trim() !== selectedSalarie.phone || editLangue !== selectedSalarie.langue) {
+        await updateSalarieFields(selectedSalarie.id, { phone: editPhone, langue: editLangue });
+        setSalaries((prev) =>
+          prev.map((s) =>
+            s.id === selectedSalarie.id ? { ...s, phone: editPhone.trim(), langue: editLangue } : s
+          )
+        );
+      }
+
+      // 2. Archivage dans Monday (5108574626) si hors DRY_RUN — les webhooks Meta mettront à jour Reçu / Lu
+      if (!apiRes.dryRun) {
+        const { id, photoUrl } = await createAccompagnementRecord({
+          salarieName: selectedSalarie.name,
+          phone: editPhone.trim(),
+          date: dateAccomp,
+          animatrice: animatriceFull,
+          theme,
+          syntheseFr: syntheseFr.trim(),
+          messageTraduit: effectiveTranslated || syntheseFr.trim(),
+          langue: editLangue,
+          url: resourceUrl.trim(),
+          statut: 'Envoyé WhatsApp',
+          photoFile,
+        });
+
+        setRawBoardRecords((prev) => [
+          {
+            id,
+            title: `${selectedSalarie.name} — ${theme} (${dateAccomp})`,
+            salarie: selectedSalarie.name,
+            phone: editPhone.trim(),
+            date: dateAccomp,
+            animatrice: animatriceFull,
+            theme,
+            syntheseFr: syntheseFr.trim(),
+            messageTraduit: effectiveTranslated || syntheseFr.trim(),
+            langue: editLangue,
+            url: resourceUrl.trim(),
+            statut: 'Envoyé WhatsApp',
+            photoUrl: photoUrl || undefined,
+            photoName: photoFile?.name,
+          },
+          ...prev,
+        ]);
+      }
+
+      toast.success(
+        apiRes.dryRun
+          ? `Simulation DRY_RUN réussie (${apiRes.messageId})`
+          : editLangue !== 'Français'
+            ? `Traduit en ${editLangue}, envoyé via WhatsApp API et archivé sur Monday !`
+            : 'Message envoyé directement sur WhatsApp et archivé sur Monday !'
+      );
+      setSyntheseFr('');
+      setTranslatedText('');
+      setResourceUrl('');
+      handlePhotoChange(null);
+    } catch (err: any) {
+      const formatted = formatWhatsAppBridgeErrorFr(err);
+      setWaApiError(formatted);
+      toast.error(formatted.title);
+      if ((err as any)?.statusCode === 409 || (err as any)?.statusCode === 422) {
+        void refreshWaStatus(editPhone);
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  // Secours gratuit : Enregistrement trace Monday + Ouverture WhatsApp directe (wa.me)
   const handleSendWhatsApp = async () => {
     if (!selectedSalarie) {
       toast.error('Veuillez sélectionner un salarié.');
@@ -981,8 +1213,8 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-base font-extrabold sm:text-lg">Accompagnement Salariés &amp; WhatsApp</h3>
-              <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-bold">
-                0 € / mois • Pole RH
+              <span className="rounded-full bg-emerald-400/20 border border-emerald-300/40 px-2.5 py-0.5 text-[11px] font-bold text-emerald-100">
+                API Meta Cloud • Enchantement Salarié
               </span>
             </div>
             <p className="text-xs text-white/80">
@@ -1551,10 +1783,10 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                 </div>
               </div>
 
-              {/* Colonne droite : Fil des messages envoyés à ce salarié + Aperçu WhatsApp en direct */}
+              {/* Colonne droite : Fil des messages envoyés à ce salarié + Statut 24h + Envoi API Meta */}
               <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 lg:col-span-5">
                 <div className="flex flex-col gap-3 min-h-0">
-                  <div className="flex items-center justify-between rounded-xl bg-[#075E54] px-3.5 py-2.5 text-white">
+                  <div className="flex items-center justify-between gap-2 rounded-xl bg-[#075E54] px-3.5 py-2.5 text-white">
                     <div className="min-w-0">
                       <div className="truncate text-sm font-bold">
                         {selectedSalarie ? selectedSalarie.name : 'Aperçu WhatsApp'}
@@ -1564,22 +1796,98 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                         {selectedSalarieThread.length > 0 ? ` • ${selectedSalarieThread.length} envoyé(s)` : ''}
                       </div>
                     </div>
-                    <MessageCircle className="h-5 w-5 shrink-0 text-emerald-300" />
+                    <button
+                      type="button"
+                      disabled={waStatusLoading || !editPhone.trim()}
+                      onClick={() => void refreshWaStatus(editPhone)}
+                      title="Actualiser la fenêtre de 24 h et le statut STOP"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/15 px-2 py-1 text-[11px] font-bold text-white hover:bg-white/25 disabled:opacity-50"
+                    >
+                      <RefreshCw className={cn('h-3 w-3', waStatusLoading && 'animate-spin')} />
+                      <span>24h</span>
+                    </button>
                   </div>
 
+                  {/* Bandeau statut API WhatsApp en direct (Fenêtre 24h / STOP / Liste blanche) */}
+                  {waStatusLoading && (
+                    <div className="flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-bold text-sky-800">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                      <span>Vérification fenêtre 24 h &amp; statut opt-out...</span>
+                    </div>
+                  )}
+
+                  {!waStatusLoading && waStatusError && (
+                    <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-800">
+                      <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                      <div>
+                        <div className="font-extrabold">{waStatusError.title}</div>
+                        <div className="opacity-90">{waStatusError.detail}</div>
+                      </div>
+                    </div>
+                  )}
+
+                  {!waStatusLoading && waStatus && (
+                    <>
+                      {waStatus.optedOut ? (
+                        <div className="flex items-start gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-[11px] text-red-900">
+                          <Ban className="h-4 w-4 mt-0.5 shrink-0 text-red-600" />
+                          <div>
+                            <div className="font-extrabold">Envoi bloqué — Salarié désinscrit (STOP)</div>
+                            <div>Aucun message API WhatsApp autorisé pour ce numéro (RGPD).</div>
+                          </div>
+                        </div>
+                      ) : waStatus.allowlistActive && !waStatus.allowedByAllowlist ? (
+                        <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                          <ShieldAlert className="h-4 w-4 mt-0.5 shrink-0 text-amber-600" />
+                          <div>
+                            <div className="font-extrabold">Mode test sécurisé — Numéro hors liste blanche</div>
+                            <div>
+                              L’envoi API est verrouillé sur le numéro de test. Utilisez le lien secours <strong>wa.me</strong> ci-dessous pour les autres salariés.
+                            </div>
+                          </div>
+                        </div>
+                      ) : waStatus.windowOpen ? (
+                        <div className="flex items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900">
+                          <ShieldCheck className="h-4 w-4 mt-0.5 shrink-0 text-emerald-600" />
+                          <div>
+                            <div className="font-extrabold">
+                              Fenêtre libre 24 h ouverte ({formatRemainingWindowFr(waStatus.remainingMinutes)} restantes)
+                            </div>
+                            <div>Vous pouvez envoyer directement votre message libre via l’API Meta !</div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-[11px] text-amber-900">
+                          <Clock className="h-4 w-4 mt-0.5 shrink-0 text-amber-600" />
+                          <div>
+                            <div className="font-extrabold">Fenêtre 24 h fermée — Modèle d’amorce requis</div>
+                            <div>
+                              Envoyez d’abord le modèle d’amorce ci-dessous. Dès que le salarié répond sur WhatsApp, cliquez sur <strong>↻ 24h</strong> pour débloquer l’envoi libre.
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
                   {/* Historique des messages déjà envoyés à ce salarié */}
-                  <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                  <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
                     {selectedSalarieThread.map((msg) => (
                       <div
                         key={msg.id}
                         className="ml-auto max-w-[92%] rounded-xl rounded-tr-none border border-slate-200 bg-white p-2.5 text-xs text-slate-800 shadow-2xs"
                       >
-                        <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-bold text-slate-500">
+                        <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-bold text-slate-500">
                           <span className="inline-flex items-center gap-1">
                             <Clock className="h-2.5 w-2.5" />
                             {msg.date || '—'} • {msg.animatrice || 'Animatrice'}
                           </span>
-                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">{msg.theme}</span>
+                          <div className="flex items-center gap-1">
+                            <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">{msg.theme}</span>
+                            {msg.statut && (
+                              <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-700">{msg.statut}</span>
+                            )}
+                          </div>
                         </div>
                         <div className="whitespace-pre-wrap leading-relaxed">
                           {msg.messageTraduit || msg.syntheseFr}
@@ -1596,7 +1904,7 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                         finalWhatsAppMessage
                       ) : (
                         <span className="italic text-slate-500">
-                          Votre message d’accompagnement apparaîtra ici en direct avant ouverture de WhatsApp...
+                          Votre message d’accompagnement apparaîtra ici en direct avant envoi WhatsApp...
                         </span>
                       )}
                       {photoPreview && (
@@ -1608,15 +1916,127 @@ export default function AccompagnementWhatsAppSpace({ firstName }: Accompagnemen
                   </div>
                 </div>
 
+                {/* Erreur ou confirmation d'envoi API */}
+                {waApiError && (
+                  <div
+                    className={cn(
+                      'flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px]',
+                      waApiError.tone === 'warning'
+                        ? 'border-amber-300 bg-amber-50 text-amber-900'
+                        : 'border-red-300 bg-red-50 text-red-900'
+                    )}
+                  >
+                    <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                    <div>
+                      <div className="font-extrabold">{waApiError.title}</div>
+                      <div>{waApiError.detail}</div>
+                    </div>
+                  </div>
+                )}
+
+                {waLastSuccess && (
+                  <div className="space-y-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2.5 text-[11px] text-emerald-900">
+                    <div className="flex items-center gap-1.5 font-extrabold">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                      <span>
+                        {waLastSuccess.dryRun
+                          ? 'Simulation DRY_RUN réussie'
+                          : waLastSuccess.type === 'text'
+                            ? `Message libre envoyé (+${waLastSuccess.to}) !`
+                            : `Modèle « ${waLastSuccess.templateName} » envoyé (+${waLastSuccess.to}) !`}
+                      </span>
+                    </div>
+                    {waLastSuccess.messageId && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-2 py-1 font-mono text-[10px] text-emerald-800">
+                        <span className="truncate">ID : {waLastSuccess.messageId}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(waLastSuccess.messageId);
+                            setCopiedWaId(true);
+                            window.setTimeout(() => setCopiedWaId(false), 2000);
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 font-sans font-bold text-emerald-800 hover:bg-emerald-200"
+                        >
+                          {copiedWaId ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                          <span>{copiedWaId ? 'Copié' : 'Copier'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Zone d'actions : API Meta Cloud (selon fenêtre 24h) + Secours discret wa.me */}
                 <div className="space-y-2.5">
+                  {waStatus && !waStatus.optedOut && (!waStatus.allowlistActive || waStatus.allowedByAllowlist) && !waStatus.windowOpen && (
+                    <div className="space-y-2 rounded-xl border border-sky-200 bg-white p-3">
+                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#1B4565]">
+                        <FileText className="h-3.5 w-3.5 text-sky-600" />
+                        <span>Modèle d’amorce Meta (ouvre 24 h de messages libres)</span>
+                      </div>
+                      <PillSelect
+                        value={waTemplateId}
+                        onChange={setWaTemplateId}
+                        options={WHATSAPP_TEMPLATE_OPTIONS.map((t) => ({
+                          value: t.id,
+                          label: t.label,
+                        }))}
+                      />
+                      {selectedWaTemplate.isCustom && (
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <input
+                            type="text"
+                            value={waCustomTplName}
+                            onChange={(e) => setWaCustomTplName(e.target.value)}
+                            placeholder="Nom exact du template"
+                            className="sm:col-span-2 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-semibold"
+                          />
+                          <input
+                            type="text"
+                            value={waCustomTplLang}
+                            onChange={(e) => setWaCustomTplLang(e.target.value)}
+                            placeholder="Langue (fr)"
+                            className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-semibold"
+                          />
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        disabled={sendingTemplate || !selectedSalarie || !editPhone.trim()}
+                        onClick={() => void handleSendTemplateViaApi()}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0E7042] px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition-all hover:bg-[#0B5A35] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {sendingTemplate ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                        <span>
+                          {sendingTemplate
+                            ? 'Envoi du modèle...'
+                            : `Envoyer le modèle d’amorce (${selectedWaTemplate.isCustom ? waCustomTplName.trim() || 'personnalisé' : selectedWaTemplate.name})`}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                  {waStatus?.windowOpen && !waStatus.optedOut && (!waStatus.allowlistActive || waStatus.allowedByAllowlist) && (
+                    <button
+                      type="button"
+                      disabled={sending || !selectedSalarie || !editPhone.trim() || !syntheseFr.trim()}
+                      onClick={() => void handleSendWhatsAppApi()}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0E7042] px-4 py-3 text-sm font-extrabold text-white shadow-md transition-all hover:bg-[#0B5A35] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                      <span>{sending ? 'Envoi via WhatsApp API...' : 'Envoyer directement via WhatsApp API'}</span>
+                    </button>
+                  )}
+
+                  {/* Lien / bouton secondaire discret wa.me (secours gratuit & continuité hors liste blanche) */}
                   <button
                     type="button"
                     disabled={sending || !selectedSalarie || !editPhone.trim() || !syntheseFr.trim()}
                     onClick={() => void handleSendWhatsApp()}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 py-3 text-sm font-extrabold text-white shadow-md transition-all hover:bg-[#1FB858] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
-                    <span>{sending ? 'Enregistrement Monday...' : 'Enregistrer & Ouvrir WhatsApp'}</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Enregistrer &amp; Ouvrir dans WhatsApp (wa.me — secours)</span>
                   </button>
                 </div>
               </div>

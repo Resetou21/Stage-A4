@@ -95,12 +95,16 @@ export interface ParsedExcelSalarie {
 }
 
 export function normalizePhoneForWhatsApp(raw: string): string {
-  const cleaned = String(raw || '').replace(/[^\d+]/g, '');
-  if (!cleaned) return '';
-  if (cleaned.startsWith('+')) return cleaned.slice(1);
-  if (cleaned.startsWith('00')) return cleaned.slice(2);
-  if (cleaned.startsWith('0') && cleaned.length === 10) return `33${cleaned.slice(1)}`;
-  return cleaned;
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  let clean = trimmed.replace(/[^\d+]/g, '');
+  if (!clean) return '';
+  if (clean.startsWith('+')) clean = clean.slice(1).replace(/\D/g, '');
+  else if (clean.startsWith('00')) clean = clean.slice(2).replace(/\D/g, '');
+  else clean = clean.replace(/\D/g, '');
+  if (/^330[1-9]\d{8}$/.test(clean)) return `33${clean.slice(3)}`;
+  if (/^0[1-9]\d{8}$/.test(clean)) return `33${clean.slice(1)}`;
+  return clean;
 }
 
 export function formatPhoneDisplay(raw: string): string {
