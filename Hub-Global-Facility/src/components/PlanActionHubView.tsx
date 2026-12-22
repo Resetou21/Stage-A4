@@ -1889,7 +1889,24 @@ export default function PlanActionHubView({
               </span>
             )}
 
-            {!item.isOverdue && !beforeNextPoint && item.echeance && (
+            {item.isDone && item.dateCloture ? (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                  backgroundColor: '#ECFDF5',
+                  border: '1px solid #A7F3D0',
+                  color: '#047857',
+                  fontWeight: 700,
+                }}
+              >
+                <Calendar size={11} />
+                Fait le {formatShortFrDate(item.dateCloture)}
+              </span>
+            ) : !item.isOverdue && !beforeNextPoint && item.echeance ? (
               <span
                 style={{
                   display: 'inline-flex',
@@ -1900,11 +1917,9 @@ export default function PlanActionHubView({
                 }}
               >
                 <Calendar size={11} />
-                {item.isDone && item.dateCloture
-                  ? `Fait le ${formatShortFrDate(item.dateCloture)}`
-                  : formatShortFrDate(item.echeance)}
+                {formatShortFrDate(item.echeance)}
               </span>
-            )}
+            ) : null}
 
             {showOwners && (
               <span

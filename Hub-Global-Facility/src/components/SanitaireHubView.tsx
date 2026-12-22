@@ -1039,7 +1039,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     setFormName(site.name);
     setFormSecteur(site.secteur);
     setFormOrdre(String(site.ordre));
-    setFormStatut(site.statut);
+    setFormStatut(site.statut === 'Actif' ? 'Actif' : 'En pause');
     setFormSaison(site.saison);
     setFormPassagesJour(site.passagesJourLabel);
     setFormCreneau(site.creneau);
@@ -2326,9 +2326,19 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', paddingTop: '8px', borderTop: '1px solid #F1F5F9', flexWrap: 'wrap' }}>
-                      <div style={{ display: 'flex', gap: '4px' }}>
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          padding: '2px',
+                          borderRadius: '10px',
+                          background: '#F1F5F9',
+                          border: '1px solid #E2E8F0',
+                          gap: '2px',
+                        }}
+                      >
                         {STATUT_SITE_OPTIONS.map((st) => {
-                          const act = s.statut === st;
+                          const effectiveStatut = s.statut === 'Actif' ? 'Actif' : 'En pause';
+                          const act = effectiveStatut === st;
                           return (
                             <button
                               key={st}
@@ -2336,21 +2346,19 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                               disabled={isSavingStatut}
                               onClick={() => void handleQuickStatutToggle(s, st)}
                               style={{
-                                fontSize: '10.5px',
+                                fontSize: '11px',
                                 fontWeight: 800,
-                                padding: '4px 8px',
+                                padding: '4px 10px',
                                 borderRadius: '8px',
                                 cursor: isSavingStatut ? 'wait' : 'pointer',
                                 transition: 'all 0.16s ease',
                                 opacity: isSavingStatut && !act ? 0.55 : 1,
-                                border: act ? 'none' : '1px solid #E2E8F0',
+                                border: 'none',
                                 background: act
                                   ? st === 'Actif'
                                     ? '#059669'
-                                    : st === 'En travaux'
-                                      ? '#D97706'
-                                      : '#64748B'
-                                  : '#F8FAFC',
+                                    : '#64748B'
+                                  : 'transparent',
                                 color: act ? '#FFFFFF' : '#64748B',
                                 boxShadow: act ? '0 2px 6px rgba(15,23,42,0.14)' : 'none',
                               }}
@@ -2720,8 +2728,34 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             Note : {a.commentaire}
                           </div>
                         )}
-                        <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px' }}>
-                          📅 {a.date} à {a.heure} · Agent : <strong>{a.salarie || '—'}</strong>
+                        <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+                          <span>
+                            📅 Signalé le{' '}
+                            <strong>
+                              {/^\d{4}-\d{2}-\d{2}$/.test(a.date)
+                                ? `${a.date.slice(8, 10)}/${a.date.slice(5, 7)}/${a.date.slice(0, 4)}`
+                                : a.date || '—'}
+                            </strong>
+                            {a.heure ? ` à ${a.heure}` : ''} · Agent : <strong>{a.salarie || '—'}</strong>
+                          </span>
+                          {a.statut === 'Résolu' && a.resolvedAt && (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                background: '#ECFDF5',
+                                border: '1px solid #A7F3D0',
+                                color: '#047857',
+                                fontWeight: 800,
+                                fontSize: '11px',
+                              }}
+                            >
+                              ✅ Résolu le {a.resolvedAt}
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -2741,44 +2775,55 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             }}
                           />
                         )}
-                        <span
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            padding: '5px 11px',
-                            borderRadius: '999px',
-                            fontSize: '12px',
-                            fontWeight: 800,
-                            background:
-                              a.statut === 'Résolu'
-                                ? '#ECFDF5'
-                                : a.statut === 'Client prévenu'
-                                  ? '#EFF6FF'
-                                  : a.statut === 'En cours'
-                                    ? '#FFFBEB'
-                                    : '#FEF2F2',
-                            border: `1px solid ${
-                              a.statut === 'Résolu'
-                                ? '#A7F3D0'
-                                : a.statut === 'Client prévenu'
-                                  ? '#BFDBFE'
-                                  : a.statut === 'En cours'
-                                    ? '#FDE68A'
-                                    : '#FECACA'
-                            }`,
-                            color:
-                              a.statut === 'Résolu'
-                                ? '#047857'
-                                : a.statut === 'Client prévenu'
-                                  ? '#1D4ED8'
-                                  : a.statut === 'En cours'
-                                    ? '#B45309'
-                                    : '#B91C1C',
-                          }}
-                        >
-                          {a.statut}
-                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px' }}>
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              padding: '5px 11px',
+                              borderRadius: '999px',
+                              fontSize: '12px',
+                              fontWeight: 800,
+                              background:
+                                a.statut === 'Résolu'
+                                  ? '#ECFDF5'
+                                  : a.statut === 'Client prévenu'
+                                    ? '#EFF6FF'
+                                    : a.statut === 'En cours'
+                                      ? '#FFFBEB'
+                                      : '#FEF2F2',
+                              border: `1px solid ${
+                                a.statut === 'Résolu'
+                                  ? '#A7F3D0'
+                                  : a.statut === 'Client prévenu'
+                                    ? '#BFDBFE'
+                                    : a.statut === 'En cours'
+                                      ? '#FDE68A'
+                                      : '#FECACA'
+                              }`,
+                              color:
+                                a.statut === 'Résolu'
+                                  ? '#047857'
+                                  : a.statut === 'Client prévenu'
+                                    ? '#1D4ED8'
+                                    : a.statut === 'En cours'
+                                      ? '#B45309'
+                                      : '#B91C1C',
+                            }}
+                          >
+                            {a.statut === 'Résolu' ? '✓ Résolu' : a.statut}
+                          </span>
+                          {a.statut === 'Résolu' && a.resolvedAt ? (
+                            <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#059669' }}>
+                              le {a.resolvedAt}
+                            </span>
+                          ) : a.statut !== 'Nouveau' && a.statusChangedAt ? (
+                            <span style={{ fontSize: '10.5px', fontWeight: 600, color: '#64748B' }}>
+                              MàJ le {a.statusChangedAt}
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -3901,7 +3946,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             )}
                           </div>
                           <div style={{ fontSize: '12px', color: '#475569', marginTop: '5px', lineHeight: 1.4 }}>
-                            L’appli indique automatiquement le prochain sanitaire selon votre ordre <strong>#1 ➔ #2 ➔ #3</strong> (avec réglages par jour ci-dessous).
+                            L’appli suggère automatiquement le prochain sanitaire <strong>#1 ➔ #2 ➔ #3</strong> (sans jamais bloquer l’agent s’il choisit un autre ordre).
                           </div>
                         </button>
                       </div>

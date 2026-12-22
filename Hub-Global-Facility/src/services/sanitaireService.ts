@@ -66,7 +66,7 @@ export const SECTEUR_OPTIONS = [
   'St-Malo-de-Guersac',
 ] as const;
 
-export const STATUT_SITE_OPTIONS = ['Actif', 'En travaux', 'En pause'] as const;
+export const STATUT_SITE_OPTIONS = ['Actif', 'En pause'] as const;
 export const SAISON_SITE_OPTIONS = ["Toute l'année", 'Été uniquement', 'Hiver uniquement'] as const;
 export const PASSAGES_JOUR_OPTIONS = ['1 passage', '2 passages', '3 passages'] as const;
 export const CRENEAU_OPTIONS = ['Matin', 'Matin + Après-midi', 'Après-midi'] as const;
@@ -126,6 +126,8 @@ export interface SanitaireAnomaly {
   salarie: string;
   commentaire: string;
   photoUrl: string;
+  statusChangedAt?: string;
+  resolvedAt?: string;
 }
 
 export interface SanitaireDashboardData {
@@ -186,6 +188,7 @@ async function fetchBoardItemsAll(monday: any, boardId: number): Promise<any[]> 
             items {
               id
               name
+              updated_at
               assets { id public_url name }
               column_values { id text value }
             }
@@ -198,6 +201,7 @@ async function fetchBoardItemsAll(monday: any, boardId: number): Promise<any[]> 
               items {
                 id
                 name
+                updated_at
                 assets { id public_url name }
                 column_values { id text value }
               }
@@ -216,6 +220,38 @@ async function fetchBoardItemsAll(monday: any, boardId: number): Promise<any[]> 
   }
 
   return all;
+}
+
+function formatIsoParisDateTime(rawIso?: string | null): string {
+  if (!rawIso) return '';
+  const d = new Date(rawIso);
+  if (Number.isNaN(d.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('fr-FR', {
+    timeZone: 'Europe/Paris',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+  return `${get('day')}/${get('month')}/${get('year')} à ${get('hour')}:${get('minute')}`;
+}
+
+function extractStatusChangedIso(it: any, colId: string): string {
+  const cv = (it?.column_values || []).find((c: any) => c.id === colId);
+  if (cv?.value) {
+    try {
+      const parsed = typeof cv.value === 'string' ? JSON.parse(cv.value) : cv.value;
+      if (parsed && typeof parsed.changed_at === 'string' && parsed.changed_at.trim()) {
+        return parsed.changed_at.trim();
+      }
+    } catch {
+      // ignore malformed value JSON
+    }
+  }
+  return typeof it?.updated_at === 'string' ? it.updated_at.trim() : '';
 }
 
 function mapColMap(it: any): Map<string, string> {
@@ -292,6 +328,9 @@ export async function fetchSanitaireDashboardData(monday: any): Promise<Sanitair
     .map((it) => {
       const m = mapColMap(it);
       const photoUrl = it?.assets?.[0]?.public_url || '';
+      const statut = m.get(ANOMALY_COL.statut) || 'Nouveau';
+      const changedIso = extractStatusChangedIso(it, ANOMALY_COL.statut);
+      const statusChangedAt = formatIsoParisDateTime(changedIso);
       return {
         id: String(it.id),
         name: String(it.name || ''),
@@ -300,12 +339,14 @@ export async function fetchSanitaireDashboardData(monday: any): Promise<Sanitair
         secteur: m.get(ANOMALY_COL.secteur) || '',
         type: m.get(ANOMALY_COL.type) || 'Anomalie',
         detail: m.get(ANOMALY_COL.detail) || '',
-        statut: m.get(ANOMALY_COL.statut) || 'Nouveau',
+        statut,
         date: m.get(ANOMALY_COL.date) || '',
         heure: m.get(ANOMALY_COL.heure) || '',
         salarie: m.get(ANOMALY_COL.salarie) || '',
         commentaire: m.get(ANOMALY_COL.commentaire) || '',
         photoUrl,
+        statusChangedAt: statusChangedAt || undefined,
+        resolvedAt: statut === 'Résolu' && statusChangedAt ? statusChangedAt : undefined,
       };
     })
     .sort((a, b) => `${b.date} ${b.heure}`.localeCompare(`${a.date} ${a.heure}`));

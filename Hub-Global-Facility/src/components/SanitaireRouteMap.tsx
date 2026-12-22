@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, Flag, Play, RotateCcw, Shuffle, Smartphone, Sparkles, Wrench, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Flag, Pause, Play, RotateCcw, Shuffle, Smartphone, Sparkles, X } from 'lucide-react';
 import { SanitairePassage, SanitaireSite, TourDirection, TourOrderMode } from '../services/sanitaireService';
 
 interface SanitaireRouteMapProps {
@@ -414,7 +414,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                     boxShadow: `0 0 0 4px ${isDone ? 'rgba(16,185,129,0.16)' : 'rgba(57,169,220,0.16)'}`,
                   }}
                 >
-                  {isPaused ? <Wrench size={17} /> : isDone ? <Check size={20} strokeWidth={3} /> : '🚾'}
+                  {isPaused ? <Pause size={17} /> : isDone ? <Check size={20} strokeWidth={3} /> : '🚾'}
                 </div>
                 <div style={{ fontSize: '13px', fontWeight: 900, color: '#1B4565', lineHeight: 1.25 }}>
                   {s.name}
@@ -422,6 +422,11 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                 <div style={{ fontSize: '11px', fontWeight: 700, color: '#64748B' }}>
                   {s.code} · {s.passagesJourLabel}/j
                 </div>
+                {isPaused && (
+                  <span style={{ fontSize: '10px', fontWeight: 800, padding: '2px 8px', borderRadius: '999px', background: '#F1F5F9', color: '#64748B', border: '1px solid #CBD5E1' }}>
+                    ⏸ En pause
+                  </span>
+                )}
                 {isSim && !isPaused && (
                   <span
                     style={{
@@ -670,11 +675,6 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
               <Smartphone size={12} /> Aperçu mobile
             </a>
           )}
-          {variant === 'config' && !isSim && onSelectStartCode && (
-            <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748B' }}>
-              Cliquez sur un cercle pour définir le 🏁 départ
-            </span>
-          )}
         </div>
       </div>
 
@@ -907,7 +907,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                 title={
                   isSim
                     ? isPaused
-                      ? 'Sanitaire en pause / travaux'
+                      ? 'Sanitaire en pause'
                       : `Cliquer pour simuler un passage sur « ${s.name} »`
                     : variant === 'config'
                       ? isCustomStart
@@ -942,7 +942,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                 }}
               >
                 {isPaused ? (
-                  <Wrench size={isCompact ? 15 : 17} />
+                  <Pause size={isCompact ? 15 : 17} />
                 ) : isDone ? (
                   <Check size={isCompact ? 18 : 22} strokeWidth={3} />
                 ) : isFirst ? (
@@ -1003,7 +1003,7 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                     >
                       {s.name}
                     </span>
-                    {isFirst && (
+                    {isFirst && !isPaused && (
                       <span
                         style={{
                           fontSize: '9.5px',
@@ -1016,6 +1016,21 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
                         }}
                       >
                         🏁 Départ
+                      </span>
+                    )}
+                    {isPaused && (
+                      <span
+                        style={{
+                          fontSize: '9.5px',
+                          fontWeight: 800,
+                          padding: '1px 6px',
+                          borderRadius: '999px',
+                          background: '#F1F5F9',
+                          border: '1px solid #CBD5E1',
+                          color: '#64748B',
+                        }}
+                      >
+                        ⏸ En pause
                       </span>
                     )}
                     {isNext && (
@@ -1143,6 +1158,27 @@ export const SanitaireRouteMap: React.FC<SanitaireRouteMapProps> = ({
           );
         })}
       </div>
+
+      {variant === 'config' && !isSim && onSelectStartCode && (
+        <div
+          style={{
+            marginTop: '10px',
+            paddingTop: '8px',
+            borderTop: '1px dashed #CBD5E1',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '6px',
+            fontSize: '11.5px',
+            color: '#64748B',
+            fontWeight: 700,
+          }}
+        >
+          <span>💡 Cliquez sur un cercle numéroté pour définir le 🏁 sanitaire de départ ({dayLabel || 'ce jour'}).</span>
+          <span>Utilisez ↑ / ↓ pour ajuster l’ordre.</span>
+        </div>
+      )}
     </div>
   );
 };
