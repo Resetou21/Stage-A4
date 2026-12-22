@@ -8,6 +8,7 @@ import { createApp } from '../src/index';
 import { buildPlanActionRecapHtml } from '../src/routes/planActionRecap';
 import { isNonTranslatableSegment, translateBatchTexts } from '../src/routes/baseDocNotify';
 import { getMarketInfoForSectorDay, matchesSiteCreneau } from '../src/routes/sanitairePublic';
+import { clearSecretCacheForTests } from '../src/config/secrets';
 import { isAllowedFacilityOrigin, createRateLimiter } from '../src/middleware/security';
 import { analyzeEmailTags } from '../src/routes/chantiersEmailSanitizer';
 import {
@@ -642,4 +643,79 @@ test('Sanitaire V2 helpers match market days and Matin / Après-midi creneaux ac
   assert.equal(matchesSiteCreneau('Matin', 'Après-midi'), false);
   assert.equal(matchesSiteCreneau('Matin', 'all'), true);
   assert.equal(matchesSiteCreneau('Après-midi', ''), true);
+});
+
+test('WhatsApp webhook validates GET hub.challenge and POST HMAC-SHA256 on exact rawBody bytes', async () => {
+  const prevAppSecret = process.env.WHATSAPP_APP_SECRET;
+  const prevVerify = process.env.WHATSAPP_VERIFY_TOKEN;
+  clearSecretCacheForTests();
+  process.env.WHATSAPP_APP_SECRET = 'meta_rawbody_secret_test';
+  process.env.WHATSAPP_VERIFY_TOKEN = 'verify_tok_test_123456';
+
+  const app = createApp();
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. GET handshake hub.challenge
+    const okGet = await fetch(
+      `${base}/whatsapp-webhook?hub.mode=subscribe&hub.verify_token=verify_tok_test_123456&hub.challenge=987654321`
+    );
+    assert.equal(okGet.status, 200);
+    assert.equal(await okGet.text(), '987654321');
+
+    const badGet = await fetch(
+      `${base}/whatsapp-webhook?hub.mode=subscribe&hub.verify_token=wrong_token&hub.challenge=987654321`
+    );
+    assert.equal(badGet.status, 403);
+
+    // 2. POST HMAC-SHA256 sur rawBody exact (espaces & UTF-8 préservés != JSON.stringify)
+    const rawBodyPretty = '{  "object": "whatsapp_business_account",   "entry": [] }\n';
+    const sigOnRaw = crypto
+      .createHmac('sha256', 'meta_rawbody_secret_test')
+      .update(Buffer.from(rawBodyPretty, 'utf8'))
+      .digest('hex');
+    const sigOnCompact = crypto
+      .createHmac('sha256', 'meta_rawbody_secret_test')
+      .update(JSON.stringify(JSON.parse(rawBodyPretty)))
+      .digest('hex');
+    assert.notEqual(sigOnRaw, sigOnCompact);
+
+    const rejectCompact = await fetch(`${base}/whatsapp-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Hub-Signature-256': `sha256=${sigOnCompact}`,
+      },
+      body: rawBodyPretty,
+    });
+    assert.equal(rejectCompact.status, 403, 'Signature computed on re-serialized JSON must fail');
+
+    const acceptRaw = await fetch(`${base}/whatsapp-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Hub-Signature-256': `sha256=${sigOnRaw}`,
+      },
+      body: rawBodyPretty,
+    });
+    assert.equal(acceptRaw.status, 200, 'Signature computed on exact rawBody bytes must succeed');
+
+    // 3. /whatsapp/health reports appSecretHmac: true without leaking secret
+    const healthResp = await fetch(`${base}/whatsapp/health`);
+    const healthJson = (await healthResp.json()) as any;
+    assert.equal(healthJson.configured.appSecretHmac, true);
+    assert.ok(!JSON.stringify(healthJson).includes('meta_rawbody_secret_test'));
+  } finally {
+    server.close();
+    clearSecretCacheForTests();
+    if (prevAppSecret === undefined) delete process.env.WHATSAPP_APP_SECRET;
+    else process.env.WHATSAPP_APP_SECRET = prevAppSecret;
+    if (prevVerify === undefined) delete process.env.WHATSAPP_VERIFY_TOKEN;
+    else process.env.WHATSAPP_VERIFY_TOKEN = prevVerify;
+  }
 });

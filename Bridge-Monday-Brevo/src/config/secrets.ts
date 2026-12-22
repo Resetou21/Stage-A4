@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { SecretsManager } from '@mondaycom/apps-sdk';
+import { EnvironmentVariablesManager, SecretsManager } from '@mondaycom/apps-sdk';
 
 export type SecretName =
   | 'BREVO_API_KEY'
@@ -15,8 +15,11 @@ export type SecretName =
   | 'BRIDGE_STRICT_JWT'
   | 'EXTRA_ALLOWED_ORIGINS';
 
+const SECRET_CACHE_TTL_MS = 60_000;
+
 let secretsManagerInstance: SecretsManager | null = null;
-const memoryCache = new Map<SecretName, string>();
+let envManagerInstance: EnvironmentVariablesManager | null = null;
+const memoryCache = new Map<SecretName, { value: string; expiresAt: number }>();
 
 function getSecretsManager(): SecretsManager | null {
   if (secretsManagerInstance) return secretsManagerInstance;
@@ -28,25 +31,57 @@ function getSecretsManager(): SecretsManager | null {
   }
 }
 
+function getEnvManager(): EnvironmentVariablesManager | null {
+  if (envManagerInstance) return envManagerInstance;
+  try {
+    envManagerInstance = new EnvironmentVariablesManager();
+    return envManagerInstance;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Lit un secret via SecretsManager (@mondaycom/apps-sdk) sur Monday Code,
- * avec fallback automatique sur process.env pour les tests locaux.
+ * Lit un secret sur Monday Code en vérifiant successivement :
+ * 1. SecretsManager (/secrets-v2 — onglet Secrets Monday Code)
+ * 2. EnvironmentVariablesManager (/secrets — onglet Environment Variables / code:env)
+ * 3. process.env (fichier .env en local)
+ *
+ * Utilise un cache TTL court (60s) + relecture fraîche (`invalidate: true`) à l'expiration
+ * afin qu'un secret ajouté ou tourné soit pris en compte proprement.
  */
 export function getSecret(name: SecretName): string {
+  const now = Date.now();
   const cached = memoryCache.get(name);
-  if (cached) return cached;
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
+  }
 
   let value: string | undefined;
 
-  const manager = getSecretsManager();
-  if (manager) {
+  const secretMgr = getSecretsManager();
+  if (secretMgr) {
     try {
-      const fromSdk = manager.get(name, { invalidate: false });
-      if (typeof fromSdk === 'string' && fromSdk.trim().length > 0) {
-        value = fromSdk.trim();
+      const fromSecrets = secretMgr.get(name, { invalidate: true });
+      if (typeof fromSecrets === 'string' && fromSecrets.trim().length > 0) {
+        value = fromSecrets.trim();
       }
     } catch {
-      // Hors environnement Monday Code : bascule silencieuse vers process.env
+      // Hors environnement Monday Code : bascule silencieuse
+    }
+  }
+
+  if (!value) {
+    const envMgr = getEnvManager();
+    if (envMgr) {
+      try {
+        const fromEnvMgr = envMgr.get(name, { invalidate: true });
+        if (typeof fromEnvMgr === 'string' && fromEnvMgr.trim().length > 0) {
+          value = fromEnvMgr.trim();
+        }
+      } catch {
+        // Hors environnement Monday Code : bascule silencieuse
+      }
     }
   }
 
@@ -58,10 +93,11 @@ export function getSecret(name: SecretName): string {
   }
 
   if (!value) {
+    memoryCache.delete(name);
     throw new Error(`Secret manquant : ${name}`);
   }
 
-  memoryCache.set(name, value);
+  memoryCache.set(name, { value, expiresAt: now + SECRET_CACHE_TTL_MS });
   return value;
 }
 
@@ -71,4 +107,8 @@ export function getOptionalSecret(name: SecretName): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+export function clearSecretCacheForTests(): void {
+  memoryCache.clear();
 }
