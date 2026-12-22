@@ -735,20 +735,40 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     }
   };
 
-  const handleMoveSiteOrder = async (sectorSites: SanitaireSite[], index: number, delta: -1 | 1) => {
+  const handleMoveSiteOrder = async (
+    sectorSites: SanitaireSite[],
+    index: number,
+    delta: -1 | 1,
+    opts?: { activeStartCode?: string; onAdjustStartCode?: (newStartCode: string) => void }
+  ) => {
     const targetIdx = index + delta;
     if (targetIdx < 0 || targetIdx >= sectorSites.length) return;
     const a = sectorSites[index];
     const b = sectorSites[targetIdx];
-    const ordA = b.ordre === a.ordre ? index + 1 + delta : b.ordre;
-    const ordB = b.ordre === a.ordre ? index + 1 : a.ordre;
     setReorderingId(a.id);
     try {
-      await Promise.all([
-        updateSanitaireSite(monday, a.id, { ordre: ordA }),
-        updateSanitaireSite(monday, b.id, { ordre: ordB }),
-      ]);
-      showToast('ok', `Ordre mis à jour : ${a.name} ➔ #${ordA}`);
+      // Si deux sanitaires partagent le même numéro d'ordre, on réindexe proprement tout le secteur
+      if (a.ordre === b.ordre) {
+        const reordered = [...sectorSites];
+        reordered[index] = b;
+        reordered[targetIdx] = a;
+        await Promise.all(
+          reordered.map((st, idx) => updateSanitaireSite(monday, st.id, { ordre: idx + 1 }))
+        );
+      } else {
+        await Promise.all([
+          updateSanitaireSite(monday, a.id, { ordre: b.ordre }),
+          updateSanitaireSite(monday, b.id, { ordre: a.ordre }),
+        ]);
+      }
+
+      // Si un départ personnalisé est actif et que l'étape #1 a changé de place, on recale le départ sur le nouveau #1
+      if (opts?.activeStartCode && opts.onAdjustStartCode && (index === 0 || targetIdx === 0)) {
+        const nextFirst = index === 0 ? b : a;
+        opts.onAdjustStartCode(nextFirst.code);
+      }
+
+      showToast('ok', `Ordre mis à jour : ${a.name}`);
       await loadData(true);
     } catch (err: any) {
       showToast('err', err?.message || 'Erreur lors du réordonnancement.');
@@ -1892,7 +1912,12 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             onToggleOrderMode={(nextMode) => handleLiveToggleOrderMode(sec, nextMode)}
                             onToggleDirection={() => handleLiveToggleTodayDirection(sec)}
                             onSelectStartCode={(code) => handleLiveSelectTodayStartCode(sec, code)}
-                            onMoveSite={(idx, delta) => void handleMoveSiteOrder(secList, idx, delta)}
+                            onMoveSite={(idx, delta) =>
+                              void handleMoveSiteOrder(secList, idx, delta, {
+                                activeStartCode: secStart,
+                                onAdjustStartCode: (newCode) => handleLiveSelectTodayStartCode(sec, newCode),
+                              })
+                            }
                             reorderingId={reorderingId}
                             savingLiveConfig={savingLiveRouteSec === sec}
                             passagesByCode={todayPassagesByCode}
@@ -4130,7 +4155,12 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                         mobileTestUrl={`${SANITAIRE_BRIDGE_BASE}/sanitaire?secteur=${encodeURIComponent(activeSec)}`}
                         onToggleDirection={() => toggleSectorDayDir(activeSec, toursPreviewDay)}
                         onSelectStartCode={(code) => setSectorDayStart(activeSec, toursPreviewDay, code)}
-                        onMoveSite={(idx, delta) => void handleMoveSiteOrder(previewOrdered, idx, delta)}
+                        onMoveSite={(idx, delta) =>
+                          void handleMoveSiteOrder(previewOrdered, idx, delta, {
+                            activeStartCode: prevStart,
+                            onAdjustStartCode: (newCode) => setSectorDayStart(activeSec, toursPreviewDay, newCode),
+                          })
+                        }
                         reorderingId={reorderingId}
                       />
                       </>
@@ -4352,12 +4382,28 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             { value: '11', label: 'Novembre' },
                             { value: '12', label: 'Décembre' },
                           ];
-                          const DAYS_NUM = Array.from({ length: 31 }, (_, i) => {
-                            const v = String(i + 1).padStart(2, '0');
-                            return { value: v, label: i === 0 ? '1er' : String(i + 1) };
-                          });
-                          const [sMonth, sDay] = (draftSummerStart || '04-01').split('-');
-                          const [eMonth, eDay] = (draftSummerEnd || '09-30').split('-');
+                          const MAX_DAYS_BY_MONTH: Record<string, number> = {
+                            '01': 31, '02': 28, '03': 31, '04': 30, '05': 31, '06': 30,
+                            '07': 31, '08': 31, '09': 30, '10': 31, '11': 30, '12': 31,
+                          };
+                          const makeDayOptions = (month: string) => {
+                            const maxD = MAX_DAYS_BY_MONTH[month] || 31;
+                            return Array.from({ length: maxD }, (_, i) => {
+                              const v = String(i + 1).padStart(2, '0');
+                              return { value: v, label: i === 0 ? '1er' : String(i + 1) };
+                            });
+                          };
+                          const clampDay = (month: string, day: string) => {
+                            const maxD = MAX_DAYS_BY_MONTH[month] || 31;
+                            const n = Math.min(maxD, Math.max(1, Number(day) || 1));
+                            return String(n).padStart(2, '0');
+                          };
+                          const [sMonthRaw, sDayRaw] = (draftSummerStart || '04-01').split('-');
+                          const [eMonthRaw, eDayRaw] = (draftSummerEnd || '09-30').split('-');
+                          const sMonth = sMonthRaw || '04';
+                          const sDay = clampDay(sMonth, sDayRaw || '01');
+                          const eMonth = eMonthRaw || '09';
+                          const eDay = clampDay(eMonth, eDayRaw || '30');
                           return (
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
                               <div>
@@ -4366,17 +4412,17 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                                 </label>
                                 <div style={{ display: 'flex', gap: '6px' }}>
                                   <FacilitySelect
-                                    value={sDay || '01'}
-                                    onChange={(d) => setDraftSummerStart(`${sMonth || '04'}-${d}`)}
-                                    options={DAYS_NUM}
+                                    value={sDay}
+                                    onChange={(d) => setDraftSummerStart(`${sMonth}-${clampDay(sMonth, d)}`)}
+                                    options={makeDayOptions(sMonth)}
                                     compact
                                     usePortal
                                     minWidth="74px"
                                   />
                                   <div style={{ flex: 1 }}>
                                     <FacilitySelect
-                                      value={sMonth || '04'}
-                                      onChange={(m) => setDraftSummerStart(`${m}-${sDay || '01'}`)}
+                                      value={sMonth}
+                                      onChange={(m) => setDraftSummerStart(`${m}-${clampDay(m, sDay)}`)}
                                       options={MONTHS_FR}
                                       compact
                                       usePortal
@@ -4391,17 +4437,17 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                                 </label>
                                 <div style={{ display: 'flex', gap: '6px' }}>
                                   <FacilitySelect
-                                    value={eDay || '30'}
-                                    onChange={(d) => setDraftSummerEnd(`${eMonth || '09'}-${d}`)}
-                                    options={DAYS_NUM}
+                                    value={eDay}
+                                    onChange={(d) => setDraftSummerEnd(`${eMonth}-${clampDay(eMonth, d)}`)}
+                                    options={makeDayOptions(eMonth)}
                                     compact
                                     usePortal
                                     minWidth="74px"
                                   />
                                   <div style={{ flex: 1 }}>
                                     <FacilitySelect
-                                      value={eMonth || '09'}
-                                      onChange={(m) => setDraftSummerEnd(`${m}-${eDay || '30'}`)}
+                                      value={eMonth}
+                                      onChange={(m) => setDraftSummerEnd(`${m}-${clampDay(m, eDay)}`)}
                                       options={MONTHS_FR}
                                       compact
                                       usePortal
