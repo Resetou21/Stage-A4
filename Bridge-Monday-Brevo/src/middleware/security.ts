@@ -143,12 +143,20 @@ function extractBearerToken(req: Request): string {
   return '';
 }
 
-function matchesSharedAdminSecret(token: string, allowWhatsAppVerify = false): boolean {
+function matchesSharedAdminSecret(token: string, allowLegacyWhatsAppVerify = false): boolean {
   if (!token) return false;
+  const bridgeApiSecret = getOptionalSecret('BRIDGE_API_SECRET');
+  const brevoWebhookSecret = getOptionalSecret('BREVO_WEBHOOK_SECRET');
+  const hasDedicatedBridgeSecret = Boolean(bridgeApiSecret && bridgeApiSecret.length >= 8);
+
+  // Dès que BRIDGE_API_SECRET est configuré, WHATSAPP_VERIFY_TOKEN n'est plus accepté comme Bearer admin :
+  // il reste dédié exclusivement au handshake GET /whatsapp-webhook de Meta.
   const candidates = [
-    getOptionalSecret('BRIDGE_API_SECRET'),
-    getOptionalSecret('BREVO_WEBHOOK_SECRET'),
-    ...(allowWhatsAppVerify ? [getOptionalSecret('WHATSAPP_VERIFY_TOKEN')] : []),
+    bridgeApiSecret,
+    brevoWebhookSecret,
+    ...(allowLegacyWhatsAppVerify && !hasDedicatedBridgeSecret
+      ? [getOptionalSecret('WHATSAPP_VERIFY_TOKEN')]
+      : []),
   ].filter((v): v is string => Boolean(v && v.length >= 8));
 
   return candidates.some((secret) => safeCompare(token, secret));

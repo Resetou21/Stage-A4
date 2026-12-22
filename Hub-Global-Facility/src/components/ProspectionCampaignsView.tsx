@@ -16,6 +16,7 @@ import {
   Loader2,
   Mail,
   MailOpen,
+  MessageCircle,
   MousePointerClick,
   Phone,
   Play,
@@ -30,6 +31,7 @@ import {
 } from 'lucide-react';
 import FacilitySelect, { FacilitySelectOption } from './FacilitySelect';
 import BrevoContactHistoryModal from './BrevoContactHistoryModal';
+import WhatsAppSendModal from './WhatsAppSendModal';
 import {
   BREVO_BOARD_ID,
   BrevoAccountMeta,
@@ -157,6 +159,11 @@ export default function ProspectionCampaignsView({
   const [importStartGo, setImportStartGo] = useState(false);
   const [importingProgress, setImportingProgress] = useState<{ current: number; total: number } | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [waModalState, setWaModalState] = useState<{
+    open: boolean;
+    phone: string;
+    recipientName: string;
+  }>({ open: false, phone: '', recipientName: '' });
 
   // Modale Détail Contact / Alerte Contact Chaud
   const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
@@ -1322,8 +1329,37 @@ export default function ProspectionCampaignsView({
                           {c.contactName && c.email && <span style={{ color: '#CBD5E1' }}>·</span>}
                           <span style={{ color: '#64748B', wordBreak: 'break-all' }}>{c.email || 'Pas d’e-mail'}</span>
                           {c.phone && (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', color: '#64748B' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#64748B' }}>
                               · <Phone size={10} /> {c.phone}
+                              {formatPhoneForWhatsApp(c.phone) && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setWaModalState({
+                                      open: true,
+                                      phone: c.phone,
+                                      recipientName: c.contactName || c.company,
+                                    });
+                                  }}
+                                  title={`Envoyer un message WhatsApp à ${c.contactName || c.company}`}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '3px',
+                                    padding: '1px 6px',
+                                    borderRadius: '999px',
+                                    border: '1px solid #6EE7B7',
+                                    backgroundColor: '#ECFDF5',
+                                    color: '#065F46',
+                                    fontSize: '10px',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <MessageCircle size={10} /> WA
+                                </button>
+                              )}
                             </span>
                           )}
                         </div>
@@ -2289,6 +2325,20 @@ export default function ProspectionCampaignsView({
           </button>
         </div>
       )}
+      <WhatsAppSendModal
+        open={waModalState.open}
+        onClose={() => setWaModalState((prev) => ({ ...prev, open: false }))}
+        initialPhone={waModalState.phone}
+        initialRecipientName={waModalState.recipientName}
+        onSent={(res) => {
+          setToast({
+            type: 'ok',
+            text: res.dryRun
+              ? `Simulation WhatsApp DRY_RUN réussie (${res.messageId}).`
+              : `Message WhatsApp envoyé vers +${res.to} !`,
+          });
+        }}
+      />
     </div>
   );
 }

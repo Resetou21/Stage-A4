@@ -1,4 +1,5 @@
-import { getSecret } from '../config/secrets';
+import { SecureStorage } from '@mondaycom/apps-sdk';
+import { getOptionalSecret, getSecret } from '../config/secrets';
 import { createItemUpdate, mondayGraphQL } from './monday';
 import { logger } from '../utils/logger';
 
@@ -8,6 +9,13 @@ const WHATSAPP_GRAPH_BASE = `https://graph.facebook.com/${WHATSAPP_GRAPH_API_VER
 // Tableaux Monday officiels (espace Enchantement salarié — 8288835)
 export const BOARD_WHATSAPP_MESSAGES_ID = '5108574626';
 export const BOARD_SALARIES_ID = '5108574616';
+
+export const WHATSAPP_WINDOW_24H_MS = 24 * 60 * 60 * 1000;
+export const WHATSAPP_STATE_STORAGE_KEY = 'gf_whatsapp_state_v1';
+export const DEFAULT_SANDBOX_TEMPLATE = {
+  name: 'hello_world',
+  languageCode: 'en_US',
+} as const;
 
 const WHATSAPP_MSG_COLS = {
   salarie: 'text_mm9eesg2',
@@ -20,15 +28,41 @@ const SALARIES_COLS = {
 } as const;
 
 export type WhatsAppMessageStatus = 'sent' | 'delivered' | 'read' | 'failed';
+export type WhatsAppSendType = 'template' | 'text';
+export type WhatsAppErrorCode =
+  | 'invalid_phone'
+  | 'opted_out_stop'
+  | 'recipient_not_allowlisted'
+  | 'window_24h_closed'
+  | 'empty_text'
+  | 'text_too_long'
+  | 'meta_sandbox_not_allowed'
+  | 'meta_template_not_found'
+  | 'meta_window_closed'
+  | 'meta_token_expired'
+  | 'meta_api_error';
 
 interface TrackedWhatsAppMessage {
   messageId: string;
   boardId: string;
   itemId?: string;
   recipientPhone: string;
+  sendType: WhatsAppSendType;
   templateName?: string;
   status: WhatsAppMessageStatus;
   updatedAt: string;
+}
+
+export interface InboundWindowRecord {
+  at: string; // ISO timestamp
+  senderName?: string;
+  lastTextPreview?: string;
+}
+
+export interface PersistedWhatsAppState {
+  version: 1;
+  optedOutPhones: Record<string, string>; // normalizedPhone -> ISO timestamp STOP
+  lastInboundByPhone: Record<string, InboundWindowRecord>; // normalizedPhone -> last inbound record
 }
 
 const STATUS_RANK: Record<WhatsAppMessageStatus, number> = {
@@ -46,9 +80,28 @@ const STATUS_TO_MONDAY_LABEL: Record<WhatsAppMessageStatus, string> = {
 };
 
 const MAX_IN_MEMORY_WA_IDS = 5000;
+const MAX_PERSISTED_INBOUND_ENTRIES = 5000;
+const STATE_CACHE_TTL_MS = 15_000;
+
 const trackedMessages = new Map<string, TrackedWhatsAppMessage>();
-const optedOutPhones = new Set<string>();
+const optedOutPhones = new Map<string, string>();
+const lastInboundByPhone = new Map<string, InboundWindowRecord>();
 const processedIncomingMessageIds = new Set<string>();
+
+let lastStateSyncAt = 0;
+let stateWriteChain: Promise<void> = Promise.resolve();
+let secureStorageSingleton: InstanceType<typeof SecureStorage> | null | undefined = undefined;
+
+function getSecureStorage(): InstanceType<typeof SecureStorage> | null {
+  if (secureStorageSingleton !== undefined) return secureStorageSingleton;
+  try {
+    secureStorageSingleton = new SecureStorage();
+    return secureStorageSingleton;
+  } catch {
+    secureStorageSingleton = null;
+    return null;
+  }
+}
 
 function setTrackedMessageBounded(messageId: string, entry: TrackedWhatsAppMessage): void {
   if (!trackedMessages.has(messageId) && trackedMessages.size >= MAX_IN_MEMORY_WA_IDS) {
@@ -66,16 +119,66 @@ function addProcessedIncomingBounded(messageId: string): void {
   processedIncomingMessageIds.add(messageId);
 }
 
+function pruneInboundMapIfNeeded(): void {
+  if (lastInboundByPhone.size <= MAX_PERSISTED_INBOUND_ENTRIES) return;
+  const sorted = Array.from(lastInboundByPhone.entries()).sort((a, b) =>
+    String(a[1].at || '').localeCompare(String(b[1].at || ''))
+  );
+  const toRemove = sorted.length - MAX_PERSISTED_INBOUND_ENTRIES;
+  for (let i = 0; i < toRemove; i++) {
+    lastInboundByPhone.delete(sorted[i][0]);
+  }
+}
+
+export interface WhatsAppStorageAdapter {
+  get: (key: string) => Promise<PersistedWhatsAppState | null>;
+  set: (key: string, value: PersistedWhatsAppState) => Promise<void>;
+}
+
 interface WhatsAppServiceDeps {
   fetchFn: typeof fetch;
   mondayGraphQLFn: typeof mondayGraphQL;
   createItemUpdateFn: typeof createItemUpdate;
+  storageAdapter: WhatsAppStorageAdapter;
+  nowFn: () => number;
 }
+
+const defaultStorageAdapter: WhatsAppStorageAdapter = {
+  async get(key: string): Promise<PersistedWhatsAppState | null> {
+    const st = getSecureStorage();
+    if (!st) return null;
+    try {
+      const val = await st.get<PersistedWhatsAppState>(key);
+      if (val && typeof val === 'object') return val;
+      return null;
+    } catch (err) {
+      logger.warn('SecureStorage.get WhatsApp state fallback mémoire', {
+        key,
+        error: err instanceof Error ? err.message : 'unknown',
+      });
+      return null;
+    }
+  },
+  async set(key: string, value: PersistedWhatsAppState): Promise<void> {
+    const st = getSecureStorage();
+    if (!st) return;
+    try {
+      await st.set(key, value as any);
+    } catch (err) {
+      logger.warn('SecureStorage.set WhatsApp state échec', {
+        key,
+        error: err instanceof Error ? err.message : 'unknown',
+      });
+    }
+  },
+};
 
 const defaultDeps: WhatsAppServiceDeps = {
   fetchFn: (...args) => fetch(...args),
   mondayGraphQLFn: (...args) => mondayGraphQL(...args),
   createItemUpdateFn: (...args) => createItemUpdate(...args),
+  storageAdapter: defaultStorageAdapter,
+  nowFn: () => Date.now(),
 };
 
 let deps: WhatsAppServiceDeps = { ...defaultDeps };
@@ -84,15 +187,95 @@ export function __setWhatsAppTestDeps(overrides?: Partial<WhatsAppServiceDeps>):
   deps = { ...defaultDeps, ...(overrides || {}) };
 }
 
-export function __resetWhatsAppStateForTests(): void {
+export function __resetWhatsAppStateForTests(options?: { keepDeps?: boolean }): void {
   trackedMessages.clear();
   optedOutPhones.clear();
+  lastInboundByPhone.clear();
   processedIncomingMessageIds.clear();
-  deps = { ...defaultDeps };
+  lastStateSyncAt = 0;
+  stateWriteChain = Promise.resolve();
+  if (!options?.keepDeps) {
+    deps = { ...defaultDeps };
+  }
+}
+
+function mergePersistedIntoMemory(remote: PersistedWhatsAppState | null): void {
+  if (!remote || typeof remote !== 'object') return;
+  if (remote.optedOutPhones && typeof remote.optedOutPhones === 'object') {
+    for (const [phone, iso] of Object.entries(remote.optedOutPhones)) {
+      const norm = normalizeWhatsAppPhone(phone);
+      if (norm && typeof iso === 'string' && !optedOutPhones.has(norm)) {
+        optedOutPhones.set(norm, iso);
+      }
+    }
+  }
+  if (remote.lastInboundByPhone && typeof remote.lastInboundByPhone === 'object') {
+    for (const [phone, rec] of Object.entries(remote.lastInboundByPhone)) {
+      const norm = normalizeWhatsAppPhone(phone);
+      if (!norm || !rec || typeof rec.at !== 'string') continue;
+      const cur = lastInboundByPhone.get(norm);
+      if (!cur || Date.parse(rec.at) > Date.parse(cur.at)) {
+        lastInboundByPhone.set(norm, {
+          at: rec.at,
+          ...(rec.senderName ? { senderName: String(rec.senderName).slice(0, 80) } : {}),
+          ...(rec.lastTextPreview ? { lastTextPreview: String(rec.lastTextPreview).slice(0, 120) } : {}),
+        });
+      }
+    }
+    pruneInboundMapIfNeeded();
+  }
+}
+
+function snapshotMemoryState(): PersistedWhatsAppState {
+  pruneInboundMapIfNeeded();
+  const optedOutObj: Record<string, string> = {};
+  for (const [phone, iso] of optedOutPhones.entries()) {
+    optedOutObj[phone] = iso;
+  }
+  const inboundObj: Record<string, InboundWindowRecord> = {};
+  for (const [phone, rec] of lastInboundByPhone.entries()) {
+    inboundObj[phone] = rec;
+  }
+  return {
+    version: 1,
+    optedOutPhones: optedOutObj,
+    lastInboundByPhone: inboundObj,
+  };
+}
+
+/**
+ * Recharge l'état persistant WhatsApp (optedOutPhones + fenêtre 24h) depuis SecureStorage
+ * avec un cache court (15 s) pour rester synchronisé entre instances Monday Code.
+ */
+export async function ensureWhatsAppStateLoaded(force = false): Promise<void> {
+  const now = deps.nowFn();
+  if (!force && lastStateSyncAt > 0 && now - lastStateSyncAt < STATE_CACHE_TTL_MS) {
+    return;
+  }
+  const remote = await deps.storageAdapter.get(WHATSAPP_STATE_STORAGE_KEY);
+  mergePersistedIntoMemory(remote);
+  lastStateSyncAt = deps.nowFn();
+}
+
+async function persistWhatsAppStateMutation(mutator: () => void): Promise<void> {
+  const op = stateWriteChain.then(async () => {
+    const remote = await deps.storageAdapter.get(WHATSAPP_STATE_STORAGE_KEY);
+    mergePersistedIntoMemory(remote);
+    mutator();
+    const nextState = snapshotMemoryState();
+    await deps.storageAdapter.set(WHATSAPP_STATE_STORAGE_KEY, nextState);
+    lastStateSyncAt = deps.nowFn();
+  });
+  stateWriteChain = op.then(
+    () => undefined,
+    () => undefined
+  );
+  await op;
 }
 
 export class WhatsAppApiError extends Error {
   statusCode: number;
+  errorCode: WhatsAppErrorCode;
   metaErrorCode?: number;
   metaSubcode?: number;
   userMessage: string;
@@ -100,6 +283,7 @@ export class WhatsAppApiError extends Error {
   constructor(params: {
     message: string;
     statusCode: number;
+    errorCode: WhatsAppErrorCode;
     metaErrorCode?: number;
     metaSubcode?: number;
     userMessage: string;
@@ -107,6 +291,7 @@ export class WhatsAppApiError extends Error {
     super(params.message);
     this.name = 'WhatsAppApiError';
     this.statusCode = params.statusCode;
+    this.errorCode = params.errorCode;
     this.metaErrorCode = params.metaErrorCode;
     this.metaSubcode = params.metaSubcode;
     this.userMessage = params.userMessage;
@@ -119,11 +304,13 @@ export function mapMetaWhatsAppError(
   rawMessage?: string,
   subcode?: number
 ): WhatsAppApiError {
-  const detail = `${httpStatus} (code ${code ?? '?'}) : ${rawMessage || 'Erreur Meta'}`;
+  const safeRaw = String(rawMessage || 'Erreur Meta').slice(0, 300);
+  const detail = `${httpStatus} (code ${code ?? '?'}) : ${safeRaw}`;
   if (code === 131030) {
     return new WhatsAppApiError({
       message: `WhatsApp Cloud API error: ${detail}`,
       statusCode: 400,
+      errorCode: 'meta_sandbox_not_allowed',
       metaErrorCode: 131030,
       metaSubcode: subcode,
       userMessage:
@@ -134,16 +321,29 @@ export function mapMetaWhatsAppError(
     return new WhatsAppApiError({
       message: `WhatsApp Cloud API error: ${detail}`,
       statusCode: 400,
+      errorCode: 'meta_template_not_found',
       metaErrorCode: 132001,
       metaSubcode: subcode,
       userMessage:
         'Template WhatsApp ou langue introuvable (#132001). Vérifiez le nom du modèle et le code langue (ex. hello_world en en_US).',
     });
   }
+  if (code === 131047) {
+    return new WhatsAppApiError({
+      message: `WhatsApp Cloud API error: ${detail}`,
+      statusCode: 422,
+      errorCode: 'meta_window_closed',
+      metaErrorCode: 131047,
+      metaSubcode: subcode,
+      userMessage:
+        'Fenêtre de 24 h expirée côté Meta (#131047). Envoyez d’abord un modèle (template) d’amorce ; la réponse du destinataire rouvrira 24 h de messages libres.',
+    });
+  }
   if (code === 190 || httpStatus === 401) {
     return new WhatsAppApiError({
       message: `WhatsApp Cloud API error: ${detail}`,
       statusCode: 401,
+      errorCode: 'meta_token_expired',
       metaErrorCode: code ?? 190,
       metaSubcode: subcode,
       userMessage:
@@ -153,9 +353,10 @@ export function mapMetaWhatsAppError(
   return new WhatsAppApiError({
     message: `WhatsApp Cloud API error: ${detail}`,
     statusCode: httpStatus >= 400 && httpStatus < 500 ? 400 : 502,
+    errorCode: 'meta_api_error',
     metaErrorCode: code,
     metaSubcode: subcode,
-    userMessage: `Erreur Meta WhatsApp (${code ? `#${code}` : `HTTP ${httpStatus}`}) : ${rawMessage || 'vérifiez la configuration.'}`,
+    userMessage: `Erreur Meta WhatsApp (${code ? `#${code}` : `HTTP ${httpStatus}`}) : ${safeRaw}`,
   });
 }
 
@@ -196,6 +397,29 @@ function phonesMatch(a: string, b: string): boolean {
   return na.length >= 9 && nb.length >= 9 && na.slice(-9) === nb.slice(-9);
 }
 
+export function isWhatsAppDryRunEnabled(): boolean {
+  const raw = String(getOptionalSecret('WHATSAPP_DRY_RUN') || '').trim().toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on';
+}
+
+export function getWhatsAppAllowedRecipients(): string[] {
+  const raw = String(getOptionalSecret('WHATSAPP_ALLOWED_RECIPIENTS') || '').trim();
+  if (!raw) return [];
+  const out = new Set<string>();
+  // Séparateurs virgule / point-virgule / retour ligne (jamais l'espace, pour accepter "06 48 84 91 41")
+  for (const part of raw.split(/[,;\r\n]+/)) {
+    const norm = normalizeWhatsAppPhone(part);
+    if (isValidWhatsAppE164(norm)) out.add(norm);
+  }
+  return Array.from(out);
+}
+
+export function isRecipientAllowedByAllowlist(normalizedPhone: string): boolean {
+  const allowlist = getWhatsAppAllowedRecipients();
+  if (allowlist.length === 0) return true;
+  return allowlist.includes(normalizedPhone);
+}
+
 export function isOptedOutWhatsAppPhone(phone: string): boolean {
   const norm = normalizeWhatsAppPhone(phone);
   return Boolean(norm && optedOutPhones.has(norm));
@@ -203,7 +427,122 @@ export function isOptedOutWhatsAppPhone(phone: string): boolean {
 
 export function markWhatsAppPhoneOptOut(phone: string): void {
   const norm = normalizeWhatsAppPhone(phone);
-  if (norm) optedOutPhones.add(norm);
+  if (norm) optedOutPhones.set(norm, new Date(deps.nowFn()).toISOString());
+}
+
+export async function recordWhatsAppPhoneOptOut(phone: string): Promise<void> {
+  const norm = normalizeWhatsAppPhone(phone);
+  if (!norm) return;
+  const iso = new Date(deps.nowFn()).toISOString();
+  await persistWhatsAppStateMutation(() => {
+    optedOutPhones.set(norm, iso);
+  });
+}
+
+export async function recordWhatsAppInboundInteraction(params: {
+  phone: string;
+  eventTimestampMs?: number;
+  senderName?: string;
+  textPreview?: string;
+}): Promise<void> {
+  const norm = normalizeWhatsAppPhone(params.phone);
+  if (!norm) return;
+  const nowMs = deps.nowFn();
+  const effectiveMs =
+    typeof params.eventTimestampMs === 'number' &&
+    Number.isFinite(params.eventTimestampMs) &&
+    params.eventTimestampMs > 0
+      ? Math.min(params.eventTimestampMs, nowMs)
+      : nowMs;
+  const iso = new Date(effectiveMs).toISOString();
+
+  await persistWhatsAppStateMutation(() => {
+    const existing = lastInboundByPhone.get(norm);
+    if (!existing || Date.parse(iso) >= Date.parse(existing.at)) {
+      lastInboundByPhone.set(norm, {
+        at: iso,
+        ...(params.senderName ? { senderName: String(params.senderName).slice(0, 80) } : {}),
+        ...(params.textPreview ? { lastTextPreview: String(params.textPreview).slice(0, 120) } : {}),
+      });
+      pruneInboundMapIfNeeded();
+    }
+  });
+}
+
+export interface WhatsAppRecipientStatus {
+  ok: true;
+  phone: string;
+  validPhone: boolean;
+  optedOut: boolean;
+  optedOutAt: string | null;
+  allowlistActive: boolean;
+  allowedByAllowlist: boolean;
+  dryRun: boolean;
+  windowOpen: boolean;
+  lastInboundAt: string | null;
+  windowExpiresAt: string | null;
+  remainingMs: number;
+  remainingMinutes: number;
+  recommendedMode: 'text' | 'template' | 'blocked_stop' | 'blocked_allowlist' | 'invalid_phone';
+  defaultSandboxTemplate: { name: string; languageCode: string };
+}
+
+export async function getWhatsAppRecipientStatus(rawPhone: string): Promise<WhatsAppRecipientStatus> {
+  await ensureWhatsAppStateLoaded();
+  const normalized = normalizeWhatsAppPhone(rawPhone);
+  const validPhone = isValidWhatsAppE164(normalized);
+  const allowlist = getWhatsAppAllowedRecipients();
+  const allowlistActive = allowlist.length > 0;
+  const allowedByAllowlist = validPhone ? !allowlistActive || allowlist.includes(normalized) : false;
+  const dryRun = isWhatsAppDryRunEnabled();
+
+  const optedOutAt = validPhone ? optedOutPhones.get(normalized) || null : null;
+  const optedOut = Boolean(optedOutAt);
+
+  const inbound = validPhone ? lastInboundByPhone.get(normalized) : undefined;
+  const lastInboundMs = inbound?.at ? Date.parse(inbound.at) : Number.NaN;
+  const nowMs = deps.nowFn();
+  const expiresMs = Number.isFinite(lastInboundMs) ? lastInboundMs + WHATSAPP_WINDOW_24H_MS : Number.NaN;
+  const remainingMs = Number.isFinite(expiresMs) ? Math.max(0, expiresMs - nowMs) : 0;
+  const windowOpen = remainingMs > 0;
+
+  let recommendedMode: WhatsAppRecipientStatus['recommendedMode'] = 'template';
+  if (!validPhone) recommendedMode = 'invalid_phone';
+  else if (optedOut) recommendedMode = 'blocked_stop';
+  else if (!allowedByAllowlist) recommendedMode = 'blocked_allowlist';
+  else if (windowOpen) recommendedMode = 'text';
+
+  return {
+    ok: true,
+    phone: normalized,
+    validPhone,
+    optedOut,
+    optedOutAt,
+    allowlistActive,
+    allowedByAllowlist,
+    dryRun,
+    windowOpen,
+    lastInboundAt: inbound?.at || null,
+    windowExpiresAt: Number.isFinite(expiresMs) ? new Date(expiresMs).toISOString() : null,
+    remainingMs,
+    remainingMinutes: Math.ceil(remainingMs / 60_000),
+    recommendedMode,
+    defaultSandboxTemplate: { ...DEFAULT_SANDBOX_TEMPLATE },
+  };
+}
+
+export function getWhatsAppGlobalStatus() {
+  const allowlist = getWhatsAppAllowedRecipients();
+  const bridgeSecret = getOptionalSecret('BRIDGE_API_SECRET') || '';
+  return {
+    ok: true,
+    graphApiVersion: WHATSAPP_GRAPH_API_VERSION,
+    dryRun: isWhatsAppDryRunEnabled(),
+    allowlistActive: allowlist.length > 0,
+    allowlistCount: allowlist.length,
+    apiSecretSeparated: bridgeSecret.length >= 8,
+    defaultSandboxTemplate: { ...DEFAULT_SANDBOX_TEMPLATE },
+  };
 }
 
 export function isStopKeywordMessage(rawText: string): boolean {
@@ -237,26 +576,33 @@ export interface SendWhatsAppTemplateInput {
   itemId?: string;
 }
 
+export interface SendWhatsAppTextInput {
+  to: string;
+  text: string;
+  previewUrl?: boolean;
+  boardId?: string;
+  itemId?: string;
+}
+
 export interface SendWhatsAppResult {
   ok: boolean;
+  type: WhatsAppSendType;
+  dryRun?: boolean;
   messageId: string;
   to: string;
   templateName?: string;
   languageCode?: string;
+  windowOpen?: boolean;
 }
 
-/**
- * Envoie un message modèle (Template) via l'API Meta WhatsApp Cloud (v25.0).
- * Supporte `hello_world` (en_US) par défaut pour valider le flux Sandbox de bout en bout.
- */
-export async function sendWhatsAppTemplateMessage(
-  input: SendWhatsAppTemplateInput
-): Promise<SendWhatsAppResult> {
-  const to = normalizeWhatsAppPhone(input.to);
+async function validateRecipientPreSend(rawTo: string): Promise<string> {
+  await ensureWhatsAppStateLoaded();
+  const to = normalizeWhatsAppPhone(rawTo);
   if (!isValidWhatsAppE164(to)) {
     throw new WhatsAppApiError({
       message: 'Numéro de téléphone destinataire invalide (format international attendu, ex. 33612345678).',
       statusCode: 400,
+      errorCode: 'invalid_phone',
       userMessage: 'Numéro de téléphone invalide : format attendu 06/07 (10 chiffres) ou E.164 (ex. 33612345678).',
     });
   }
@@ -265,43 +611,27 @@ export async function sendWhatsAppTemplateMessage(
     throw new WhatsAppApiError({
       message: 'Envoi bloqué : ce numéro a demandé son désabonnement (STOP).',
       statusCode: 409,
+      errorCode: 'opted_out_stop',
       userMessage: 'Envoi bloqué : ce destinataire a envoyé STOP (désinscrit).',
     });
   }
 
-  const token = getSecret('WHATSAPP_TOKEN');
-  const phoneNumberId = getSecret('WHATSAPP_PHONE_NUMBER_ID');
-
-  const templateName = (input.templateName || 'hello_world').trim();
-  const languageCode = (
-    input.languageCode || (templateName === 'hello_world' ? 'en_US' : 'fr')
-  ).trim();
-
-  const components: Array<Record<string, unknown>> = Array.isArray(input.components)
-    ? [...input.components]
-    : [];
-
-  if (components.length === 0 && Array.isArray(input.bodyParams) && input.bodyParams.length > 0) {
-    components.push({
-      type: 'body',
-      parameters: input.bodyParams.map((text) => ({
-        type: 'text',
-        text: String(text ?? ''),
-      })),
+  if (!isRecipientAllowedByAllowlist(to)) {
+    throw new WhatsAppApiError({
+      message: `Envoi bloqué : le destinataire ***${to.slice(-4)} n'est pas dans WHATSAPP_ALLOWED_RECIPIENTS.`,
+      statusCode: 403,
+      errorCode: 'recipient_not_allowlisted',
+      userMessage:
+        'Mode test sécurisé actif : ce numéro ne figure pas dans la liste blanche de test autorisée (WHATSAPP_ALLOWED_RECIPIENTS).',
     });
   }
 
-  const payload: Record<string, unknown> = {
-    messaging_product: 'whatsapp',
-    recipient_type: 'individual',
-    to,
-    type: 'template',
-    template: {
-      name: templateName,
-      language: { code: languageCode },
-      ...(components.length > 0 ? { components } : {}),
-    },
-  };
+  return to;
+}
+
+async function callMetaMessagesApi(payload: Record<string, unknown>): Promise<string> {
+  const token = getSecret('WHATSAPP_TOKEN');
+  const phoneNumberId = getSecret('WHATSAPP_PHONE_NUMBER_ID');
 
   const response = await deps.fetchFn(`${WHATSAPP_GRAPH_BASE}/${encodeURIComponent(phoneNumberId)}/messages`, {
     method: 'POST',
@@ -334,22 +664,84 @@ export async function sendWhatsAppTemplateMessage(
   const data = (await response.json()) as {
     messages?: Array<{ id?: string }>;
   };
-  const messageId = String(data.messages?.[0]?.id || '').trim();
+  return String(data.messages?.[0]?.id || '').trim();
+}
 
+/**
+ * Envoie un message modèle (Template) via l'API Meta WhatsApp Cloud (v25.0).
+ * Supporte `hello_world` (en_US) par défaut pour valider le flux Sandbox de bout en bout.
+ */
+export async function sendWhatsAppTemplateMessage(
+  input: SendWhatsAppTemplateInput
+): Promise<SendWhatsAppResult> {
+  const to = await validateRecipientPreSend(input.to);
+
+  const templateName = (input.templateName || DEFAULT_SANDBOX_TEMPLATE.name).trim();
+  const languageCode = (
+    input.languageCode || (templateName === 'hello_world' ? 'en_US' : 'fr')
+  ).trim();
+
+  if (isWhatsAppDryRunEnabled()) {
+    const dryId = `wamid.DRY_RUN_${deps.nowFn()}_${Math.random().toString(36).slice(2, 7)}`;
+    logger.info('DRY_RUN WhatsApp template simulé (aucun appel Meta)', {
+      to: `***${to.slice(-4)}`,
+      templateName,
+      languageCode,
+      messageId: dryId,
+    });
+    return {
+      ok: true,
+      type: 'template',
+      dryRun: true,
+      messageId: dryId,
+      to,
+      templateName,
+      languageCode,
+    };
+  }
+
+  const components: Array<Record<string, unknown>> = Array.isArray(input.components)
+    ? [...input.components]
+    : [];
+
+  if (components.length === 0 && Array.isArray(input.bodyParams) && input.bodyParams.length > 0) {
+    components.push({
+      type: 'body',
+      parameters: input.bodyParams.map((text) => ({
+        type: 'text',
+        text: String(text ?? ''),
+      })),
+    });
+  }
+
+  const payload: Record<string, unknown> = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'template',
+    template: {
+      name: templateName,
+      language: { code: languageCode },
+      ...(components.length > 0 ? { components } : {}),
+    },
+  };
+
+  const messageId = await callMetaMessagesApi(payload);
   const boardId = String(input.boardId || BOARD_WHATSAPP_MESSAGES_ID);
+
   if (messageId) {
     setTrackedMessageBounded(messageId, {
       messageId,
       boardId,
       itemId: input.itemId ? String(input.itemId) : undefined,
       recipientPhone: to,
+      sendType: 'template',
       templateName,
       status: 'sent',
-      updatedAt: new Date().toISOString(),
+      updatedAt: new Date(deps.nowFn()).toISOString(),
     });
   }
 
-  // Synchronisation optionnelle sur la ligne Monday si itemId est fourni
   if (input.itemId) {
     try {
       await setWhatsAppMondayStatus(boardId, String(input.itemId), STATUS_TO_MONDAY_LABEL.sent);
@@ -376,10 +768,127 @@ export async function sendWhatsAppTemplateMessage(
 
   return {
     ok: true,
+    type: 'template',
     messageId,
     to,
     templateName,
     languageCode,
+  };
+}
+
+/**
+ * Envoie un message en texte libre (type: "text") via Meta WhatsApp Cloud API.
+ * Exige impérativement que la fenêtre de service client de 24 h soit ouverte pour ce numéro
+ * (sinon renvoie HTTP 422 / errorCode "window_24h_closed" avant tout appel Meta).
+ */
+export async function sendWhatsAppTextMessage(
+  input: SendWhatsAppTextInput
+): Promise<SendWhatsAppResult> {
+  const to = await validateRecipientPreSend(input.to);
+  const text = String(input.text || '').trim();
+
+  if (!text) {
+    throw new WhatsAppApiError({
+      message: 'Le contenu du message texte (champ "text") est requis.',
+      statusCode: 400,
+      errorCode: 'empty_text',
+      userMessage: 'Veuillez rédiger un message avant de cliquer sur Envoyer.',
+    });
+  }
+
+  if (text.length > 4096) {
+    throw new WhatsAppApiError({
+      message: `Message texte trop long (${text.length} caractères, max 4096).`,
+      statusCode: 400,
+      errorCode: 'text_too_long',
+      userMessage: 'Le message dépasse la limite WhatsApp de 4 096 caractères.',
+    });
+  }
+
+  // Vérification stricte de la fenêtre de 24 h (issue du dernier message entrant persistant)
+  const status = await getWhatsAppRecipientStatus(to);
+  if (!status.windowOpen) {
+    throw new WhatsAppApiError({
+      message: `Fenêtre de service client de 24 h fermée pour ***${to.slice(-4)} — template d'amorce requis.`,
+      statusCode: 422,
+      errorCode: 'window_24h_closed',
+      userMessage:
+        'Fenêtre de 24 h fermée : un modèle (template) d’amorce doit d’abord être envoyé. Dès que le destinataire y répond, la saisie libre est débloquée pendant 24 h.',
+    });
+  }
+
+  if (isWhatsAppDryRunEnabled()) {
+    const dryId = `wamid.DRY_RUN_TXT_${deps.nowFn()}_${Math.random().toString(36).slice(2, 7)}`;
+    logger.info('DRY_RUN WhatsApp texte libre simulé (aucun appel Meta)', {
+      to: `***${to.slice(-4)}`,
+      length: text.length,
+      messageId: dryId,
+    });
+    return {
+      ok: true,
+      type: 'text',
+      dryRun: true,
+      messageId: dryId,
+      to,
+      windowOpen: true,
+    };
+  }
+
+  const payload: Record<string, unknown> = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'text',
+    text: {
+      preview_url: Boolean(input.previewUrl),
+      body: text,
+    },
+  };
+
+  const messageId = await callMetaMessagesApi(payload);
+  const boardId = String(input.boardId || BOARD_WHATSAPP_MESSAGES_ID);
+
+  if (messageId) {
+    setTrackedMessageBounded(messageId, {
+      messageId,
+      boardId,
+      itemId: input.itemId ? String(input.itemId) : undefined,
+      recipientPhone: to,
+      sendType: 'text',
+      status: 'sent',
+      updatedAt: new Date(deps.nowFn()).toISOString(),
+    });
+  }
+
+  if (input.itemId) {
+    try {
+      await setWhatsAppMondayStatus(boardId, String(input.itemId), STATUS_TO_MONDAY_LABEL.sent);
+      void deps
+        .createItemUpdateFn(
+          String(input.itemId),
+          `💬 Message WhatsApp libre envoyé via Meta Cloud API vers +${to} :\n« ${text.slice(0, 600)} »`
+        )
+        .catch(() => undefined);
+    } catch (err) {
+      logger.warn('Synchro Monday post-envoi WhatsApp texte ignorée', {
+        itemId: input.itemId,
+        error: err instanceof Error ? err.message : 'unknown_error',
+      });
+    }
+  }
+
+  logger.info('Message texte libre WhatsApp envoyé avec succès', {
+    to: `***${to.slice(-4)}`,
+    length: text.length,
+    messageId: messageId || null,
+  });
+
+  return {
+    ok: true,
+    type: 'text',
+    messageId,
+    to,
+    windowOpen: true,
   };
 }
 
@@ -413,20 +922,32 @@ async function setWhatsAppMondayStatus(
   });
 }
 
+interface MondayPagedBoardItem {
+  id: string;
+  name: string;
+  state?: string;
+  column_values?: Array<{ id: string; text?: string | null }>;
+}
+
 /**
- * Recherche l'élément le plus récent correspondant à un numéro de téléphone sur le tableau WhatsApp (5108574626).
+ * Lit toutes les pages actives d'un tableau Monday via curseur `next_items_page`
+ * (évite de rater les salariés ou historiques au-delà de 200/250 lignes).
  */
-async function findLatestWhatsAppMessageItemByPhone(
-  phone: string
-): Promise<{ itemId: string; name: string; currentStatus: string } | null> {
-  const query = `query ($boardId: [ID!]!) {
+async function fetchAllBoardItemsPaged(
+  boardId: string,
+  columnIds: string[],
+  maxPages = 10
+): Promise<MondayPagedBoardItem[]> {
+  const colsLiteral = columnIds.map((id) => `"${id}"`).join(', ');
+  const firstQuery = `query ($boardId: [ID!]!) {
     boards(ids: $boardId) {
-      items_page(limit: 200) {
+      items_page(limit: 250) {
+        cursor
         items {
           id
           name
           state
-          column_values(ids: ["${WHATSAPP_MSG_COLS.phone}", "${WHATSAPP_MSG_COLS.statut}"]) {
+          column_values(ids: [${colsLiteral}]) {
             id
             text
           }
@@ -435,22 +956,73 @@ async function findLatestWhatsAppMessageItemByPhone(
     }
   }`;
 
-  const data = await deps.mondayGraphQLFn<{
+  const firstData = await deps.mondayGraphQLFn<{
     boards?: Array<{
       items_page?: {
-        items?: Array<{
-          id: string;
-          name: string;
-          state?: string;
-          column_values?: Array<{ id: string; text?: string | null }>;
-        }>;
+        cursor?: string | null;
+        items?: MondayPagedBoardItem[];
       };
     }>;
-  }>(query, { boardId: [BOARD_WHATSAPP_MESSAGES_ID] });
+  }>(firstQuery, { boardId: [boardId] });
 
-  const items = (data.boards?.[0]?.items_page?.items || []).filter(
-    (it) => !it.state || it.state === 'active'
-  );
+  const allItems: MondayPagedBoardItem[] = [];
+  const firstPage = firstData.boards?.[0]?.items_page;
+  if (Array.isArray(firstPage?.items)) {
+    for (const it of firstPage.items) {
+      if (!it.state || it.state === 'active') allItems.push(it);
+    }
+  }
+
+  let cursor = firstPage?.cursor ? String(firstPage.cursor) : null;
+  let pageCount = 1;
+
+  while (cursor && pageCount < maxPages) {
+    const nextQuery = `query ($cursor: String!) {
+      next_items_page(limit: 250, cursor: $cursor) {
+        cursor
+        items {
+          id
+          name
+          state
+          column_values(ids: [${colsLiteral}]) {
+            id
+            text
+          }
+        }
+      }
+    }`;
+
+    const nextData = await deps.mondayGraphQLFn<{
+      next_items_page?: {
+        cursor?: string | null;
+        items?: MondayPagedBoardItem[];
+      };
+    }>(nextQuery, { cursor });
+
+    const pageItems = nextData.next_items_page?.items || [];
+    for (const it of pageItems) {
+      if (!it.state || it.state === 'active') allItems.push(it);
+    }
+    const nextCursor = nextData.next_items_page?.cursor ? String(nextData.next_items_page.cursor) : null;
+    if (!nextCursor || nextCursor === cursor) break;
+    cursor = nextCursor;
+    pageCount += 1;
+  }
+
+  return allItems;
+}
+
+/**
+ * Recherche l'élément le plus récent correspondant à un numéro de téléphone sur le tableau WhatsApp (5108574626)
+ * avec pagination curseur complète (`next_items_page`).
+ */
+async function findLatestWhatsAppMessageItemByPhone(
+  phone: string
+): Promise<{ itemId: string; name: string; currentStatus: string } | null> {
+  const items = await fetchAllBoardItemsPaged(BOARD_WHATSAPP_MESSAGES_ID, [
+    WHATSAPP_MSG_COLS.phone,
+    WHATSAPP_MSG_COLS.statut,
+  ]);
 
   // Parcours inverse pour récupérer l'envoi le plus récent (hors lignes "Modèle")
   for (let i = items.length - 1; i >= 0; i--) {
@@ -472,43 +1044,13 @@ async function findLatestWhatsAppMessageItemByPhone(
 }
 
 /**
- * Recherche un salarié dans l'annuaire RH (5108574616) par numéro de téléphone.
+ * Recherche un salarié dans l'annuaire RH (5108574616) par numéro de téléphone
+ * avec pagination curseur complète (`next_items_page`).
  */
 async function findSalarieItemByPhone(
   phone: string
 ): Promise<{ itemId: string; name: string } | null> {
-  const query = `query ($boardId: [ID!]!) {
-    boards(ids: $boardId) {
-      items_page(limit: 250) {
-        items {
-          id
-          name
-          state
-          column_values(ids: ["${SALARIES_COLS.phone}"]) {
-            id
-            text
-          }
-        }
-      }
-    }
-  }`;
-
-  const data = await deps.mondayGraphQLFn<{
-    boards?: Array<{
-      items_page?: {
-        items?: Array<{
-          id: string;
-          name: string;
-          state?: string;
-          column_values?: Array<{ id: string; text?: string | null }>;
-        }>;
-      };
-    }>;
-  }>(query, { boardId: [BOARD_SALARIES_ID] });
-
-  const items = (data.boards?.[0]?.items_page?.items || []).filter(
-    (it) => !it.state || it.state === 'active'
-  );
+  const items = await fetchAllBoardItemsPaged(BOARD_SALARIES_ID, [SALARIES_COLS.phone]);
 
   for (const it of items) {
     const phoneText = it.column_values?.find((c) => c.id === SALARIES_COLS.phone)?.text || '';
@@ -558,7 +1100,7 @@ export async function syncWhatsAppStatusToMonday(params: {
 
   if (tracked) {
     tracked.status = status;
-    tracked.updatedAt = new Date().toISOString();
+    tracked.updatedAt = new Date(deps.nowFn()).toISOString();
     if (itemId) tracked.itemId = itemId;
   } else if (messageId) {
     setTrackedMessageBounded(messageId, {
@@ -566,8 +1108,9 @@ export async function syncWhatsAppStatusToMonday(params: {
       boardId,
       itemId,
       recipientPhone: normalizeWhatsAppPhone(recipientPhone),
+      sendType: 'template',
       status,
-      updatedAt: new Date().toISOString(),
+      updatedAt: new Date(deps.nowFn()).toISOString(),
     });
   }
 
@@ -608,15 +1151,18 @@ export async function syncWhatsAppStatusToMonday(params: {
 
 /**
  * Traite un message entrant WhatsApp (réponse salarié/contact ou mot-clé STOP -> Opt-out Monday).
- * Déduplique les livraisons multiples Meta sur un même messageId (`wamid`).
+ * - Déduplique les livraisons multiples Meta sur un même messageId (`wamid`).
+ * - Mémorise et persiste l'horodatage de dernier message entrant (fenêtre 24 h) dans SecureStorage.
+ * - Persiste les désinscriptions STOP dans SecureStorage.
  */
 export async function handleIncomingWhatsAppMessage(params: {
   fromPhone: string;
   senderName?: string;
   text: string;
   messageId?: string;
+  messageTimestampSec?: number;
 }): Promise<{ isOptOut: boolean; matchedItemId?: string; duplicate?: boolean }> {
-  const { fromPhone, senderName, text, messageId } = params;
+  const { fromPhone, senderName, text, messageId, messageTimestampSec } = params;
   const cleanMsgId = String(messageId || '').trim();
   if (cleanMsgId) {
     if (processedIncomingMessageIds.has(cleanMsgId)) {
@@ -626,11 +1172,25 @@ export async function handleIncomingWhatsAppMessage(params: {
     addProcessedIncomingBounded(cleanMsgId);
   }
 
+  const normPhone = normalizeWhatsAppPhone(fromPhone);
+  const eventMs =
+    typeof messageTimestampSec === 'number' && Number.isFinite(messageTimestampSec) && messageTimestampSec > 0
+      ? messageTimestampSec * 1000
+      : deps.nowFn();
+
   const isOptOut = isStopKeywordMessage(text);
-  const displaySender = senderName ? `${senderName} (+${normalizeWhatsAppPhone(fromPhone)})` : `+${normalizeWhatsAppPhone(fromPhone)}`;
+  const displaySender = senderName ? `${senderName} (+${normPhone})` : `+${normPhone}`;
+
+  // Mémorise toujours la fenêtre de 24h (hors STOP où l'opt-out reste prioritaire et bloque les envois)
+  await recordWhatsAppInboundInteraction({
+    phone: normPhone,
+    eventTimestampMs: eventMs,
+    senderName,
+    textPreview: text.trim().slice(0, 120),
+  });
 
   if (isOptOut) {
-    markWhatsAppPhoneOptOut(fromPhone);
+    await recordWhatsAppPhoneOptOut(normPhone);
   }
 
   const [msgItem, salarieItem] = await Promise.all([
@@ -656,8 +1216,8 @@ export async function handleIncomingWhatsAppMessage(params: {
         )
         .catch(() => undefined);
     }
-    logger.warn('Opt-out WhatsApp (STOP) enregistré', {
-      from: `***${normalizeWhatsAppPhone(fromPhone).slice(-4)}`,
+    logger.warn('Opt-out WhatsApp (STOP) enregistré et persisté', {
+      from: `***${normPhone.slice(-4)}`,
       msgItemId: msgItem?.itemId || null,
       salarieItemId: salarieItem?.itemId || null,
     });
@@ -673,8 +1233,8 @@ export async function handleIncomingWhatsAppMessage(params: {
     );
   }
 
-  logger.info('Message entrant WhatsApp traité', {
-    from: `***${normalizeWhatsAppPhone(fromPhone).slice(-4)}`,
+  logger.info('Message entrant WhatsApp traité (fenêtre 24h mise à jour)', {
+    from: `***${normPhone.slice(-4)}`,
     matchedItemId: targetItemId || null,
     length: safeText.length,
   });

@@ -21,6 +21,7 @@ import {
 import FavoriteHeartButton from './FavoriteHeartButton';
 import FacilitySelect from './FacilitySelect';
 import HubTabBar from './HubTabBar';
+import WhatsAppSendModal from './WhatsAppSendModal';
 import {
   createSingleEmployeeWithBirthday,
   toggleEmployeeStatusWithBirthday,
@@ -92,6 +93,12 @@ export default function SalariesHubView({
 
   // Modale ajout rapide hebdomadaire (Salarié + Anniversaire JJ/MM synchronisé)
   const [showAddModal, setShowAddModal] = useState(false);
+  const [waModalState, setWaModalState] = useState<{
+    open: boolean;
+    phone: string;
+    recipientName: string;
+    message: string;
+  }>({ open: false, phone: '', recipientName: '', message: '' });
   const [addName, setAddName] = useState('');
   const [addPhone, setAddPhone] = useState('');
   const [addLang, setAddLang] = useState('Français');
@@ -400,6 +407,35 @@ export default function SalariesHubView({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <button
               type="button"
+              onClick={() =>
+                setWaModalState({
+                  open: true,
+                  phone: '',
+                  recipientName: '',
+                  message: '',
+                })
+              }
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 14px',
+                borderRadius: '10px',
+                border: '1px solid rgba(255,255,255,0.35)',
+                backgroundColor: '#0E7042',
+                color: '#FFFFFF',
+                fontFamily: "'Ruda', sans-serif",
+                fontSize: '12.5px',
+                fontWeight: 900,
+                cursor: 'pointer',
+                boxShadow: '0 4px 12px rgba(0,0,0,0.16)',
+              }}
+            >
+              <MessageCircle size={14} />
+              <span>Envoyer WhatsApp</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowAddModal(true)}
               style={{
                 display: 'inline-flex',
@@ -671,6 +707,36 @@ export default function SalariesHubView({
                           </td>
                           <td style={{ padding: '10px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                              {!isSorti && s.telephone && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setWaModalState({
+                                      open: true,
+                                      phone: s.telephone,
+                                      recipientName: s.name,
+                                      message: '',
+                                    })
+                                  }
+                                  title={`Envoyer un message WhatsApp à ${s.name}`}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '5px 9px',
+                                    borderRadius: '8px',
+                                    border: '1px solid #6EE7B7',
+                                    backgroundColor: '#ECFDF5',
+                                    color: '#065F46',
+                                    fontSize: '11px',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <MessageCircle size={12} />
+                                  <span>WhatsApp</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={togglingId === s.id}
@@ -756,7 +822,12 @@ export default function SalariesHubView({
 
         {/* ==================== ONGLET 2 : DOSSIER & SUIVI SALARIÉ ==================== */}
         {activeTab === 'dossier' && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(240px, 310px) 1fr', gap: '16px', alignItems: 'start' }}>
+          <>
+            <style>{`
+              .gf-sal-dossier-grid { display: grid; grid-template-columns: minmax(240px, 310px) 1fr; gap: 16px; align-items: start; }
+              @media (max-width: 760px) { .gf-sal-dossier-grid { grid-template-columns: 1fr; } }
+            `}</style>
+            <div className="gf-sal-dossier-grid">
             {/* Colonne gauche : choix du salarié */}
             <div style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', border: '1px solid #D7EAF5', padding: '14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7', textTransform: 'uppercase' }}>
@@ -809,18 +880,49 @@ export default function SalariesHubView({
                         </div>
                       </div>
                     </div>
-                    <span
-                      style={{
-                        padding: '4px 12px',
-                        borderRadius: '999px',
-                        fontSize: '11.5px',
-                        fontWeight: 800,
-                        backgroundColor: selectedSalarie.statut.toLowerCase() === 'sorti' ? '#FEF2F2' : '#E6F9F1',
-                        color: selectedSalarie.statut.toLowerCase() === 'sorti' ? '#DC2626' : '#0E7042',
-                      }}
-                    >
-                      Statut RH : {selectedSalarie.statut || 'Actif'}
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      {selectedSalarie.telephone && selectedSalarie.statut.toLowerCase() !== 'sorti' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWaModalState({
+                              open: true,
+                              phone: selectedSalarie.telephone,
+                              recipientName: selectedSalarie.name,
+                              message: '',
+                            })
+                          }
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '6px 12px',
+                            borderRadius: '9px',
+                            border: 'none',
+                            backgroundColor: '#0E7042',
+                            color: '#FFFFFF',
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <MessageCircle size={13} />
+                          <span>Envoyer WhatsApp</span>
+                        </button>
+                      )}
+                      <span
+                        style={{
+                          padding: '4px 12px',
+                          borderRadius: '999px',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
+                          backgroundColor: selectedSalarie.statut.toLowerCase() === 'sorti' ? '#FEF2F2' : '#E6F9F1',
+                          color: selectedSalarie.statut.toLowerCase() === 'sorti' ? '#DC2626' : '#0E7042',
+                        }}
+                      >
+                        Statut RH : {selectedSalarie.statut || 'Actif'}
+                      </span>
+                    </div>
                   </div>
 
                   <div>
@@ -893,6 +995,7 @@ export default function SalariesHubView({
               )}
             </div>
           </div>
+          </>
         )}
 
         {/* ==================== ONGLET 3 : CADRAGE GROUPES DIFFUSION (MARDI 01/12) ==================== */}
@@ -1100,6 +1203,22 @@ export default function SalariesHubView({
             </form>
           </div>
         )}
+
+        <WhatsAppSendModal
+          open={waModalState.open}
+          onClose={() => setWaModalState((prev) => ({ ...prev, open: false }))}
+          initialPhone={waModalState.phone}
+          initialRecipientName={waModalState.recipientName}
+          initialMessage={waModalState.message}
+          onSent={(res) => {
+            showNotice(
+              'ok',
+              res.dryRun
+                ? `Simulation WhatsApp DRY_RUN réussie (${res.messageId}).`
+                : `Message WhatsApp envoyé vers +${res.to} (ID ${res.messageId || 'OK'}).`
+            );
+          }}
+        />
       </div>
     </div>
   );

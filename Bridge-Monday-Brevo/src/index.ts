@@ -78,6 +78,11 @@ export function createApp() {
     windowMs: 60 * 1000,
     maxRequests: 30,
   });
+  const whatsappSendLimiter = createRateLimiter({
+    name: 'whatsapp_send',
+    windowMs: 60 * 1000,
+    maxRequests: 25,
+  });
 
   app.use('/api', generalApiLimiter);
   app.post('/api/sanitaire/site/:code/submit', publicQrWriteLimiter);
@@ -86,8 +91,8 @@ export function createApp() {
   app.post('/api/sanitaire/translate', publicQrWriteLimiter);
   app.post('/api/trousse/:numero/action', publicQrWriteLimiter);
   app.post('/send-email', messagingSendLimiter);
-  app.post('/whatsapp/send', messagingSendLimiter);
-  app.post('/api/whatsapp/send', messagingSendLimiter);
+  app.post('/whatsapp/send', whatsappSendLimiter);
+  app.post('/api/whatsapp/send', whatsappSendLimiter);
 
   // 4. Contrôle d'accès serveur sur toutes les routes internes & sensibles
   app.use('/api/brevo', requireMondayAppAuth);
@@ -102,9 +107,11 @@ export function createApp() {
   app.post('/api/sanitaire/config', requireMondayAppAuth);
   app.post('/api/sanitaire/tour/report-pdf', requireMondayAppAuth);
 
-  // Routes WhatsApp très sensibles (coût unitaire & payloads bruts) : jeton Bearer obligatoire
+  // Routes WhatsApp très sensibles (coût unitaire, statut fenêtre 24h & payloads bruts) : jeton Bearer obligatoire
   app.post('/whatsapp/send', requireStrictAdminAuth);
   app.post('/api/whatsapp/send', requireStrictAdminAuth);
+  app.get('/whatsapp/status', requireStrictAdminAuth);
+  app.get('/api/whatsapp/status', requireStrictAdminAuth);
   app.get('/whatsapp/last-event', requireStrictAdminAuth);
 
   // Vérification cryptographique HMAC-SHA256 Meta sur le webhook WhatsApp (si WHATSAPP_APP_SECRET configuré)

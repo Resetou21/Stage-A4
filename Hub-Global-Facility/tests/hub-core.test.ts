@@ -24,6 +24,13 @@ import {
   pickMedianRgb,
   shouldSkipPdfBlockTranslation,
 } from '../src/services/pdfVisualLayout.ts';
+import {
+  WhatsAppClientError,
+  buildWaMeFallbackUrl,
+  formatRemainingWindowFr,
+  formatWhatsAppErrorFr,
+  normalizePhoneForWhatsAppClient,
+} from '../src/services/whatsappUtils.ts';
 
 test('mondayClient deduplicates simultaneous identical read queries and caches for TTL', async () => {
   invalidateMondayReadCache();
@@ -338,4 +345,35 @@ test('pdfVisualLayout merges paragraphs without crossing columns/bullets and com
     [10, 10, 10], [5, 5, 5], [0, 0, 0], [0, 0, 0],
   ]);
   assert.ok(antiAliasedBlack[0] <= 15 && antiAliasedBlack[1] <= 15 && antiAliasedBlack[2] <= 15);
+});
+
+test('WhatsApp client utils format phone/wa.me fallback, 24h remaining time and business errors accurately', () => {
+  assert.equal(normalizePhoneForWhatsAppClient('+33 (0)6 48 84 91 41'), '33648849141');
+  assert.equal(
+    buildWaMeFallbackUrl('06 48 84 91 41', 'Bonjour test'),
+    'https://wa.me/33648849141?text=Bonjour%20test'
+  );
+  assert.equal(formatRemainingWindowFr(0), 'Expirée');
+  assert.equal(formatRemainingWindowFr(45), '45 min');
+  assert.equal(formatRemainingWindowFr(125), '2 h 05 min');
+
+  const stopErr = formatWhatsAppErrorFr(
+    new WhatsAppClientError({ message: 'STOP', statusCode: 409, errorCode: 'opted_out_stop' })
+  );
+  assert.ok(stopErr.title.includes('STOP'));
+
+  const allowErr = formatWhatsAppErrorFr(
+    new WhatsAppClientError({ message: 'Hors liste', statusCode: 403, errorCode: 'recipient_not_allowlisted' })
+  );
+  assert.ok(allowErr.title.toLowerCase().includes('liste blanche'));
+
+  const winErr = formatWhatsAppErrorFr(
+    new WhatsAppClientError({ message: 'Fermée', statusCode: 422, errorCode: 'window_24h_closed' })
+  );
+  assert.ok(winErr.title.includes('24 h'));
+
+  const tokErr = formatWhatsAppErrorFr(
+    new WhatsAppClientError({ message: 'Expired', statusCode: 401, errorCode: 'meta_token_expired', metaErrorCode: 190 })
+  );
+  assert.ok(tokErr.detail.includes('#190'));
 });

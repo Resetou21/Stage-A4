@@ -36,6 +36,7 @@ import ParcoursManagerPanel from './ParcoursManagerPanel';
 import BrevoCampaignsGroupsPanel from './BrevoCampaignsGroupsPanel';
 import BrevoContactHistoryModal from './BrevoContactHistoryModal';
 import BrevoEmailPreviewModal from './BrevoEmailPreviewModal';
+import WhatsAppSendModal from './WhatsAppSendModal';
 import {
   fetchProspectionState,
   readCachedProspectionState,
@@ -120,6 +121,12 @@ export default function ProspectionBrevoHubView({
   const [editingPreset, setEditingPreset] = useState<CampaignMessagePreset | null>(null);
   const [isCreatingPreset, setIsCreatingPreset] = useState<boolean>(false);
   const [previewTemplateId, setPreviewTemplateId] = useState<number | null>(null);
+  const [waModalState, setWaModalState] = useState<{
+    open: boolean;
+    phone: string;
+    recipientName: string;
+    message: string;
+  }>({ open: false, phone: '', recipientName: '', message: '' });
 
   useEffect(() => {
     loadRemoteCampaignPresets(monday).then((remote) => {
@@ -2000,29 +2007,53 @@ export default function ProspectionBrevoHubView({
                                 <Copy size={13} />
                                 <span>Copier</span>
                               </button>
-                              <a
-                                href={waUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  padding: '7px 14px',
-                                  borderRadius: '9px',
-                                  border: 'none',
-                                  backgroundColor: '#10B981',
-                                  color: '#FFFFFF',
-                                  fontSize: '12px',
-                                  fontWeight: 800,
-                                  textDecoration: 'none',
-                                }}
-                              >
-                                <Send size={13} />
-                                <span>
-                                  {waPhoneFormatted ? 'Envoyer WhatsApp →' : 'Ouvrir WhatsApp →'}
-                                </span>
-                              </a>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <a
+                                  href={waUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="Secours gratuit : ouvrir dans WhatsApp (wa.me)"
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    color: '#64748B',
+                                    textDecoration: 'none',
+                                  }}
+                                >
+                                  <ExternalLink size={11} />
+                                  <span>wa.me</span>
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setWaModalState({
+                                      open: true,
+                                      phone: presetWaPhone || '',
+                                      recipientName: targetContact?.interlocuteur || targetContact?.name || '',
+                                      message: renderedText,
+                                    })
+                                  }
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    padding: '7px 14px',
+                                    borderRadius: '9px',
+                                    border: 'none',
+                                    backgroundColor: '#0E7042',
+                                    color: '#FFFFFF',
+                                    fontSize: '12px',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <Send size={13} />
+                                  <span>{waPhoneFormatted ? 'Envoyer via WhatsApp API' : 'Envoyer WhatsApp'}</span>
+                                </button>
+                              </div>
                             </>
                           ) : (
                             <>
@@ -2738,6 +2769,21 @@ export default function ProspectionBrevoHubView({
         templateId={previewTemplateId}
         contextLabel="Contacts & Envois"
         onClose={() => setPreviewTemplateId(null)}
+      />
+      <WhatsAppSendModal
+        open={waModalState.open}
+        onClose={() => setWaModalState((prev) => ({ ...prev, open: false }))}
+        initialPhone={waModalState.phone}
+        initialRecipientName={waModalState.recipientName}
+        initialMessage={waModalState.message}
+        onSent={(res) => {
+          setToast({
+            type: 'ok',
+            text: res.dryRun
+              ? `Simulation WhatsApp DRY_RUN réussie (${res.messageId}).`
+              : `Message WhatsApp envoyé vers +${res.to} !`,
+          });
+        }}
       />
     </div>
   );
