@@ -215,6 +215,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
   // Jour affiché dans la Feuille de route (null = aujourd'hui, ou Lun..Dim pour aperçu / édition de la semaine)
   const [pilotageDayKey, setPilotageDayKey] = useState<DayKey | null>(null);
   const [toursModalOpen, setToursModalOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<'saisons' | 'marches' | 'mobile'>('saisons');
   const [savingToursConfig, setSavingToursConfig] = useState(false);
   const [newSectorInput, setNewSectorInput] = useState('');
   const [showAddSectorBox, setShowAddSectorBox] = useState(false);
@@ -365,7 +366,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     void loadAgentsConfig();
   };
 
-  const openToursModal = () => {
+  const openToursModal = (initialTab: 'saisons' | 'marches' | 'mobile' = 'saisons') => {
     setDraftCustomSectors(tourConfig?.customSectors || []);
     setDraftGeneralInstructions(tourConfig?.generalInstructions || '');
     setDraftTrainingUrl(tourConfig?.trainingUrl || '');
@@ -377,6 +378,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
     setDraftMarketDays(JSON.parse(JSON.stringify(tourConfig?.sectorMarketDays || {})));
     const firstSec = selectedSectors[0] || allSectors[0] || 'Saint-Nazaire';
     setToursSelectedSector(firstSec);
+    setSettingsTab(initialTab);
     setShowAddSectorBox(false);
     setNewSectorInput('');
     setToursModalOpen(true);
@@ -1853,40 +1855,34 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             📅 Aperçu planifié ({viewedDayInfo.label})
                           </span>
                         )}
-                      </div>
-                      <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '3px', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-                        <span>
-                          {isViewingToday
-                            ? 'Suivi temps réel · cliquez sur « Ajuster » pour modifier sens, départ ou ordre'
-                            : 'Prévisualisez ou cliquez sur « Ajuster » pour régler ce jour de la semaine'}
-                        </span>
-                        <span>·</span>
                         <button
                           type="button"
-                          onClick={openToursModal}
-                          title="Modifier les dates Été / Hiver, les jours de marché ou les consignes"
+                          onClick={() => openToursModal('saisons')}
+                          title={`Saison active : ${effectiveSeason}${!tourConfig?.seasonMode || tourConfig.seasonMode === 'auto' ? ` (auto · Été du ${formatMmDdShortFr(tourConfig?.summerStartMmDd || DEFAULT_SUMMER_START_MMDD)} au ${formatMmDdShortFr(tourConfig?.summerEndMmDd || DEFAULT_SUMMER_END_MMDD)})` : ' (forcée)'} — cliquer pour régler`}
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: '4px',
+                            gap: '5px',
                             padding: '2px 9px',
                             borderRadius: '999px',
-                            border: '1px solid #BAE6FD',
-                            background: '#EBF6FC',
+                            border: '1px solid #CBD5E1',
+                            background: '#FFFFFF',
                             color: '#1B4565',
                             fontSize: '11px',
                             fontWeight: 800,
                             cursor: 'pointer',
                           }}
                         >
-                          <span>
-                            {effectiveSeason === 'Été' ? '☀️' : '❄️'} {effectiveSeason}
-                            {!tourConfig?.seasonMode || tourConfig.seasonMode === 'auto'
-                              ? ` (auto · Été : ${formatMmDdShortFr(tourConfig?.summerStartMmDd || DEFAULT_SUMMER_START_MMDD)} → ${formatMmDdShortFr(tourConfig?.summerEndMmDd || DEFAULT_SUMMER_END_MMDD)})`
-                              : ' (forcée)'}
+                          <span>{effectiveSeason === 'Été' ? '☀️ Été' : '❄️ Hiver'}</span>
+                          <span style={{ color: '#64748B', fontWeight: 600 }}>
+                            {!tourConfig?.seasonMode || tourConfig.seasonMode === 'auto' ? 'auto' : 'forcée'}
                           </span>
-                          <span style={{ color: '#0284C7', fontWeight: 900 }}>✎</span>
                         </button>
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '3px' }}>
+                        {isViewingToday
+                          ? 'Suivi en direct · cliquez sur « Ajuster » pour modifier sens, départ ou ordre'
+                          : 'Aperçu planifié · cliquez sur « Ajuster » pour régler ce jour'}
                       </div>
                     </div>
 
@@ -2344,7 +2340,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '7px' }}>
                   <button
                     type="button"
-                    onClick={openToursModal}
+                    onClick={() => openToursModal('marches')}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -2360,7 +2356,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                     }}
                   >
                     <MapPin size={14} color="#4F46E5" />
-                    Saisons Été/Hiver, marchés &amp; démarrage
+                    Paramètres tournées
                   </button>
                   <button
                     type="button"
@@ -3939,7 +3935,7 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
       )}
 
       {/* ================================================================
-          MODALE RÉGLAGES TOURNÉES : SAISONS ÉTÉ/HIVER, MARCHÉS, DÉMARRAGE & CC PDF
+          MODALE PARAMÈTRES TOURNÉES (DESIGN ÉPURÉ EN 3 ONGLETS SANS SURCHARGE)
          ================================================================ */}
       {toursModalOpen && (
         <div
@@ -3947,12 +3943,13 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(15, 23, 42, 0.55)',
+            background: 'rgba(11, 45, 72, 0.52)',
+            backdropFilter: 'blur(3px)',
             zIndex: 9999,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: '16px',
+            padding: '14px',
           }}
         >
           <div
@@ -3960,266 +3957,356 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
             style={{
               background: '#FFFFFF',
               borderRadius: '20px',
-              padding: '20px',
-              maxWidth: '720px',
+              maxWidth: '600px',
               width: '100%',
-              maxHeight: '90vh',
-              overflowY: 'auto',
-              boxShadow: '0 20px 50px rgba(0,0,0,0.28)',
+              maxHeight: '88vh',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxShadow: '0 24px 60px rgba(11, 45, 72, 0.28)',
+              border: '1px solid #D7EAF5',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+            {/* En-tête Charte Groupe Facility */}
+            <div
+              style={{
+                background: 'linear-gradient(135deg, #1B4565 0%, #2B6D98 60%, #39A9DC 100%)',
+                padding: '16px 20px',
+                color: '#FFFFFF',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexShrink: 0,
+              }}
+            >
               <div>
-                <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 900, color: '#0B2D48' }}>
-                  ⚙️ Saisons Été/Hiver, Marchés &amp; Démarrage
+                <h3 style={{ margin: 0, fontFamily: "'Ruda', sans-serif", fontSize: '16.5px', fontWeight: 900, color: '#FFFFFF' }}>
+                  Paramètres des tournées
                 </h3>
-                <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
-                  Définissez les dates Été/Hiver, jours de marché et consignes. Le sens, le départ et l’ordre des 7 jours se modifient directement dans <strong>Pilotage du jour</strong>.
+                <div style={{ fontSize: '11.5px', color: 'rgba(255,255,255,0.85)', marginTop: '2px' }}>
+                  Saisons, jours de marché, consignes mobile &amp; copie PDF
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setToursModalOpen(false)}
-                style={{ background: '#F1F5F9', border: 'none', borderRadius: '8px', padding: '5px', cursor: 'pointer' }}
+                aria-label="Fermer"
+                style={{
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '10px',
+                  border: '1px solid rgba(255,255,255,0.25)',
+                  background: 'rgba(255,255,255,0.14)',
+                  color: '#FFFFFF',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
               >
                 <X size={16} />
               </button>
             </div>
 
-            {(() => {
-              const modalSectors = Array.from(new Set([...allSectors, ...draftCustomSectors]));
-              const activeSec = modalSectors.includes(toursSelectedSector)
-                ? toursSelectedSector
-                : modalSectors[0] || '';
-              const secSitesCount = (data?.sites || []).filter((s) => s.secteur === activeSec).length;
-              const isCustomSec = draftCustomSectors.includes(activeSec);
+            {/* Barre d'onglets propre (3 onglets ciblés = zéro mur vertical) */}
+            <div
+              style={{
+                padding: '12px 20px 0',
+                background: '#F8FBFD',
+                borderBottom: '1px solid #E2EFF7',
+                display: 'flex',
+                gap: '6px',
+                flexWrap: 'wrap',
+                flexShrink: 0,
+              }}
+            >
+              {(
+                [
+                  { id: 'saisons', label: '🗓️ Saisons' },
+                  { id: 'marches', label: '🛍️ Tournées & Marchés' },
+                  { id: 'mobile', label: '🚀 Mobile & PDF' },
+                ] as const
+              ).map((t) => {
+                const active = settingsTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSettingsTab(t.id)}
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: '10px 10px 0 0',
+                      border: 'none',
+                      borderBottom: active ? '2.5px solid #1B4565' : '2.5px solid transparent',
+                      background: active ? '#FFFFFF' : 'transparent',
+                      color: active ? '#1B4565' : '#64748B',
+                      fontSize: '12.5px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
 
-              return (
-                <>
-                  {/* Bloc 1 (TOUT EN HAUT) : Période Été / Hiver automatique selon calendrier */}
-                  <div style={{ background: '#F0F9FF', border: '1.5px solid #7DD3FC', borderRadius: '14px', padding: '14px', marginBottom: '14px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
-                      <div style={{ fontSize: '13.5px', fontWeight: 900, color: '#0B2D48' }}>
-                        🗓️ Saison Été / Hiver (calcul automatique)
+            {/* Contenu épuré de l'onglet actif */}
+            <div style={{ padding: '20px', overflowY: 'auto', flex: 1 }}>
+              {settingsTab === 'saisons' && (() => {
+                const liveSeason = resolveSanitaireEffectiveSeason(
+                  { seasonMode: draftSeasonMode, summerStartMmDd: draftSummerStart, summerEndMmDd: draftSummerEnd },
+                  todayIso
+                );
+                const MONTHS_FR = [
+                  { value: '01', label: 'Janvier' }, { value: '02', label: 'Février' },
+                  { value: '03', label: 'Mars' }, { value: '04', label: 'Avril' },
+                  { value: '05', label: 'Mai' }, { value: '06', label: 'Juin' },
+                  { value: '07', label: 'Juillet' }, { value: '08', label: 'Août' },
+                  { value: '09', label: 'Septembre' }, { value: '10', label: 'Octobre' },
+                  { value: '11', label: 'Novembre' }, { value: '12', label: 'Décembre' },
+                ];
+                const MAX_DAYS: Record<string, number> = {
+                  '01': 31, '02': 28, '03': 31, '04': 30, '05': 31, '06': 30,
+                  '07': 31, '08': 31, '09': 30, '10': 31, '11': 30, '12': 31,
+                };
+                const makeDayOpts = (month: string) =>
+                  Array.from({ length: MAX_DAYS[month] || 31 }, (_, i) => ({
+                    value: String(i + 1).padStart(2, '0'),
+                    label: i === 0 ? '1er' : String(i + 1),
+                  }));
+                const clampDay = (month: string, day: string) =>
+                  String(Math.min(MAX_DAYS[month] || 31, Math.max(1, Number(day) || 1))).padStart(2, '0');
+                const [sMonthRaw, sDayRaw] = (draftSummerStart || '04-01').split('-');
+                const [eMonthRaw, eDayRaw] = (draftSummerEnd || '09-30').split('-');
+                const sMonth = sMonthRaw || '04';
+                const sDay = clampDay(sMonth, sDayRaw || '01');
+                const eMonth = eMonthRaw || '09';
+                const eDay = clampDay(eMonth, eDayRaw || '30');
+
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                        padding: '14px 16px',
+                        borderRadius: '14px',
+                        background: liveSeason === 'Été' ? '#FFFBEB' : '#F4F9FC',
+                        border: `1.5px solid ${liveSeason === 'Été' ? '#FDE68A' : '#CFE3F0'}`,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: '11px', fontWeight: 800, color: '#64748B', textTransform: 'uppercase' }}>
+                          Saison active aujourd’hui
+                        </div>
+                        <div style={{ fontSize: '18px', fontWeight: 900, color: '#1B4565', marginTop: '2px' }}>
+                          {liveSeason === 'Été' ? '☀️ Période Été' : '❄️ Période Hiver'}
+                        </div>
                       </div>
-                      <span style={{ fontSize: '11.5px', fontWeight: 900, padding: '3px 10px', borderRadius: '999px', background: '#0B2D48', color: '#FFFFFF' }}>
-                        Active aujourd’hui : {resolveSanitaireEffectiveSeason({ seasonMode: draftSeasonMode, summerStartMmDd: draftSummerStart, summerEndMmDd: draftSummerEnd }, todayIso) === 'Été' ? '☀️ Été' : '❄️ Hiver'}
+                      <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#3989B7', textAlign: 'right' }}>
+                        {draftSeasonMode === 'auto'
+                          ? `Été : ${formatMmDdShortFr(draftSummerStart)} → ${formatMmDdShortFr(draftSummerEnd)}`
+                          : 'Mode forcé manuellement'}
                       </span>
                     </div>
-                    <div style={{ fontSize: '12px', color: '#334155', marginBottom: '10px', lineHeight: 1.45 }}>
-                      Les sanitaires marqués <strong>« Été uniquement »</strong> (plages, estivaux…) s’activent automatiquement sur votre plage de dates ci-dessous et se masquent en hiver, sur le Hub et sur l’appli mobile.
+
+                    <div>
+                      <div style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '8px' }}>
+                        Mode de bascule Été / Hiver
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                        {(
+                          [
+                            { id: 'auto', label: '✨ Automatique' },
+                            { id: 'Été', label: '☀️ Été' },
+                            { id: 'Hiver', label: '❄️ Hiver' },
+                          ] as Array<{ id: SeasonMode; label: string }>
+                        ).map((opt) => {
+                          const act = draftSeasonMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setDraftSeasonMode(opt.id)}
+                              style={{
+                                padding: '10px 8px',
+                                borderRadius: '11px',
+                                border: act ? '2px solid #39A9DC' : '1px solid #CBD5E1',
+                                background: act ? '#EBF6FC' : '#FFFFFF',
+                                color: act ? '#1B4565' : '#475569',
+                                fontSize: '12.5px',
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: draftSeasonMode === 'auto' ? '10px' : '0' }}>
-                      {(
-                        [
-                          { id: 'auto', label: '✨ Automatique (calendrier)' },
-                          { id: 'Été', label: '☀️ Forcer Été' },
-                          { id: 'Hiver', label: '❄️ Forcer Hiver' },
-                        ] as Array<{ id: SeasonMode; label: string }>
-                      ).map((opt) => {
-                        const act = draftSeasonMode === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setDraftSeasonMode(opt.id)}
-                            style={{
-                              padding: '6px 12px',
-                              borderRadius: '9px',
-                              border: act ? '1.5px solid #0097D7' : '1px solid #CBD5E1',
-                              background: act ? '#FFFFFF' : 'rgba(255,255,255,0.65)',
-                              color: act ? '#0B2D48' : '#475569',
-                              fontSize: '12px',
-                              fontWeight: 800,
-                              cursor: 'pointer',
-                              boxShadow: act ? '0 2px 6px rgba(0,151,215,0.16)' : 'none',
-                            }}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {draftSeasonMode === 'auto' && (() => {
-                      const MONTHS_FR = [
-                        { value: '01', label: 'Janvier' },
-                        { value: '02', label: 'Février' },
-                        { value: '03', label: 'Mars' },
-                        { value: '04', label: 'Avril' },
-                        { value: '05', label: 'Mai' },
-                        { value: '06', label: 'Juin' },
-                        { value: '07', label: 'Juillet' },
-                        { value: '08', label: 'Août' },
-                        { value: '09', label: 'Septembre' },
-                        { value: '10', label: 'Octobre' },
-                        { value: '11', label: 'Novembre' },
-                        { value: '12', label: 'Décembre' },
-                      ];
-                      const MAX_DAYS_BY_MONTH: Record<string, number> = {
-                        '01': 31, '02': 28, '03': 31, '04': 30, '05': 31, '06': 30,
-                        '07': 31, '08': 31, '09': 30, '10': 31, '11': 30, '12': 31,
-                      };
-                      const makeDayOptions = (month: string) => {
-                        const maxD = MAX_DAYS_BY_MONTH[month] || 31;
-                        return Array.from({ length: maxD }, (_, i) => {
-                          const v = String(i + 1).padStart(2, '0');
-                          return { value: v, label: i === 0 ? '1er' : String(i + 1) };
-                        });
-                      };
-                      const clampDay = (month: string, day: string) => {
-                        const maxD = MAX_DAYS_BY_MONTH[month] || 31;
-                        const n = Math.min(maxD, Math.max(1, Number(day) || 1));
-                        return String(n).padStart(2, '0');
-                      };
-                      const [sMonthRaw, sDayRaw] = (draftSummerStart || '04-01').split('-');
-                      const [eMonthRaw, eDayRaw] = (draftSummerEnd || '09-30').split('-');
-                      const sMonth = sMonthRaw || '04';
-                      const sDay = clampDay(sMonth, sDayRaw || '01');
-                      const eMonth = eMonthRaw || '09';
-                      const eDay = clampDay(eMonth, eDayRaw || '30');
-                      return (
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', marginTop: '8px' }}>
-                          <div>
-                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
-                              ☀️ Début période Été
-                            </label>
-                            <div style={{ display: 'flex', gap: '6px' }}>
+
+                    {draftSeasonMode === 'auto' && (
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                          gap: '12px',
+                          padding: '14px',
+                          borderRadius: '14px',
+                          background: '#F8FAFC',
+                          border: '1px solid #E2E8F0',
+                        }}
+                      >
+                        <div>
+                          <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '6px' }}>
+                            Début de l’été
+                          </label>
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            <FacilitySelect
+                              value={sDay}
+                              onChange={(d) => setDraftSummerStart(`${sMonth}-${clampDay(sMonth, d)}`)}
+                              options={makeDayOpts(sMonth)}
+                              compact
+                              usePortal
+                              minWidth="74px"
+                            />
+                            <div style={{ flex: 1 }}>
                               <FacilitySelect
-                                value={sDay}
-                                onChange={(d) => setDraftSummerStart(`${sMonth}-${clampDay(sMonth, d)}`)}
-                                options={makeDayOptions(sMonth)}
+                                value={sMonth}
+                                onChange={(m) => setDraftSummerStart(`${m}-${clampDay(m, sDay)}`)}
+                                options={MONTHS_FR}
                                 compact
                                 usePortal
-                                minWidth="74px"
+                                minWidth="100%"
                               />
-                              <div style={{ flex: 1 }}>
-                                <FacilitySelect
-                                  value={sMonth}
-                                  onChange={(m) => setDraftSummerStart(`${m}-${clampDay(m, sDay)}`)}
-                                  options={MONTHS_FR}
-                                  compact
-                                  usePortal
-                                  minWidth="100%"
-                                />
-                              </div>
-                            </div>
-                          </div>
-                          <div>
-                            <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#0B2D48', marginBottom: '4px' }}>
-                              ❄️ Fin période Été (retour Hiver le lendemain)
-                            </label>
-                            <div style={{ display: 'flex', gap: '6px' }}>
-                              <FacilitySelect
-                                value={eDay}
-                                onChange={(d) => setDraftSummerEnd(`${eMonth}-${clampDay(eMonth, d)}`)}
-                                options={makeDayOptions(eMonth)}
-                                compact
-                                usePortal
-                                minWidth="74px"
-                              />
-                              <div style={{ flex: 1 }}>
-                                <FacilitySelect
-                                  value={eMonth}
-                                  onChange={(m) => setDraftSummerEnd(`${m}-${clampDay(m, eDay)}`)}
-                                  options={MONTHS_FR}
-                                  compact
-                                  usePortal
-                                  minWidth="100%"
-                                />
-                              </div>
                             </div>
                           </div>
                         </div>
-                      );
-                    })()}
-                  </div>
 
-                  {/* Choix de tournée + Nouvelle tournée (pour jours de marché & gestion secteurs) */}
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '10px' }}>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
-                      {modalSectors.map((sec) => {
-                        const act = sec === activeSec;
-                        const cnt = (data?.sites || []).filter((s) => s.secteur === sec).length;
-                        return (
+                        <div>
+                          <label style={{ display: 'block', fontSize: '12px', fontWeight: 800, color: '#1B4565', marginBottom: '6px' }}>
+                            Fin de l’été
+                          </label>
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            <FacilitySelect
+                              value={eDay}
+                              onChange={(d) => setDraftSummerEnd(`${eMonth}-${clampDay(eMonth, d)}`)}
+                              options={makeDayOpts(eMonth)}
+                              compact
+                              usePortal
+                              minWidth="74px"
+                            />
+                            <div style={{ flex: 1 }}>
+                              <FacilitySelect
+                                value={eMonth}
+                                onChange={(m) => setDraftSummerEnd(`${m}-${clampDay(m, eDay)}`)}
+                                options={MONTHS_FR}
+                                compact
+                                usePortal
+                                minWidth="100%"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <p style={{ margin: 0, fontSize: '11.5px', color: '#64748B', lineHeight: 1.45 }}>
+                      Les sanitaires « Été uniquement » (plages…) s’affichent automatiquement sur cette plage, et se masquent en hiver sur le Hub et le mobile.
+                    </p>
+                  </div>
+                );
+              })()}
+
+              {settingsTab === 'marches' && (() => {
+                const modalSectors = Array.from(new Set([...allSectors, ...draftCustomSectors]));
+                const activeSec = modalSectors.includes(toursSelectedSector)
+                  ? toursSelectedSector
+                  : modalSectors[0] || '';
+                const secSitesCount = (data?.sites || []).filter((s) => s.secteur === activeSec).length;
+                const isCustomSec = draftCustomSectors.includes(activeSec);
+
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 800, color: '#1B4565' }}>Tournée / commune</span>
+                        {isCustomSec && secSitesCount === 0 && (
                           <button
-                            key={sec}
                             type="button"
-                            onClick={() => setToursSelectedSector(sec)}
+                            onClick={() => handleRemoveCustomSectorDraft(activeSec)}
                             style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              padding: '6px 11px',
-                              borderRadius: '999px',
-                              border: act ? '1.5px solid #0B2D48' : '1px solid #CBD5E1',
-                              background: act ? '#0B2D48' : '#F8FAFC',
-                              color: act ? '#FFFFFF' : '#334155',
-                              fontSize: '12px',
+                              padding: '3px 9px',
+                              borderRadius: '7px',
+                              border: '1px solid #FECACA',
+                              background: '#FEF2F2',
+                              color: '#B91C1C',
+                              fontSize: '11px',
                               fontWeight: 800,
                               cursor: 'pointer',
                             }}
                           >
-                            <span>📍 {sec}</span>
-                            <span
+                            Supprimer
+                          </button>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {modalSectors.map((sec) => {
+                          const act = sec === activeSec;
+                          const cnt = (data?.sites || []).filter((s) => s.secteur === sec).length;
+                          return (
+                            <button
+                              key={sec}
+                              type="button"
+                              onClick={() => setToursSelectedSector(sec)}
                               style={{
-                                fontSize: '10.5px',
-                                fontWeight: 900,
-                                padding: '1px 6px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '6px 12px',
                                 borderRadius: '999px',
-                                background: act ? 'rgba(255,255,255,0.2)' : '#E2E8F0',
-                                color: act ? '#FFFFFF' : '#475569',
+                                border: act ? '1.5px solid #1B4565' : '1px solid #CBD5E1',
+                                background: act ? '#1B4565' : '#FFFFFF',
+                                color: act ? '#FFFFFF' : '#334155',
+                                fontSize: '12px',
+                                fontWeight: 800,
+                                cursor: 'pointer',
                               }}
                             >
-                              {cnt}
-                            </span>
-                          </button>
-                        );
-                      })}
-                      <button
-                        type="button"
-                        onClick={() => setShowAddSectorBox((v) => !v)}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '6px 11px',
-                          borderRadius: '999px',
-                          border: '1.5px dashed #0097D7',
-                          background: showAddSectorBox ? '#EBF6FC' : '#FFFFFF',
-                          color: '#0097D7',
-                          fontSize: '12px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <Plus size={13} /> Nouvelle tournée
-                      </button>
+                              <span>{sec}</span>
+                              <span style={{ fontSize: '10.5px', opacity: 0.8 }}>{cnt}</span>
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          onClick={() => setShowAddSectorBox((v) => !v)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '6px 11px',
+                            borderRadius: '999px',
+                            border: '1.5px dashed #39A9DC',
+                            background: '#F4F9FC',
+                            color: '#1B4565',
+                            fontSize: '12px',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Plus size={13} /> Nouvelle
+                        </button>
+                      </div>
                     </div>
-                    {isCustomSec && secSitesCount === 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveCustomSectorDraft(activeSec)}
-                        style={{
-                          padding: '5px 10px',
-                          borderRadius: '8px',
-                          border: '1px solid #FECACA',
-                          background: '#FEF2F2',
-                          color: '#B91C1C',
-                          fontSize: '11.5px',
-                          fontWeight: 800,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Supprimer cette tournée vide
-                      </button>
-                    )}
-                  </div>
 
-                  {showAddSectorBox && (
-                    <div style={{ marginBottom: '12px', background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: '12px', padding: '11px 12px' }}>
-                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#0B2D48', marginBottom: '6px' }}>
-                        Nom de la nouvelle tournée / commune
-                      </label>
+                    {showAddSectorBox && (
                       <div style={{ display: 'flex', gap: '8px' }}>
                         <input
                           type="text"
@@ -4231,8 +4318,8 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                               handleAddSectorDraft();
                             }
                           }}
-                          placeholder="Ex : Guérande, La Baule Été, Saint-Nazaire Après-midi..."
-                          style={{ flex: 1, padding: '8px 11px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '13px', outline: 'none', background: '#FFFFFF' }}
+                          placeholder="Ex : Guérande, La Baule Été..."
+                          style={{ flex: 1, padding: '8px 11px', borderRadius: '10px', border: '1.5px solid #39A9DC', fontSize: '13px', outline: 'none' }}
                         />
                         <button
                           type="button"
@@ -4242,30 +4329,33 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                             padding: '8px 14px',
                             borderRadius: '10px',
                             border: 'none',
-                            background: newSectorInput.trim() ? '#0097D7' : '#CBD5E1',
+                            background: newSectorInput.trim() ? '#1B4565' : '#CBD5E1',
                             color: '#FFFFFF',
                             fontSize: '12.5px',
                             fontWeight: 800,
                             cursor: newSectorInput.trim() ? 'pointer' : 'not-allowed',
-                            whiteSpace: 'nowrap',
                           }}
                         >
-                          Créer
+                          Ajouter
                         </button>
                       </div>
-                    </div>
-                  )}
+                    )}
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginBottom: '16px' }}>
-                    {/* Bloc 2 : Jours de marché pour le secteur actif */}
-                    <div style={{ background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '13px', padding: '13px' }}>
-                      <div style={{ fontSize: '13px', fontWeight: 900, color: '#92400E', marginBottom: '4px' }}>
+                    <div
+                      style={{
+                        padding: '16px',
+                        borderRadius: '14px',
+                        background: '#F8FAFC',
+                        border: '1px solid #E2E8F0',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '12px',
+                      }}
+                    >
+                      <div style={{ fontSize: '13px', fontWeight: 900, color: '#1B4565' }}>
                         🛍️ Jours de marché — {activeSec}
                       </div>
-                      <div style={{ fontSize: '12px', color: '#78350F', marginBottom: '10px' }}>
-                        Les jours cochés déclenchent automatiquement un bandeau d’alerte dans <strong>Pilotage du jour</strong>, sur l’écran mobile et dans le PDF client de <strong>{activeSec}</strong>.
-                      </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                         {DAY_KEYS_ORDER.map((d) => {
                           const active = (draftMarketDays[activeSec]?.days || []).includes(d.key);
                           return (
@@ -4274,9 +4364,9 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                               type="button"
                               onClick={() => toggleSectorMarketDay(activeSec, d.key)}
                               style={{
-                                padding: '6px 11px',
+                                padding: '7px 12px',
                                 borderRadius: '999px',
-                                border: active ? '1.5px solid #D97706' : '1px solid #E2E8F0',
+                                border: active ? '1.5px solid #D97706' : '1px solid #CBD5E1',
                                 background: active ? '#F59E0B' : '#FFFFFF',
                                 color: active ? '#FFFFFF' : '#475569',
                                 fontSize: '12px',
@@ -4289,155 +4379,175 @@ export default function SanitaireHubView({ monday, currentUserName }: SanitaireH
                           );
                         })}
                       </div>
-                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#78350F', marginBottom: '4px' }}>
-                        Consigne / horaire spécifique jour de marché ({activeSec})
-                      </label>
-                      <input
-                        type="text"
-                        value={draftMarketDays[activeSec]?.note || ''}
-                        onChange={(e) => setSectorMarketNote(activeSec, e.target.value)}
-                        placeholder="Ex : Marché des Halles — passer avant 8h30 puis repasser à 13h30"
-                        style={{
-                          width: '100%',
-                          padding: '8px 11px',
-                          borderRadius: '9px',
-                          border: '1px solid #FCD34D',
-                          background: '#FFFFFF',
-                          fontSize: '12.5px',
-                          outline: 'none',
-                          boxSizing: 'border-box',
-                        }}
-                      />
+                      <div>
+                        <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '5px' }}>
+                          Consigne jour de marché (affichée sur mobile &amp; PDF)
+                        </label>
+                        <input
+                          type="text"
+                          value={draftMarketDays[activeSec]?.note || ''}
+                          onChange={(e) => setSectorMarketNote(activeSec, e.target.value)}
+                          placeholder="Ex : Marché des Halles — passer avant 8h30 puis à 13h30"
+                          style={{
+                            width: '100%',
+                            padding: '9px 12px',
+                            borderRadius: '10px',
+                            border: '1px solid #CBD5E1',
+                            background: '#FFFFFF',
+                            fontSize: '12.5px',
+                            outline: 'none',
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                      </div>
                     </div>
+                  </div>
+                );
+              })()}
 
-                    {/* Bloc 3 : Écran Démarrage de tournée & Formation (commun) */}
-                    <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '13px', padding: '13px' }}>
-                      <div style={{ fontSize: '13px', fontWeight: 900, color: '#0B2D48', marginBottom: '4px' }}>
-                        🚀 Écran « Démarrage de tournée » &amp; Accès Formation (tous secteurs)
-                      </div>
-                      <div style={{ fontSize: '12px', color: '#475569', marginBottom: '10px' }}>
-                        Affiché en tête de l’appli mobile avant le 1er QR Code (avec le nombre de sanitaires et le bouton « C’est parti ! »).
-                      </div>
-                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
-                        Consignes générales de démarrage (EPI, matériel, sécurité…)
+              {settingsTab === 'mobile' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 900, color: '#1B4565' }}>
+                      🚀 Écran de démarrage mobile &amp; Formation
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '4px' }}>
+                        Consignes générales avant départ
                       </label>
                       <textarea
                         rows={3}
                         value={draftGeneralInstructions}
                         onChange={(e) => setDraftGeneralInstructions(e.target.value)}
-                        placeholder="Ex : Vérifier le plein papier/savon dans le véhicule avant départ. Porter les gants EPI. En cas de sanitaire fermé, appeler le 02 immédiatement."
+                        placeholder="Ex : Vérifier le plein papier/savon, porter les gants EPI, appeler le 02 si sanitaire fermé."
                         style={{
                           width: '100%',
-                          padding: '8px 11px',
-                          borderRadius: '9px',
+                          padding: '9px 12px',
+                          borderRadius: '10px',
                           border: '1px solid #CBD5E1',
                           background: '#FFFFFF',
                           fontSize: '12.5px',
                           outline: 'none',
                           resize: 'vertical',
-                          marginBottom: '10px',
                           boxSizing: 'border-box',
                         }}
                       />
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
-                        <div>
-                          <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
-                            Intitulé du bouton formation
-                          </label>
-                          <input
-                            type="text"
-                            value={draftTrainingLabel}
-                            onChange={(e) => setDraftTrainingLabel(e.target.value)}
-                            placeholder="🎓 Accès formation & mémo qualité"
-                            style={{
-                              width: '100%',
-                              padding: '8px 11px',
-                              borderRadius: '9px',
-                              border: '1px solid #CBD5E1',
-                              background: '#FFFFFF',
-                              fontSize: '12.5px',
-                              outline: 'none',
-                              boxSizing: 'border-box',
-                            }}
-                          />
-                        </div>
-                        <div>
-                          <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
-                            Lien support de formation (URL https://…)
-                          </label>
-                          <input
-                            type="url"
-                            value={draftTrainingUrl}
-                            onChange={(e) => setDraftTrainingUrl(e.target.value)}
-                            placeholder="https://... (PDF fiche réflexe, vidéo, Base Doc)"
-                            style={{
-                              width: '100%',
-                              padding: '8px 11px',
-                              borderRadius: '9px',
-                              border: '1px solid #CBD5E1',
-                              background: '#FFFFFF',
-                              fontSize: '12.5px',
-                              outline: 'none',
-                              boxSizing: 'border-box',
-                            }}
-                          />
-                        </div>
-                      </div>
                     </div>
-
-                    {/* Bloc 4 : Copie interne automatique (CC) sur les synthèses PDF clients */}
-                    <div style={{ background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: '13px', padding: '13px' }}>
-                      <div style={{ fontSize: '13px', fontWeight: 900, color: '#1B4565', marginBottom: '4px' }}>
-                        📧 Copie interne automatique des synthèses PDF clients (CC)
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px' }}>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '4px' }}>
+                          Texte du bouton formation
+                        </label>
+                        <input
+                          type="text"
+                          value={draftTrainingLabel}
+                          onChange={(e) => setDraftTrainingLabel(e.target.value)}
+                          placeholder="🎓 Accès formation"
+                          style={{
+                            width: '100%',
+                            padding: '8px 11px',
+                            borderRadius: '10px',
+                            border: '1px solid #CBD5E1',
+                            fontSize: '12.5px',
+                            outline: 'none',
+                            boxSizing: 'border-box',
+                          }}
+                        />
                       </div>
-                      <div style={{ fontSize: '12px', color: '#3989B7', marginBottom: '8px' }}>
-                        Adresse(s) interne(s) recevant automatiquement en copie (CC) le même e-mail + PDF que le client, sans consommer de crédit mail supplémentaire.
+                      <div>
+                        <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 800, color: '#475569', marginBottom: '4px' }}>
+                          Lien support (URL https://…)
+                        </label>
+                        <input
+                          type="url"
+                          value={draftTrainingUrl}
+                          onChange={(e) => setDraftTrainingUrl(e.target.value)}
+                          placeholder="https://..."
+                          style={{
+                            width: '100%',
+                            padding: '8px 11px',
+                            borderRadius: '10px',
+                            border: '1px solid #CBD5E1',
+                            fontSize: '12.5px',
+                            outline: 'none',
+                            boxSizing: 'border-box',
+                          }}
+                        />
                       </div>
-                      <input
-                        type="text"
-                        value={draftInternalReportEmails}
-                        onChange={(e) => setDraftInternalReportEmails(e.target.value)}
-                        placeholder="Ex : etobie@groupefacility.fr (séparer par virgule si plusieurs)"
-                        style={{
-                          width: '100%',
-                          padding: '8px 11px',
-                          borderRadius: '9px',
-                          border: '1px solid #7DD3FC',
-                          background: '#FFFFFF',
-                          fontSize: '12.5px',
-                          outline: 'none',
-                          boxSizing: 'border-box',
-                        }}
-                      />
                     </div>
                   </div>
-                </>
-              );
-            })()}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                  <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '14px' }}>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 900, color: '#1B4565', marginBottom: '4px' }}>
+                      📧 Copie interne des synthèses PDF clients (CC)
+                    </label>
+                    <div style={{ fontSize: '11.5px', color: '#64748B', marginBottom: '8px' }}>
+                      Reçoit en copie (0 crédit mail en plus) le même PDF que la mairie.
+                    </div>
+                    <input
+                      type="text"
+                      value={draftInternalReportEmails}
+                      onChange={(e) => setDraftInternalReportEmails(e.target.value)}
+                      placeholder="Ex : etobie@groupefacility.fr (séparer par virgule si plusieurs)"
+                      style={{
+                        width: '100%',
+                        padding: '9px 12px',
+                        borderRadius: '10px',
+                        border: '1px solid #CBD5E1',
+                        fontSize: '12.5px',
+                        outline: 'none',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Pied de modale sobre et fixe */}
+            <div
+              style={{
+                padding: '13px 20px',
+                borderTop: '1px solid #E2EFF7',
+                background: '#F8FBFD',
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: '8px',
+                flexShrink: 0,
+              }}
+            >
               <button
                 type="button"
                 onClick={() => setToursModalOpen(false)}
-                style={{ padding: '9px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', background: '#fff', fontWeight: 700, cursor: 'pointer' }}
+                style={{
+                  padding: '9px 15px',
+                  borderRadius: '10px',
+                  border: '1px solid #CBD5E1',
+                  background: '#FFFFFF',
+                  color: '#475569',
+                  fontSize: '12.5px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
               >
-                Fermer
+                Annuler
               </button>
               <button
                 type="button"
                 onClick={() => void handleSaveToursConfig()}
                 disabled={savingToursConfig}
                 style={{
-                  padding: '9px 16px',
+                  padding: '9px 18px',
                   borderRadius: '10px',
                   border: 'none',
-                  background: 'linear-gradient(135deg, #0B2D48, #0097D7)',
-                  color: '#fff',
+                  background: '#1B4565',
+                  color: '#FFFFFF',
+                  fontSize: '12.5px',
                   fontWeight: 800,
-                  cursor: 'pointer',
+                  cursor: savingToursConfig ? 'wait' : 'pointer',
                 }}
               >
-                {savingToursConfig ? 'Enregistrement...' : 'Enregistrer la configuration'}
+                {savingToursConfig ? 'Enregistrement...' : 'Enregistrer'}
               </button>
             </div>
           </div>
